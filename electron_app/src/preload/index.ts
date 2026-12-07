@@ -1,6 +1,16 @@
-import { contextBridge, ipcRenderer, webFrame } from 'electron'
+import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { AppConfig, AppEventName, CoolCalendarApi, EventInput } from '../shared/types'
 
+function droppedPath(file: File): string {
+  const path = webUtils.getPathForFile(file)
+  if (!path) throw new Error('탐색기에서 파일을 끌어다 놓아 주세요.')
+  return path
+}
+function droppedPaths(files?: File[]): string[] | undefined {
+  if (files === undefined) return undefined
+  if (!Array.isArray(files)) throw new Error('파일을 다시 선택해 주세요.')
+  return Array.from(files, droppedPath)
+}
 const api: CoolCalendarApi = {
   drafts: {
     open: (scope, request) => ipcRenderer.invoke('composer:open', scope, request),
@@ -34,10 +44,10 @@ const api: CoolCalendarApi = {
     request: (action, input) => ipcRenderer.invoke('school:request', action, input),
     uploadNoticeImage: (channelId) => ipcRenderer.invoke('school:upload-notice-image', channelId),
     noticeImage: (fileId) => ipcRenderer.invoke('school:notice-image', fileId),
-    uploadChannel: (channelId) => ipcRenderer.invoke('school:upload-channel', channelId),
+    uploadChannel: (channelId, file) => ipcRenderer.invoke('school:upload-channel', channelId, file === undefined ? undefined : droppedPath(file)),
     downloadChannel: (fileId, name) => ipcRenderer.invoke('school:download-channel', fileId, name),
     upload: (taskId, conversationId) => ipcRenderer.invoke('school:upload', taskId, conversationId),
-    chooseTaskFiles: (limit) => ipcRenderer.invoke('school:choose-task-files', limit),
+    chooseTaskFiles: (limit, files) => ipcRenderer.invoke('school:choose-task-files', limit, droppedPaths(files)),
     sendTaskFile: (id, taskId, conversationId) => ipcRenderer.invoke('school:send-task-file', id, taskId, conversationId),
     discardTaskFiles: (ids) => ipcRenderer.invoke('school:discard-task-files', ids),
     download: (fileId, name) => ipcRenderer.invoke('school:download', fileId, name)
@@ -68,7 +78,7 @@ const api: CoolCalendarApi = {
   downloadMessageAttachments: (key, direction, indices) => ipcRenderer.invoke('message:download-attachments', key, direction, indices),
   getMessageAttachmentPaths: (key, direction) => ipcRenderer.invoke('message:attachment-paths', key, direction),
   markMessageRead: (messageKey) => ipcRenderer.invoke('message:mark-read', messageKey),
-  chooseMessageAssets: (kind) => ipcRenderer.invoke('message:choose-assets', kind),
+  chooseMessageAssets: (kind, files) => ipcRenderer.invoke('message:choose-assets', kind, droppedPaths(files)),
   listMessageEmoticonPacks: () => ipcRenderer.invoke('message:emoticon-packs'),
   getMessageEmoticons: pack => ipcRenderer.invoke('message:emoticons', pack),
   getRecentMessageEmoticons: ids => ipcRenderer.invoke('message:recent-emoticons', ids),

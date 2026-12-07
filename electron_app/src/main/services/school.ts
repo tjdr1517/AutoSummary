@@ -482,12 +482,12 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
   }
   return response
 }
-export async function chooseTaskFiles(limit: number): Promise<PendingTaskFile[]> {
+export async function chooseTaskFiles(limit: number, paths?: string[]): Promise<PendingTaskFile[]> {
   const session = load()
   if (!session.token) throw new Error('학교 계정으로 로그인해 주세요.')
   const remaining = Math.max(0, Math.min(5, Math.floor(Number(limit) || 0)))
   if (!remaining) return []
-  const result = await dialog.showOpenDialog({ title: `보낼 파일 선택 · 파일당 20 MB, 최대 ${remaining}개`, buttonLabel: '선택', properties: ['openFile', 'multiSelections'] })
+  const result = paths ? { filePaths: paths, canceled: false } : await dialog.showOpenDialog({ title: `보낼 파일 선택 · 파일당 20 MB, 최대 ${remaining}개`, buttonLabel: '선택', properties: ['openFile', 'multiSelections'] })
   if (result.canceled) return []
   if (result.filePaths.length > remaining) throw new Error(`파일은 ${remaining}개까지 추가할 수 있습니다.`)
   const selected = await Promise.all(result.filePaths.map(async path => {
@@ -535,11 +535,11 @@ export async function uploadSchoolFile(taskId: string, conversationId?: string):
   await send(session, 'POST', `/api/tasks/${taskId}/files`, content, { 'X-File-Id': randomUUID(), 'X-File-Name': encodeURIComponent(basename(path)), ...(conversationId ? { 'X-Conversation-Id': conversationId } : {}) })
   return true
 }
-export async function uploadChannelFile(channelId: string): Promise<ChannelFile | null> {
+export async function uploadChannelFile(channelId: string, droppedPath?: string): Promise<ChannelFile | null> {
   identifier(channelId)
   const session = load()
   if (!session.token) throw new Error('학교 계정으로 로그인해 주세요.')
-  const result = await dialog.showOpenDialog({ title: '대화에 첨부할 파일 선택 (최대 20 MB)', buttonLabel: '첨부하기', properties: ['openFile'] })
+  const result = droppedPath ? {filePaths: [droppedPath], canceled: false} : await dialog.showOpenDialog({ title: '대화에 첨부할 파일 선택 (최대 20 MB)', buttonLabel: '첨부하기', properties: ['openFile'] })
   if (result.canceled || !result.filePaths[0]) return null
   const path = result.filePaths[0]
   const file = await stat(path)

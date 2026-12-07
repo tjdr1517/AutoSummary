@@ -34,9 +34,9 @@ export async function registerForwardedFile(path: string, name: string): Promise
   assets.set(item.id, { ...item, path, modified: info.mtimeMs, created: Date.now(), kind: 'file' })
   return item
 }
-export async function chooseMessageAssets(window: BrowserWindow, kind: 'image' | 'file'): Promise<MessageComposeAsset[]> {
+export async function chooseMessageAssets(window: BrowserWindow, kind: 'image' | 'file', paths?: string[]): Promise<MessageComposeAsset[]> {
   if (kind !== 'image' && kind !== 'file') throw new Error('지원하지 않는 첨부 형식입니다.')
-  const result = await dialog.showOpenDialog(window, { title: kind === 'image' ? '본문에 넣을 사진' : '쪽지에 첨부할 파일', properties: ['openFile', 'multiSelections'], ...(kind === 'image' ? { filters: [{ name: '사진', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }] } : {}) })
+  const result = paths ? { filePaths: paths, canceled: false } : await dialog.showOpenDialog(window, { title: kind === 'image' ? '본문에 넣을 사진' : '쪽지에 첨부할 파일', properties: ['openFile', 'multiSelections'], ...(kind === 'image' ? { filters: [{ name: '사진', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }] } : {}) })
   if (result.canceled) return []
   pruneExpiredAssets()
   const selected: Asset[] = []

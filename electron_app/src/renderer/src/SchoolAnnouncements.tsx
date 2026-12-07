@@ -1,3 +1,4 @@
+import { fileDrop } from './file-drop'
 import { DatePicker } from './DatePicker'
 import { confirmAction } from './confirmation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -264,7 +265,19 @@ export function AnnouncementEditor({ channel, school, onClose, onSaved, initialC
   const recipients=staff.filter(u=>audienceMode==='all'||departments.includes(u.department)||people.includes(u.id))
   const request = useRef({ id: crypto.randomUUID(), signature: '' }), working = useRef(false), alive = useRef(true)
   useEffect(() => { alive.current=true;return()=>{alive.current=false} },[])
-  async function attach(): Promise<void> { if(working.current || allFiles.length>=5)return;working.current=true;setUploading(true);setError('');try{const file=await window.coolcalendar.school.uploadChannel(channel.id);if(file&&alive.current)setFiles(old=>[...old,file])}catch(e){if(alive.current)setError(schoolError(e))}finally{working.current=false;if(alive.current)setUploading(false)} }
+  async function attach(dropped?: File[]): Promise<void> {
+    if (working.current || busy || !school.online) return
+    working.current = true; setUploading(true); setError('')
+    try {
+      if (allFiles.length + (dropped?.length ?? 1) > 5) throw new Error('사진과 첨부파일은 합계 5개까지 넣을 수 있어요.')
+      for (const item of dropped ?? [undefined]) {
+        if (!alive.current) break
+        const file = await window.coolcalendar.school.uploadChannel(channel.id, item)
+        if (file && alive.current) setFiles(old => [...old, file])
+      }
+    } catch (error) { if (alive.current) setError(schoolError(error)) }
+    finally { working.current = false; if (alive.current) setUploading(false) }
+  }
   async function insertPhoto(): Promise<{file:ChannelFile;dataUrl:string}|null> {
     if(working.current || allFiles.length>=5){setError('사진과 첨부파일은 합계 5개까지 넣을 수 있어요.');return null}
     working.current=true;setUploading(true);setError('')
@@ -278,7 +291,7 @@ export function AnnouncementEditor({ channel, school, onClose, onSaved, initialC
   const invalidAudience = audienceMode === 'selected' && !recipients.length
   const publishHint = !school.online ? '연결이 끊겼어요. 연결 후 게시할 수 있습니다.' : uploading ? '파일을 첨부하고 있어요.' : tooLong ? '본문은 5,000자 이내로 줄여 주세요.' : !title.trim() ? '제목을 입력해 주세요.' : !content.trim() ? '내용을 입력해 주세요.' : invalidAudience ? '게시 대상을 한 명 이상 선택해 주세요.' : '게시 후에는 내용과 대상을 수정할 수 없어요.'
   return <Modal title="공지 쓰기" onClose={close} size="large">
-    <form className="work-form notice-editor" onSubmit={e => {e.preventDefault();if(title.trim() && content.trim() && !invalidAudience && !tooLong && school.online && !busy && !uploading)void submit()}}>
+    <form {...fileDrop(files => void attach(files), busy || uploading || !school.online)} className="work-form notice-editor" onSubmit={e => {e.preventDefault();if(title.trim() && content.trim() && !invalidAudience && !tooLong && school.online && !busy && !uploading)void submit()}}>
       <div className="notice-editor-scroll">
         <section className="notice-editor-section notice-compose" aria-labelledby="notice-content-heading">
           <h3 id="notice-content-heading" className="notice-visually-hidden">공지 내용</h3>

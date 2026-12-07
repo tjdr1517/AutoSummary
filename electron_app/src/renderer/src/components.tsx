@@ -1,3 +1,4 @@
+import { fileDrop } from './file-drop'
 import type { DraftContext, MessageDraft } from '../../shared/message-drafts'
 import { localScheduleMinute, scheduleDelay, scheduleWindow } from '../../shared/message-schedule'
 import { AppUpdates } from './AppUpdates'
@@ -788,11 +789,11 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   const handleClose = useRef(requestClose)
   handleClose.current = requestClose
   useLayoutEffect(() => workspace ? window.coolcalendar.on('composer-close-request', () => handleClose.current()) : undefined, [workspace])
-  async function chooseAssets(kind: 'image' | 'file' | { emoticon: string }): Promise<MessageComposeAsset[]> {
+  async function chooseAssets(kind: 'image' | 'file' | { emoticon: string }, dropped?: File[]): Promise<MessageComposeAsset[]> {
     if (picking || sendingRef.current) return []
     setPicking(true); setError('')
     try {
-      const chosen = typeof kind === 'object' ? [await window.coolcalendar.prepareMessageEmoticon(kind.emoticon)] : await window.coolcalendar.chooseMessageAssets(kind)
+      const chosen = typeof kind === 'object' ? [await window.coolcalendar.prepareMessageEmoticon(kind.emoticon)] : await window.coolcalendar.chooseMessageAssets(kind, dropped)
       if (!mounted.current) { if (!workspace) await window.coolcalendar.discardMessageAssets(chosen.map(file => file.id)); return [] }
       assets.current.push(...chosen.map(file => file.id))
       if (kind === 'file') setFiles(current => [...current, ...chosen])
@@ -888,7 +889,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
       <WorkIcon name="pin" size={14}/>{pinned ? '상단 고정 중' : '상단 고정'}
     </button>
   </div>}>
-    <form className={`compose-layout compose-modern ${peopleOpen ? 'people-open' : 'people-closed'}`} onSubmit={(event) => void send(event)}>
+    <form {...fileDrop(files => void chooseAssets('file', files), locked || picking || discardOpen)} className={`compose-layout compose-modern ${peopleOpen ? 'people-open' : 'people-closed'}`} onSubmit={(event) => void send(event)}>
       <aside id={peoplePanelId} className="compose-recipients" hidden={!peopleOpen} aria-label="주소록">
         <div className="compose-people-heading"><b><WorkIcon name="people" size={16} />주소록</b><button type="button" aria-label="주소록 접기" onClick={() => showPeople(false)}>완료</button></div>
         <label className="directory-search"><WorkIcon name="search" size={15} /><input ref={searchRef} data-autofocus={peopleOpen || undefined} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {

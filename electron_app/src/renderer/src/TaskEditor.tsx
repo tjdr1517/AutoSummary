@@ -1,3 +1,4 @@
+import { fileDrop } from './file-drop'
 import { TemplatePicker, templateDraft } from './TaskDocuments'
 import type { TaskDocument } from '../../shared/school'
 import { TimePicker } from './TimePicker'
@@ -220,7 +221,7 @@ export function TaskEditor({ draftScope, task, draft, users, user, online, chann
     finally{acting.current=false;setBusy(false)}
   }
   const descriptionField=<section data-compose-section="instructions" tabIndex={-1} className="task-compose-description" aria-label={kind==='submission'?'제출 안내':'업무 내용'}><span>{kind==='submission'?'제출 안내':'업무 내용'} <small>선택</small></span>{taskRichText?<NoticeRichEditor placeholder="내용 입력" label={kind==='submission'?'제출 안내':'업무 내용'} initialText={description} initialDoc={richDescription} inlineImages disabled={busy||Boolean(savedId)} onChange={(text,doc)=>{setDescription(text);setRichDescription(doc)}} onImage={insertDescriptionPhoto}/>:<textarea aria-label={kind==='submission'?'제출 안내':'업무 내용'} rows={mode==='table'?2:4} maxLength={20000} value={description} onChange={e=>setDescription(e.target.value)} placeholder="내용 입력"/>}</section>
-  return <><Modal title={task?'업무 수정':'업무 등록'} onClose={close} size="large"><form noValidate className={`work-form task-editor${task ? ' task-existing-editor' : ' task-scroll-editor'}`} onSubmit={event=>void submit(event)}>
+  return <><Modal title={task?'업무 수정':'업무 등록'} onClose={close} size="large"><form {...fileDrop(attachments.choose, busy || attachments.choosing || Boolean(task && kind !== 'shared' && !submissionConversations))} noValidate className={`work-form task-editor${task ? ' task-existing-editor' : ' task-scroll-editor'}`} onSubmit={event=>void submit(event)}>
     <div className="task-editor-layout">
     <div className="task-editor-scroll" ref={scrollArea} onScroll={trackScroll}><fieldset className="task-editor-fields" disabled={busy || Boolean(savedId)}>
       <div className="task-step-panel">

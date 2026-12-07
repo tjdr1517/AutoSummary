@@ -321,10 +321,10 @@ function registerIpc(): void {
   handle('school:request', (_event, action, input) => schoolRequest(action, input, controller!.getConfig()))
   handle('school:upload-notice-image', (_event, channelId) => uploadNoticeImage(channelId))
   handle('school:notice-image', (_event, fileId) => noticeImage(fileId))
-  handle('school:upload-channel', (_event, channelId) => uploadChannelFile(channelId))
+  handle('school:upload-channel', (_event, channelId, path) => uploadChannelFile(channelId, path))
   handle('school:download-channel', (_event, fileId, name) => downloadChannelFile(fileId, name))
   handle('school:upload', (_event, taskId, conversationId) => uploadSchoolFile(taskId, conversationId))
-  handle('school:choose-task-files', (_event, limit) => chooseTaskFiles(limit))
+  handle('school:choose-task-files', (_event, limit, paths) => chooseTaskFiles(limit, paths))
   handle('school:send-task-file', (_event, id, taskId, conversationId) => sendTaskFile(id, taskId, conversationId))
   handle('school:discard-task-files', (_event, ids) => discardTaskFiles(ids))
   handle('school:download', (_event, fileId, name) => downloadSchoolFile(fileId, name))
@@ -412,8 +412,8 @@ function registerIpc(): void {
     win.setAlwaysOnTop(value === true)
     return win.isAlwaysOnTop()
   })
-  handle('message:choose-assets', async (event, kind: 'image' | 'file') => {
-    const chosen = await chooseMessageAssets(BrowserWindow.fromWebContents(event.sender)!, kind)
+  handle('message:choose-assets', async (event, kind: 'image' | 'file', paths?: string[]) => {
+    const chosen = await chooseMessageAssets(BrowserWindow.fromWebContents(event.sender)!, kind, paths)
     return composers.has(event.sender) ? composers.stage(event.sender, chosen) : chosen
   })
   const officeId = () => controller!.getSnapshot().directory.account?.officeId

@@ -11,7 +11,7 @@ buildSync({ stdin: { contents: `
 import React from 'react'; import {createRoot} from 'react-dom/client';
 import {ComposeMessageModal} from './src/renderer/src/components';
 const person=(key,name)=>({key,name,displayName:name,role:'교사',extension:'',status:'online'});
-window.coolcalendar={discardMessageAssets:async()=>{},chooseMessageAssets:async kind=>kind==='image'?[{id:'photo-1',name:'테스트 사진.png',size:70,dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='}]:[{id:'file-1',name:'안내문.pdf',size:2048},{id:'file-2',name:'명단.xlsx',size:4096}],sendMessage:async input=>{window.sent=input;return {sent:true,memoId:1,recipientCount:input.recipientKeys.length,sentAt:''}}};
+window.coolcalendar={discardMessageAssets:async()=>{},chooseMessageAssets:async (kind,files)=>files?files.map(f=>({id:'drop-'+f.name,name:f.name,size:f.size})):kind==='image'?[{id:'photo-1',name:'테스트 사진.png',size:70,dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='}]:[{id:'file-1',name:'안내문.pdf',size:2048},{id:'file-2',name:'명단.xlsx',size:4096}],sendMessage:async input=>{window.sent=input;return {sent:true,memoId:1,recipientCount:input.recipientKeys.length,sentAt:''}}};
 const root=createRoot(document.getElementById('root'));
 window.showComposer=(extra=[])=>root.render(<ComposeMessageModal key={extra.length} directory={{connected:true,syncing:false,error:'',updatedAt:'',currentUserKey:1,contacts:[person(1,'본인'),person(2,'가영'),person(3,'나영'),person(4,'다영'),...extra.map(key=>person(key,'테스트 '+key))],groups:[{key:10,name:'교무부',memberKeys:[1,2,3]},{key:20,name:'연구부',memberKeys:[3]}]}} onClose={()=>{}} onSent={()=>{}}/>);
 window.showComposer();
@@ -48,6 +48,8 @@ app.whenReady().then(async () => {
     assert.equal(await run(`document.querySelectorAll('.tiptap img').length`), 1)
     await run(`[...document.querySelectorAll('button')].find(b=>b.textContent==='파일 첨부').click()`); await settle()
     assert.equal(await run(`document.querySelectorAll('.compose-attachments li').length`), 2)
+    await run(`const transfer=new DataTransfer(); transfer.items.add(new File(['sample'],'자료.png',{type:'image/png'})); document.querySelector('.tiptap').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}))`); await settle()
+    assert.equal(await run(`document.querySelectorAll('.compose-attachments li').length`), 3)
     await run(`document.querySelector('button[aria-label="명단.xlsx 첨부 취소"]').click()`); await settle()
     await run(`document.querySelector('.compose-actions button[type="button"]').click()`); await settle()
     assert.equal(await run(`Boolean(document.querySelector('.compose-discard'))`), true)
@@ -55,7 +57,7 @@ app.whenReady().then(async () => {
     await run(`const input=document.querySelector('.directory-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}))`); await settle()
     await run(`document.querySelector('button[type="submit"]').click()`); await settle()
     assert.deepEqual(await run('window.sent.recipientKeys'), [3,4])
-    assert.deepEqual(await run('window.sent.attachmentIds'), ['file-1'])
+    assert.deepEqual(await run('window.sent.attachmentIds'), ['file-1','drop-자료.png'])
     const rich = await run('window.sent.richBody')
     assert.ok(JSON.stringify(rich).includes('fontFamily'))
     assert.ok(JSON.stringify(rich).includes('24px'))

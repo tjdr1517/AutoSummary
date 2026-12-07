@@ -150,12 +150,12 @@ export interface SchoolApi {
   logout: () => Promise<void>
   request: <T = unknown>(action: SchoolAction, input?: Record<string, unknown>) => Promise<T>
   upload: (taskId: string, conversationId?: string) => Promise<boolean>
-  chooseTaskFiles: (limit: number) => Promise<PendingTaskFile[]>
+  chooseTaskFiles: (limit: number, dropped?: File[]) => Promise<PendingTaskFile[]>
   sendTaskFile: (id: string, taskId: string, conversationId?: string) => Promise<void>
   discardTaskFiles: (ids: string[]) => Promise<void>
   uploadNoticeImage: (channelId: string) => Promise<{file: ChannelFile; dataUrl: string} | null>
   noticeImage: (fileId: string) => Promise<string>
-  uploadChannel: (channelId: string) => Promise<ChannelFile | null>
+  uploadChannel: (channelId: string, dropped?: File) => Promise<ChannelFile | null>
   downloadChannel: (fileId: string, name: string) => Promise<boolean>
   download: (fileId: string, name: string) => Promise<boolean>
 }

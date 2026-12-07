@@ -393,7 +393,7 @@ export interface CoolCalendarApi {
   downloadMessageAttachments: (messageKey: number, direction: MessageDirection, indices?: number[]) => Promise<MessageDownloadResult | null>
   getMessageAttachmentPaths: (messageKey: number, direction: MessageDirection) => Promise<string[]>
   markMessageRead: (messageKey: number) => Promise<MarkReadResult>
-  chooseMessageAssets: (kind: 'image' | 'file') => Promise<MessageComposeAsset[]>
+  chooseMessageAssets: (kind: 'image' | 'file', dropped?: File[]) => Promise<MessageComposeAsset[]>
   listMessageEmoticonPacks: () => Promise<MessageEmoticonPack[]>
   getMessageEmoticons: (pack: string) => Promise<MessageEmoticon[]>
   getRecentMessageEmoticons: (ids: string[]) => Promise<MessageEmoticon[]>

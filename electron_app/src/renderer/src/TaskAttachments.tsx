@@ -1,3 +1,4 @@
+import { fileDrop } from './file-drop'
 import { useEffect, useRef, useState } from 'react'
 import type { PendingTaskFile } from '../../shared/school'
 import { schoolError } from './school-hooks'
@@ -33,11 +34,12 @@ export function useTaskAttachments(draftKey?: string) {
       else void window.coolcalendar.school.discardTaskFiles(current.current.map(f=>f.id))
     }
   }, [])
-  async function choose(): Promise<void> {
+  async function choose(dropped?: File[]): Promise<void> {
     if (selecting.current) return
     selecting.current = true; setChoosing(true); setError('')
     try {
-      const added = await window.coolcalendar.school.chooseTaskFiles(5 - current.current.length)
+      if (dropped && dropped.length + current.current.length > 5) throw new Error('첨부파일은 최대 5개까지 추가할 수 있습니다.')
+      const added = await window.coolcalendar.school.chooseTaskFiles(5 - current.current.length, dropped)
       if (!mounted.current) { await window.coolcalendar.school.discardTaskFiles(added.map(f=>f.id)); return }
       update([...current.current, ...added])
     } catch (reason) { if (mounted.current) setError(schoolError(reason)) }
@@ -76,7 +78,7 @@ export function TaskFilePicker({draftKey, taskId, conversationId, label, disable
 }): React.JSX.Element {
   const attachments = useTaskAttachments(draftKey)
   return <>
-    <div className="task-attachment-picker"><button type="button" className="task-inline-action" title="파일당 20 MB · 최대 5개" disabled={disabled || attachments.choosing || attachments.files.length>=5} onClick={()=>void attachments.choose()}><WorkIcon name="plus" size={14}/>{label}</button></div>
+    <div {...fileDrop(attachments.choose, disabled || attachments.choosing)} className="task-attachment-picker"><button type="button" className="task-inline-action" title="파일당 20 MB · 최대 5개" disabled={disabled || attachments.choosing || attachments.files.length>=5} onClick={()=>void attachments.choose()}><WorkIcon name="plus" size={14}/>{label}</button></div>
     {attachments.error && <p className="work-alert" role="alert">{attachments.error}</p>}
     <PendingTaskFiles files={attachments.files} disabled={disabled} onRemove={attachments.remove}/>
     {attachments.files.length>0 && <button type="button" className="button primary small" disabled={disabled || attachments.choosing} onClick={()=>void act(()=>attachments.upload(taskId,conversationId),'파일을 등록했습니다.')}>파일 등록</button>}

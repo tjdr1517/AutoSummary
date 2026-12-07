@@ -48,7 +48,7 @@ export function ChannelView({ children, channel, school, onStar, onInvite, onLea
       {!school.online && <span className="channel-offline" role="status">연결 확인 중</span>}
       {school.data?.capabilities?.collaboration && <button className="channel-header-button" aria-label="이 채널에서 검색" title="이 채널에서 검색 (Ctrl+F)" onClick={onSearch}><WorkIcon name="search" size={17}/><span>채널 검색</span></button>}
       <label className="channel-alert-mode" data-mode={alertMode} title="이 채널의 알림">
-        <WorkIcon name="activity" size={16}/>
+        <WorkIcon name={alertMode === 'off' ? 'bellOff' : alertMode === 'mentions' ? 'mention' : 'activity'} size={16}/>
         <select aria-label="이 채널의 알림" value={alertMode} onChange={event => onAlertMode(event.target.value as ChannelAlertMode)}>
           <option value="all">모든 알림</option><option value="mentions">멘션만 받기</option><option value="off">알림 끄기</option>
         </select>

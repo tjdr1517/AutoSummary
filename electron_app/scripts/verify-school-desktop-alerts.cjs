@@ -139,6 +139,36 @@ async function verify() {
       const toggleMembers = () => run("document.querySelector('.channel-members').click()")
       await toggleMembers()
       await until(() => run("document.querySelectorAll('#channel-members-panel .school-participant-profile').length === 2"), 'channel participants in side panel')
+      assert.ok(await run(`Math.abs(document.querySelector('.channel-toolbar').getBoundingClientRect().bottom -
+        document.querySelector('.channel-members-panel header').getBoundingClientRect().bottom) < 1`), 'shared header divider')
+      const filePaths = ['학년 회의.txt','참고 자료.pdf'].map(name => join(profile, name))
+      for (const path of filePaths) writeFileSync(path, 'drop fixture')
+      const inspector = win.webContents.debugger
+      inspector.attach()
+      try {
+        await run("const input=document.createElement('input');input.type='file';input.multiple=true;input.hidden=true;input.id='drop-fixture';document.body.append(input)")
+        const {root} = await inspector.sendCommand('DOM.getDocument')
+        const {nodeId} = await inspector.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector:'#drop-fixture'})
+        await inspector.sendCommand('DOM.setFileInputFiles',{nodeId,files:filePaths})
+        await run(`(() => {
+          const transfer = new DataTransfer()
+          const input = document.querySelector('#drop-fixture')
+          for (const file of input.files) transfer.items.add(file)
+          document.querySelector('#channel-message-input').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}))
+        })()`)
+        await until(() => run("document.querySelectorAll('.channel-pending-file').length === 2"), 'multiple native files dropped into chat')
+        const droppedFiles = "Array.from(document.querySelector('#drop-fixture').files)"
+        const taskFiles = await run(`window.coolcalendar.school.chooseTaskFiles(2,${droppedFiles})`)
+        assert.deepEqual(taskFiles.map(f=>f.name), ['학년 회의.txt','참고 자료.pdf'])
+        await run(`window.coolcalendar.school.discardTaskFiles(${JSON.stringify(taskFiles.map(f=>f.id))})`)
+        assert.equal(await run(`window.coolcalendar.school.chooseTaskFiles(1,${droppedFiles}).then(()=>false,e=>String(e).includes('1개'))`), true)
+        const assets = await run("window.coolcalendar.chooseMessageAssets('file',Array.from(document.querySelector('#drop-fixture').files))")
+        assert.deepEqual(assets.map(f=>f.name), ['학년 회의.txt','참고 자료.pdf'])
+        await run(`window.coolcalendar.discardMessageAssets(${JSON.stringify(assets.map(f=>f.id))})`)
+      } finally {
+        inspector.detach()
+        await run("document.querySelector('#drop-fixture')?.remove()")
+      }
       await control('#channel-message-input', '작성 중인 메시지')
       assert.ok(await run(`(() => {
         const input = document.querySelector('#channel-message-input')
@@ -176,11 +206,14 @@ async function verify() {
           baseline = current
           return stable
         }, 'settled header after window resize')
+        const icons = new Set()
         for (const mode of ['mentions', 'off', 'all']) {
           await control('.channel-alert-mode select', mode)
           await until(() => run(`document.querySelector('.channel-alert-mode').dataset.mode === '${mode}'`), 'applied ' + mode)
+          icons.add(await run("document.querySelector('.channel-alert-mode svg').innerHTML"))
           assert.deepEqual(await positions(), baseline, 'stable header at ' + width + ' for ' + mode)
         }
+        assert.equal(icons.size, 3, 'distinct alert icons')
       }
       win.setMinimumSize(...minimum)
       win.setBounds(bounds)

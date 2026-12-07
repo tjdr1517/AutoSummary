@@ -917,3 +917,5 @@ kbd { border-color: var(--line); background: var(--surface); }
 .title-school-status { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; color: var(--muted); font-size: 12px; margin-inline: 8px; }
 .lab-feature { flex: 0 0 auto; }
 .lab-options { display: grid; gap: 12px; margin: 12px 0 0; }
+
+[data-file-hover] { outline: 2px dashed var(--hub-purple, #6652ac); outline-offset: -3px; }

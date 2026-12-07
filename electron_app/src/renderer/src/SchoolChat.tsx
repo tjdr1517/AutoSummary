@@ -1,3 +1,4 @@
+import { fileDrop } from './file-drop'
 import { confirmAction } from './confirmation'
 import { UserAvatar } from './SchoolProfiles'
 import { HistoryBlock } from './HistoryBlock'
@@ -162,12 +163,16 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
       requestAnimationFrame(() => { if (scroller.current) scroller.current.scrollTop = previousTop + scroller.current.scrollHeight - previousHeight })
     } catch (reason) { if (alive.current) setError(schoolError(reason)) } finally { fetchBusy.current = false; if (alive.current) setLoading(false) }
   }
-  async function attach(): Promise<void> {
-    if (channel.archived || uploadBusy.current || sendBusy.current || files.length >= 5 || !school.online || !school.data?.capabilities?.channelFiles) return
+  async function attach(dropped?: File[]): Promise<void> {
+    if (channel.archived || uploadBusy.current || sendBusy.current || !school.online || !school.data?.capabilities?.channelFiles) return
     uploadBusy.current = true; setUploading(true); setActionError('')
     try {
-      const file = await window.coolcalendar.school.uploadChannel(channel.id)
-      if (file) onFilesChange((current) => [...current, file])
+      if (files.length + (dropped?.length ?? 1) > 5) throw new Error('첨부파일은 최대 5개까지 추가할 수 있습니다.')
+      for (const item of dropped ?? [undefined]) {
+        if (!alive.current) break
+        const file = await window.coolcalendar.school.uploadChannel(channel.id, item)
+        if (file) onFilesChange(current => [...current, file])
+      }
     } catch (reason) { if (alive.current) setActionError(schoolError(reason)) }
     finally { uploadBusy.current = false; if (alive.current) setUploading(false) }
   }
@@ -253,7 +258,7 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     } catch (reason) { if (alive.current) setActionError(schoolError(reason)) }
     finally { followBusy.current = false; if (alive.current) setFollowing(false) }
   }
-  return <section className={`channel-conversation ${announcementDiscussion ? 'notice-discussion' : threadId ? 'thread-panel' : 'channel-main'}`} aria-label={announcementDiscussion ? '공지 질문·답변' : threadId ? '질문별 답글' : `${channel.name} 대화`} onKeyDown={e => { if(threadId && !announcementDiscussion && e.key === 'Escape' && !e.nativeEvent.isComposing && !document.querySelector('[role="dialog"]')) { e.stopPropagation();onCloseThread?.() } }}>
+  return <section {...fileDrop(files => void attach(files), busy || uploading || !school.online || Boolean(channel.archived) || !school.data?.capabilities?.channelFiles || Boolean(channel.announcements && !threadId))} className={`channel-conversation ${announcementDiscussion ? 'notice-discussion' : threadId ? 'thread-panel' : 'channel-main'}`} aria-label={announcementDiscussion ? '공지 질문·답변' : threadId ? '질문별 답글' : `${channel.name} 대화`} onKeyDown={e => { if(threadId && !announcementDiscussion && e.key === 'Escape' && !e.nativeEvent.isComposing && !document.querySelector('[role="dialog"]')) { e.stopPropagation();onCloseThread?.() } }}>
     {announcementDiscussion && <header className="notice-discussion-heading"><h3 tabIndex={-1}>질문·답변 <span>{root?.replyCount || 0}</span></h3><button className="button secondary small" aria-pressed={followed} disabled={!school.online || following || !root} onClick={() => void toggleFollow()}>{followed ? '답변 알림 켜짐' : '답변 알림 받기'}</button></header>}
     {threadId && !announcementDiscussion && <header className="thread-header"><div><h2>답글</h2><span title={root?.body.split('\n')[0]}># {channel.name}{root && ` · ${root.body.split('\n')[0]}`}</span></div><button className="button secondary small" disabled={!school.online || following} onClick={() => void toggleFollow()}>{followed ? '답글 알림 끄기' : '답글 알림 받기'}</button><button className="icon-button" aria-label="답글 닫기" title="답글 닫기 (Esc)" onClick={onCloseThread}><WorkIcon name="close" /></button></header>}
     {error && <div className="work-alert" role="alert">{error}<button className="button secondary small" onClick={() => void reload.current()}>다시 연결</button></div>}

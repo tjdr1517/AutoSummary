@@ -1,3 +1,4 @@
+import { fileDrop } from './file-drop'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { SchoolProfile, SchoolUser } from '../../shared/school'
 import { schoolUsernameError, schoolUsernameLabel, schoolUsernameMaxLength, schoolUsernamePattern, schoolPasswordMinLength, schoolPasswordMaxLength } from '../../../../school_server/account-policy.mjs'
@@ -84,7 +85,10 @@ function ProfileFields({ draft, onChange, user, onError, onPhotoBusy }: { draft:
   }
   return <>
     {cropPhoto && <ProfilePhotoCropper photo={cropPhoto} onCancel={() => { setCropPhoto(null); onPhotoBusy(false) }} onApply={(avatar, photo) => { onChange({ ...draftRef.current, avatar }); setSourcePhoto(photo); setCropPhoto(null); onPhotoBusy(false) }} />}
-    <div className="school-photo-editor">
+    <div {...fileDrop(files => {
+      if (files.length === 1) void choose(files[0])
+      else onError('프로필 사진은 한 장씩 선택해 주세요.')
+    }, Boolean(cropPhoto))} className="school-photo-editor">
       {draft.avatar !== undefined ? <span className="work-avatar school-user-avatar large">{draft.avatar ? <img src={draft.avatar} alt="선택한 프로필 사진" /> : draft.name.slice(0, 1) || 'C'}</span> : <UserAvatar user={user} large />}
       <div><b>프로필 사진</b><p>학교 안에서 함께 쓰는 사진입니다.</p><div className="school-photo-actions"><button type="button" className="button secondary" onClick={() => input.current?.click()}>사진 선택</button>{sourcePhoto && draft.avatar && <button type="button" className="button secondary" onClick={() => { setCropPhoto(sourcePhoto); onPhotoBusy(true) }}>범위 다시 조정</button>}<button type="button" className="button ghost" disabled={draft.avatar === null || (!draft.avatar && !user?.profile?.avatarVersion)} onClick={() => { onChange({ ...draft, avatar: null }); setSourcePhoto(null) }}>사진 삭제</button></div><small>JPG·PNG·WebP, 최대 5MB · 선택 후 크기와 위치를 조정합니다.</small></div>
       <input ref={input} type="file" accept="image/jpeg,image/png,image/webp" hidden aria-label="프로필 사진 파일" onChange={event => void choose(event.target.files?.[0])} />

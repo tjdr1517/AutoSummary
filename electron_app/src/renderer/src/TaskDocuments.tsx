@@ -1,3 +1,4 @@
+import { fileDrop } from './file-drop'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { SchoolTask, TaskDocument } from '../../shared/school'
 import { checkDocument, maxDocumentBytes } from '../../../../school_server/document-format.mjs'
@@ -32,7 +33,10 @@ export function TemplatePicker({ value, onChange }: { value?: TaskDocument; onCh
       checkDocument(file.name,bytes);setEditing({name:file.name,data:documentData(bytes)})
     } catch(reason){setError(schoolError(reason))} finally {setLoading(false)}
   }
-  return <section className="document-picker" data-compose-section="fields" tabIndex={-1}>
+  return <section {...fileDrop(files => {
+    if (files.length === 1) void choose(files[0])
+    else setError('제출 양식은 한 파일씩 선택해 주세요.')
+  }, loading || Boolean(editing))} className="document-picker" data-compose-section="fields" tabIndex={-1}>
     <h4>제출 양식</h4>
     {value && <button type="button" className="document-filename" disabled={loading} onClick={()=>setEditing(value)}><WorkIcon name="file" size={18}/><strong>{value.name}</strong><span>양식 편집</span></button>}
     <div className="document-choices">

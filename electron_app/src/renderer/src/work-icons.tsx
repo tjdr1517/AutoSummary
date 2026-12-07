@@ -12,6 +12,8 @@ export function WorkIcon({ name, size = 20 }: { name: string; size?: number }): 
     announcement: <><path d="M3 10h4l13-6v16L7 14H3ZM7 14l2 7h4l-2-5M7 10v4" /></>,
     home: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z" /></>,
     tasks: <><rect x="4" y="4" width="16" height="17" rx="3" /><path d="M9 4V2h6v2M8 11l2 2 5-5M8 17h8" /></>,
+    mention: <><circle cx="12" cy="12" r="3.5"/><path d="M15.5 8.5v5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-4.5 7.5"/></>,
+    bellOff: <><path d="m3 3 18 18M9 4.8A6 6 0 0 1 18 10c0 2 .3 3.3 1 4.6M6.3 7.5C6 8.2 6 9.1 6 10c0 4-1.5 5.5-3 7h14M10 20h4"/></>,
     activity: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M9 21h6" /></>,
     chat: <><path d="M21 11a9 9 0 0 1-9 9H4l-2 2V11a9 9 0 0 1 19 0Z" /><path d="M7 9h10M7 13h6" /></>,
     hash: <path d="M10 3 8 21M17 3l-2 18M4 9h17M3 15h17" />,
