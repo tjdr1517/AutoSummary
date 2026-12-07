@@ -120,24 +120,25 @@
 /* Channel identity and navigation share one calm header surface. */
 .channel-header.compact-channel-header { padding: 10px 24px 6px; min-height: 62px; gap: 16px; background: var(--panel); }
 .compact-channel-header .channel-heading { flex: 1; gap: 10px; }
-.compact-channel-header .channel-heading > svg { color: var(--muted); }
+.channel-kind-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--hub-purple-soft); color: var(--hub-purple); }
+.channel-title-row button:focus-visible { outline: 2px solid var(--hub-purple); outline-offset: -2px; }
 .compact-channel-header .channel-heading-copy { flex: 1; min-width: 0; }
 .channel-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .compact-channel-header .channel-title-row h1 { width: max-content; min-width: 0; font-size: 17px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact-channel-header .channel-title-button { display: flex; width: max-content; min-width: 0; max-width: 100%; margin: 0; padding: 2px 0; gap: 6px; letter-spacing: inherit; }
 .compact-channel-header .channel-title-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact-channel-header .channel-title-button svg { transform: none; }
-.compact-channel-header .channel-heading p { margin-top: 1px; font-size: 12px; line-height: 1.5; }
+.compact-channel-header .channel-heading p { display: block; margin-top: 2px; font-size: 13px; line-height: 1.5; }
 .channel-favorite { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
 .channel-header.compact-channel-header { flex-wrap: wrap; row-gap: 6px; }
-.compact-channel-header .channel-heading { flex-basis: 150px; }
+.compact-channel-header .channel-heading { flex-basis: min(100%, 224px); }
 .compact-channel-header .channel-header-actions { flex-wrap: wrap; max-width: 100%; gap: 6px; }
 .channel-alert-mode { position: relative; display: inline-flex; align-items: center; color: var(--hub-purple); }
 .channel-alert-mode svg { position: absolute; left: 10px; pointer-events: none; }
 .channel-alert-mode select { box-sizing: border-box; inline-size: 10em; height: 34px; min-height: 34px; padding: 4px 9px 4px 32px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .channel-alert-mode[data-mode="off"] { color: var(--muted); }
 .channel-header-actions .channel-header-button { min-height: 34px; border-radius: 8px; }
-.channel-title-row .channel-members { flex: none; gap: 4px; padding-inline: 4px; font-variant-numeric: tabular-nums; }
+.channel-title-row .channel-members { flex: none; gap: 4px; min-height: 28px; padding: 2px 7px; border-radius: 6px; background: var(--surface-soft); color: var(--muted-bright); font-size: 12px; font-variant-numeric: tabular-nums; }
 .channel-header-actions .channel-more-trigger { width: 34px; }
 .channel-header-actions :focus-visible { outline: 2px solid var(--hub-purple); outline-offset: 2px; }
 .channel-header-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-bright); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }

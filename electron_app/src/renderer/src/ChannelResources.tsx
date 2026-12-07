@@ -26,12 +26,14 @@ export function ChannelHeader({ channel, school, onStar, onInvite, onLeave, onHi
   const moreMenu = useRef<HTMLDivElement>(null)
   const hasSettings = Boolean(school.data?.capabilities?.channelManagement && !channel.direct && !channel.announcements)
   const members = school.data?.users.filter(u => school.data?.capabilities?.channelOrganization ? channel.memberIds.includes(u.id) : channel.visibility === 'school' ? u.active : channel.memberIds.includes(u.id)) || []
+  const oneToOne = channel.direct && channel.memberIds.length === 2
+  const openMembers = () => hasSettings ? setSettings('members') : setPeople(true)
   return <><header className={`channel-header unified-channel-header compact-channel-header ${channel.announcements ? 'notice-channel-header' : ''}`}>
     <div className="channel-heading">
-      <WorkIcon name={channel.announcements ? 'announcement' : channel.direct ? 'chat' : channel.visibility === 'school' ? 'hash' : 'lock'} size={20}/>
+      <span className="channel-kind-icon" aria-hidden="true"><WorkIcon name={channel.announcements ? 'announcement' : channel.direct ? 'chat' : channel.visibility === 'school' ? 'hash' : 'lock'} size={20}/></span>
       <div className="channel-heading-copy"><div className="channel-title-row"><h1>{hasSettings ? <button className="channel-title-button" title="채널 정보" onClick={()=>setSettings('info')}><span>{channel.name}</span><WorkIcon name="chevronDown" size={14}/></button> : channel.name}</h1>
+        {!oneToOne && <button className="channel-header-button channel-members" aria-label={`채널 참여자 ${members.length}명`} title="참여자 목록 열기" onClick={openMembers}><WorkIcon name="people" size={15}/><span>{members.length}명</span></button>}
         {school.data?.capabilities?.channelOrganization && <button className={`channel-favorite ${channel.starred ? 'is-starred' : ''}`} aria-label={channel.starred ? '즐겨찾기 해제' : '즐겨찾기 추가'} aria-pressed={Boolean(channel.starred)} title={channel.starred ? '즐겨찾기 해제' : '즐겨찾기 추가'} onClick={onStar} disabled={!school.online}><WorkIcon name="star" size={16}/></button>}
-        <button className="channel-header-button channel-members" aria-label={`채널 참여자 ${members.length}명`} onClick={()=>hasSettings?setSettings('members'):setPeople(true)}><WorkIcon name="people" size={15}/><span>참여자 {members.length}명</span></button>
         {channel.archived && <span className="channel-archived-badge">보관됨</span>}
       </div>{channel.description && !channel.announcements && <p title={channel.description}>{channel.description}</p>}</div>
     </div>
@@ -47,6 +49,7 @@ export function ChannelHeader({ channel, school, onStar, onInvite, onLeave, onHi
       <button className="channel-header-button channel-more-trigger" popoverTarget="channel-header-menu" aria-label="채널 더 보기" title="채널 더 보기"><WorkIcon name="more" size={20}/></button>
       <div id="channel-header-menu" ref={moreMenu} popover="auto" className="channel-header-menu" aria-label="채널 더 보기">
         {school.data?.capabilities?.collaboration && <button onClick={() => { moreMenu.current?.hidePopover(); onGlobalSearch() }}><WorkIcon name="search" size={16}/>학교 전체 검색</button>}
+        {oneToOne && <button onClick={() => { moreMenu.current?.hidePopover(); openMembers() }}><WorkIcon name="people" size={16}/>참여자 보기</button>}
         {channel.direct && school.data?.capabilities?.directHiding && <button disabled={!school.online} onClick={()=>{moreMenu.current?.hidePopover();onHide()}}><WorkIcon name="close" size={16}/>내 목록에서 숨기기</button>}
         {hasSettings && <button onClick={()=>{moreMenu.current?.hidePopover();setSettings('info')}}>채널 정보</button>}
         {hasSettings && channel.canManage && <button onClick={()=>{moreMenu.current?.hidePopover();setSettings(channel.archived?'manage':'info')}}>채널 설정</button>}
