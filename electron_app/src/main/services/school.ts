@@ -1,3 +1,5 @@
+import { cachedConversation, cachedSchoolSnapshot, openSchoolCache, readSchoolCacheValue, saveSchoolCacheValue, saveConversation, saveSchoolSnapshot } from './school-offline'
+import type { ChannelMessage, SchoolChannel, SchoolSnapshot, ThreadHistory, TimetableWeek } from '../../shared/school'
 import { readAccountWorkbook, writeAccountTemplate } from './account-workbook'
 import { readTeacherWorkbook } from './timetable-import'
 import { teacherWorkbook } from './timetable-export'
@@ -219,9 +221,89 @@ function identifier(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9-]{36}$/i.test(value)) throw new Error('항목 번호가 올바르지 않습니다.')
   return value
 }
+async function syncConversation(session: Session, channel: SchoolChannel): Promise<void> {
+  const channelId = channel.id
+  const stamp = JSON.stringify(channel.historyRevision ?? channel.lastMessage)
+  const path = '/api/channels/' + identifier(channelId)
+  const key = 'history:' + channelId
+  const previous = readSchoolCacheValue<{stamp:string; latest:number; edits?:number}>(key)
+  if (previous?.stamp === stamp) return
+  const getHistory = async (url:string): Promise<ThreadHistory> => {
+    const result = await send(session, 'GET', url) as ThreadHistory
+    if (current !== session) throw new Error('학교 계정이 변경되었습니다.')
+    saveConversation(channelId, result)
+    return result
+  }
+  async function syncReplies(rootId: string, after: number): Promise<void> {
+    while (true) {
+      const page = await getHistory(path + '/threads/' + identifier(rootId) + '?after=' + after)
+      const last = page.messages.at(-1)?.seq ?? after
+      if (!page.hasMore || last <= after) return
+      after = last
+    }
+  }
+  if (previous && channel.historyRevision && previous.edits !== undefined) {
+    let after = previous.latest
+    while (after < channel.historyRevision.messages) {
+      const batch = await getHistory(path + '/messages?after=' + after)
+      for (const root of batch.threadUpdates ?? []) {
+        if (root.lastReplySeq > after) await syncReplies(root.id, after)
+      }
+      if (!batch.nextAfter || batch.nextAfter <= after) break
+      after = batch.nextAfter
+    }
+    let edits = previous.edits
+    while (edits < channel.historyRevision.edits) {
+      const changes = await getHistory(path + '/updates?after=' + edits)
+      if (!changes.nextAfter || changes.nextAfter <= edits) break
+      edits = changes.nextAfter
+    }
+    saveSchoolCacheValue(key, {stamp, latest:after, edits})
+    return
+  }
+  let page = await getHistory(path + '/messages')
+  const latest = page.messages.at(-1)?.seq ?? 0
+  while (page.messages.length) {
+    for (const root of page.messages) {
+      if (root.replyCount) await syncReplies(root.id, 0)
+    }
+    const before = page.messages[0].seq
+    if (!page.hasMore || before <= (previous?.latest ?? 0)) break
+    page = await getHistory(path + '/messages?before=' + before)
+  }
+  saveSchoolCacheValue(key, {stamp, latest: channel.historyRevision?.messages ?? latest, edits: channel.historyRevision?.edits})
+}
+function timetableMonday(value: unknown): string {
+  const day = new Date(String(value) + 'T00:00:00Z')
+  day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7)
+  return day.toISOString().slice(0,10)
+}
+let syncing: Session | undefined
+async function syncRecentConversations(session: Session, data: SchoolSnapshot): Promise<void> {
+  if (syncing === session || data.user.mustChangePassword) return
+  syncing = session
+  try {
+    for (const channel of data.channels || []) {
+      if (current !== session) return
+      if (!channel.lastMessage || channel.joined === false || channel.announcements) continue
+      try { await syncConversation(session, channel) }
+      catch { if (!eventsConnected || current !== session) return }
+    }
+  } finally { if (syncing === session) syncing = undefined }
+}
 export async function schoolRequest(action: SchoolAction, input: Record<string, unknown> = {}, preferences: NotificationStyle): Promise<unknown> {
   const session = load()
   if (!session.token) throw new Error('학교 계정으로 로그인해 주세요.')
+  if (input.offline === true) {
+    openSchoolCache(session.token)
+    if (action === 'snapshot') return cachedSchoolSnapshot()
+    if (cachedSchoolSnapshot()?.user.mustChangePassword) throw new Error('학교 비밀번호를 먼저 변경해 주세요.')
+    if (action === 'timetable-week') return readSchoolCacheValue<TimetableWeek>('week:' + timetableMonday(input.date))
+    if (action === 'channel-messages' || action === 'thread-messages') {
+      return cachedConversation(identifier(input.channelId), action === 'thread-messages' ? identifier(input.rootId) : '', input.before === undefined ? undefined : Number(input.before))
+    }
+    throw new Error('오프라인에서는 저장된 내용만 볼 수 있습니다.')
+  }
   if (action === 'desktop-alert') {
     if ((preferences.notificationMode !== 'windows' || Notification.isSupported()) && input.serverUrl === session.serverUrl && input.username === session.username) {
       const target = { channelId: input.channelId ? identifier(input.channelId) : undefined, rootId: input.rootId ? identifier(input.rootId) : undefined, taskId: input.taskId ? identifier(input.taskId) : undefined }
@@ -376,6 +458,25 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
   if (action === 'status' || action === 'comment') route = ['POST', `/api/tasks/${identifier(input.taskId)}/${action === 'status' ? 'status' : 'comments'}`]
   if (!route) throw new Error('지원하지 않는 학교 서버 요청입니다.')
   const response = await send(session, route[0], route[1], route[0] === 'GET' ? undefined : input)
+  if (current !== session) throw new Error('학교 계정이 변경되었습니다.')
+  try {
+    if (action === 'snapshot') {
+      openSchoolCache(session.token)
+      saveSchoolSnapshot(response as SchoolSnapshot)
+      void syncRecentConversations(session, response as SchoolSnapshot)
+    } else if (action === 'timetable-week') {
+      openSchoolCache(session.token)
+      saveSchoolCacheValue('week:' + timetableMonday(input.date), response)
+    } else if (['channel-messages','thread-messages','message-updates','send-channel-message'].includes(action)) {
+      openSchoolCache(session.token)
+      const history = action === 'send-channel-message' ? {messages:[(response as {message:ChannelMessage & {created_at?:string;author_id?:string;parent_id?:string}}).message].filter(Boolean).map(message => ({
+        ...message, parentId: message.parentId ?? message.parent_id ?? (typeof input.parentId === 'string' ? input.parentId : null),
+        authorId: message.authorId ?? message.author_id ?? cachedSchoolSnapshot()?.user.id ?? '',
+        createdAt: message.createdAt ?? message.created_at ?? ''
+      }))} : response as ThreadHistory
+      saveConversation(String(input.channelId), history)
+    }
+  } catch (error) { console.warn('학교 오프라인 사본 저장 실패', error instanceof Error ? error.name : '') }
   if (action === 'password' && current === session && session.encryptedPassword && typeof input.password === 'string') {
     save({ ...session, encryptedPassword: safeStorage.encryptString(input.password).toString('base64') })
   }

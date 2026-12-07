@@ -28,6 +28,10 @@ test('학교 PC 알림은 동시에 온 배정·공지·대화방별 메시지�
   const mentioned = newSchoolAlerts(previous, { ...data, notificationMessages: [mention] }, defaultSchoolAlerts).filter(a => a.kind === 'chat')
   assert.equal(mentioned.length, 1)
   assert.equal(mentioned[0].rootId, 'new')
+  const filtered = modes => newSchoolAlerts(previous, {...data, notificationMessages:[dm,mention]}, {...defaultSchoolAlerts, channels:modes}).filter(a=>a.kind==='chat')
+  assert.deepEqual(filtered({room:'mentions',direct:'off'}).map(a=>a.rootId), ['new'])
+  assert.deepEqual(filtered({room:'off',direct:'mentions'}), [])
+  assert.deepEqual(newSchoolAlerts(previous,data,{...defaultSchoolAlerts,channels:{room:'mentions'}}).filter(a=>a.channelId==='room'), [])
   const older = { ...room, unread: 1, latestUnreadMessage: { ...post, id: 'old', seq: 10 } }
   assert.deepEqual(newSchoolAlerts(data, { ...data, channels: [older] }, defaultSchoolAlerts), [])
   const legacy = { ...room, latestUnreadMessage: undefined, unread: 1, lastMessage: post }

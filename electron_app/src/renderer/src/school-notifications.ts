@@ -10,7 +10,11 @@ export function messageNotifications(data: SchoolSnapshot | null): SchoolMessage
   return [...mentions, ...replies, ...direct]
 }
 
-export interface SchoolAlertPreferences { enabled: boolean; chats: boolean; tasks: boolean; announcements: boolean }
+export type ChannelAlertMode = 'all' | 'mentions' | 'off'
+export function allowsChannelAlert(mode: ChannelAlertMode | undefined, kind?: string): boolean {
+  return mode !== 'off' && (mode !== 'mentions' || kind === 'mention')
+}
+export interface SchoolAlertPreferences { channels?: Record<string,ChannelAlertMode>; enabled: boolean; chats: boolean; tasks: boolean; announcements: boolean }
 export const defaultSchoolAlerts: SchoolAlertPreferences = { enabled: true, chats: true, tasks: true, announcements: true }
 export interface SchoolDesktopAlert extends SchoolNotificationTarget {
   kind: 'chat' | 'task' | 'assignment' | 'announcement'
@@ -26,7 +30,7 @@ export function newSchoolAlerts(previous: SchoolSnapshot, data: SchoolSnapshot, 
     const announcements = (snapshot: SchoolSnapshot) => [...(snapshot.announcementNotifications || []), ...(snapshot.pendingAnnouncements || [])]
     const known = new Set(announcements(previous).map(item => item.id))
     for (const item of announcements(data)) {
-      if (known.has(item.id) || item.authorId === data.user.id || item.archived || item.isRead) continue
+      if (!allowsChannelAlert(prefs.channels?.[item.channelId]) || known.has(item.id) || item.authorId === data.user.id || item.archived || item.isRead) continue
       known.add(item.id)
       alerts.push({ kind: 'announcement', title: '새 학교 공지', body: item.title, announcementId: item.id })
     }
@@ -56,7 +60,7 @@ export function newSchoolAlerts(previous: SchoolSnapshot, data: SchoolSnapshot, 
     const topLevel = new Set(messages.filter(item => item.messageId === item.rootId).map(item => item.messageId))
     const legacyAlertChannels = new Set<string>()
     for (const message of messages) {
-      if (known.has(message.messageId)) continue
+      if (!allowsChannelAlert(prefs.channels?.[message.channelId], message.kind) || known.has(message.messageId)) continue
       const channel = channels.get(message.channelId)
       if (!channel || channel.archived || channel.joined === false) continue
       const rootId = message.kind === 'direct' || (message.messageId === message.rootId && channel.direct) ? undefined : message.rootId
@@ -67,7 +71,7 @@ export function newSchoolAlerts(previous: SchoolSnapshot, data: SchoolSnapshot, 
       grouped.set(target, { kind: 'chat', title: label + ' · ' + channel.name, body: (people.get(message.authorId) || '교직원') + ' · ' + (message.body || '첨부파일'), channelId: channel.id, rootId })
     }
     for (const channel of channels.values()) {
-      if (!channel.unread || channel.direct || channel.announcements || channel.archived || channel.joined === false) continue
+      if (!allowsChannelAlert(prefs.channels?.[channel.id]) || !channel.unread || channel.direct || channel.announcements || channel.archived || channel.joined === false) continue
       const old = previousChannels.get(channel.id)
       const latest = channel.latestUnreadMessage
       // Servers predating latestUnreadMessage only supply a channel preview.

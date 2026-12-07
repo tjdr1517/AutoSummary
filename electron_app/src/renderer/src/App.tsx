@@ -19,7 +19,7 @@ import { confirmAction } from './confirmation'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AiEventSuggestion, AppConfig, CalendarEvent, Message, MessageAnalysis, MessageListFilter, MessagePage, MessageReadFilter, MessengerLoginInput } from '../../shared/types'
 import { AppUpdates } from './AppUpdates'
-import { AiEventSuggestionModal, CalendarBoard, DirectoryModal, EmptyState, EventEditor, SettingsModal, Toast, TrashModal, WindowControls } from './components'
+import { AiEventSuggestionModal, CalendarBoard, DirectoryPanel, EmptyState, EventEditor, SettingsModal, Toast, TrashModal, WindowControls } from './components'
 import { dateInMonth, eventEndDate, eventTime, monthStart, occursOn, shiftMonth, shortDate, todayIso } from './date-utils'
 import { ResizableMail } from './ResizableMail'
 import { useAppSnapshot } from './hooks'
@@ -146,7 +146,6 @@ export function MainApp(): React.JSX.Element {
   const [editor, setEditor] = useState<{ event?: CalendarEvent; message?: Message; suggestion?: MessageAnalysis; date?: string } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [trashOpen, setTrashOpen] = useState(false)
-  const [directoryOpen, setDirectoryOpen] = useState(false)
   const [surveyComposeOpen, setSurveyComposeOpen] = useState(false)
   const [draftsOpen, setDraftsOpen] = useState(false)
   const [drafts, setDrafts] = useState<DraftSummary[]>([])
@@ -210,11 +209,11 @@ export function MainApp(): React.JSX.Element {
     if (messengerConnected) {
       offeredMessengerLogin.current = schoolSession
       setMessengerLoginMode((mode) => mode === 'initial' ? null : mode)
-    } else if (messengerNeedsLogin && offeredMessengerLogin.current !== schoolSession) {
+    } else if (school.online && messengerNeedsLogin && offeredMessengerLogin.current !== schoolSession) {
       offeredMessengerLogin.current = schoolSession
       setMessengerLoginMode((mode) => mode ?? 'initial')
     }
-  }, [schoolSession, messengerConnected, messengerNeedsLogin])
+  }, [schoolSession, school.online, messengerConnected, messengerNeedsLogin])
 
   useEffect(() => {
     if (view === 'messages') setMailboxOpened(true)
@@ -262,7 +261,6 @@ export function MainApp(): React.JSX.Element {
     setSelectedMessageKey(null)
     setSelectedMessageDirection(null)
     setDetailOpen(false)
-    setDirectoryOpen(false)
     setDraftsOpen(false)
     setSurveyComposeOpen(false)
     setManualSuggestion(null)
@@ -843,8 +841,8 @@ export function MainApp(): React.JSX.Element {
       </div>
     </header>
 
-    <SchoolWorkspace onSuccess={message => notify(message, 'success')} desktopAlerts={schoolAlerts.preferences.enabled} onToggleAlerts={() => schoolAlerts.setPreferences({ ...schoolAlerts.preferences, enabled: !schoolAlerts.preferences.enabled })} onSettings={() => setSettingsOpen(true)} school={school} view={view} onView={setView}
-      mail={{ connected: snapshot.directory.connected, accountId: snapshot.directory.accountActive ? snapshot.directory.account?.officeId : undefined, unread: unreadCount, sent: sentCount, filter: readFilter, archiveId, loading: loading || messagePageLoading, recent: snapshot.messages.filter((message) => message.direction === 'recv'), onSelect: openMailbox, onOpen: openSourceMessage, onDirectory: () => snapshot.directory.accountActive ? setDirectoryOpen(true) : openMessengerAccount(), onCompose: composeMessage, hasComposer: drafts.some(item => item.open), draftCount: drafts.length, onDrafts: mailboxScope ? () => setDraftsOpen(true) : undefined, onConnect: openMessengerAccount, onLogout: () => void logoutCoolMessenger(), loggingOut: messengerLoggingOut, onRefresh: () => void refreshAll() }}
+    <SchoolWorkspace onSuccess={message => notify(message, 'success')} channelModes={schoolAlerts.preferences.channels ?? {}} onChannelMode={(id, mode) => schoolAlerts.setPreferences({ ...schoolAlerts.preferences, channels: { ...schoolAlerts.preferences.channels, [id]: mode } })} desktopAlerts={schoolAlerts.preferences.enabled} onToggleAlerts={() => schoolAlerts.setPreferences({ ...schoolAlerts.preferences, enabled: !schoolAlerts.preferences.enabled })} onSettings={() => setSettingsOpen(true)} school={school} view={view} onView={setView}
+      mail={{ connected: snapshot.directory.connected, accountId: snapshot.directory.accountActive ? snapshot.directory.account?.officeId : undefined, unread: unreadCount, sent: sentCount, filter: readFilter, archiveId, loading: loading || messagePageLoading, recent: snapshot.messages.filter((message) => message.direction === 'recv'), onSelect: openMailbox, onOpen: openSourceMessage, directoryContent: currentMailbox && snapshot.directory.accountActive ? <DirectoryPanel directory={snapshot.directory} onMessage={contactKey => launchComposer({ recipientKey: contactKey })}/> : <div className="work-empty"><p>주소록을 보려면 쿨메신저에 로그인해 주세요.</p><button className="button primary" onClick={() => openMessengerAccount()}>쿨메신저 로그인</button></div>, onCompose: composeMessage, hasComposer: drafts.some(item => item.open), draftCount: drafts.length, onDrafts: mailboxScope ? () => setDraftsOpen(true) : undefined, onConnect: openMessengerAccount, onLogout: () => void logoutCoolMessenger(), loggingOut: messengerLoggingOut, onRefresh: () => void refreshAll() }}
       messageContent={messageContent} surveyContent={view==='surveys'?<SurveyInbox key={snapshot.config.messageStateDbId} connected={snapshot.directory.connected} refreshKey={messagePageReloadKey} onCompose={()=>setSurveyComposeOpen(true)} onConnect={openMessengerAccount}/>:null} calendarContent={calendarContent} selectedId={selectedTaskId} onSelect={setSelectedTaskId} />
 
     {archivePickerOpen && selectedMessage && folders && <MessageArchivePicker key={archiveScope + messageIdentity(selectedMessage)} folders={folders}
@@ -860,7 +858,6 @@ export function MainApp(): React.JSX.Element {
     />}
     {currentMailbox && surveyComposeOpen && <SurveyComposer directory={snapshot.directory} onClose={()=>setSurveyComposeOpen(false)} onSent={()=>{void refreshAll();setView('surveys')}}/>}
     {currentMailbox && draftsOpen && <DraftList items={drafts} onOpen={id => launchComposer({ id })} onNew={() => launchComposer({ fresh: true })} onClose={() => setDraftsOpen(false)} onRemove={id => void window.coolcalendar.drafts.remove(mailboxScope, id).catch(reason => notify(String(reason), 'error'))}/>}
-    {currentMailbox && directoryOpen && <DirectoryModal directory={snapshot.directory} onClose={() => setDirectoryOpen(false)} onMessage={(contactKey) => { setDirectoryOpen(false); launchComposer({ recipientKey: contactKey }) }} />}
     {settingsOpen && <SettingsModal key={schoolAlerts.scope} schoolAlerts={schoolSession ? schoolAlerts.preferences : undefined} onSaveSchoolAlerts={schoolAlerts.setPreferences} config={snapshot.config} mailboxLocked={snapshot.directory.mailboxLocked} onClose={() => setSettingsOpen(false)} onSaved={(config: AppConfig) => {
       document.documentElement.dataset.theme = config.uiTheme
       document.documentElement.dataset.font = config.uiFontFamily

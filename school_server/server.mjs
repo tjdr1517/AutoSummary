@@ -472,6 +472,10 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
       direct,
       id: channel.id, name: direct ? db.prepare('SELECT u.name FROM users u JOIN channel_members cm ON cm.user_id=u.id WHERE cm.channel_id=? AND u.id<>? ORDER BY u.name').all(channel.id,user.id).map(u=>u.name).join(', ') : channel.name, description: channel.description, visibility: channel.visibility, creatorId: channel.creator_id,
       lastReadSeq,
+      historyRevision: isJoined && !isAnnouncement ? {
+        messages: db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM channel_messages WHERE channel_id=?').get(channel.id).seq,
+        edits: db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM message_changes WHERE channel_id=?').get(channel.id).seq
+      } : undefined,
       joined: isJoined, starred: Boolean(db.prepare('SELECT starred FROM channel_preferences WHERE channel_id=? AND user_id=?').get(channel.id,user.id)?.starred),
       memberIds: channel.id === generalId ? db.prepare('SELECT id AS user_id FROM users WHERE active=1').all().map(m=>m.user_id) : db.prepare('SELECT user_id FROM channel_members WHERE channel_id=?').all(channel.id).map(m=>m.user_id),
       unread: isAnnouncement ? announcementStatus?.unread.length ?? announcements.unread(user).length : unread?.count || 0,

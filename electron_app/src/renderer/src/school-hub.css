@@ -632,3 +632,8 @@
 .message-summary[open] > .message-summary-toggle { margin:0 -12px 8px; border-bottom:1px solid var(--line); border-radius:9px 9px 0 0; }
 .message-summary-toggle:focus-visible { outline:2px solid var(--focus-ring,var(--accent)); outline-offset:2px; }
 @media(hover:hover) { .message-summary-toggle:hover { background:var(--surface-soft); } }
+
+.directory-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.directory-page h1 { margin: 18px 18px 0; font-size: 22px; }
+.channel-alert-mode { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.channel-alert-mode select { width: auto; }

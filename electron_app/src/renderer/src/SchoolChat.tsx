@@ -60,7 +60,7 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     return history.scrollHeight - history.scrollTop - history.clientHeight < 64
   }
   async function acknowledge(): Promise<void> {
-    if (!scroller.current?.getClientRects().length || !document.hasFocus() || document.hidden || !atBottom() || lastSeq.current <= acknowledged.current) return
+    if (!school.online || !scroller.current?.getClientRects().length || !document.hasFocus() || document.hidden || !atBottom() || lastSeq.current <= acknowledged.current) return
     const dialogs = [...document.querySelectorAll('[role="dialog"]')]
     if (dialogs.length && (!announcementDiscussion || scroller.current.closest('[role="dialog"]') !== dialogs.at(-1))) return
     if (announcementDiscussion) {
@@ -91,6 +91,17 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
   }
   useEffect(() => {
     alive.current = true
+    if (!school.online) {
+      let active = true
+      void window.coolcalendar.school.request<ThreadHistory>(threadId ? 'thread-messages' : 'channel-messages', {channelId: channel.id, rootId: threadId, offline: true})
+        .then(history => {
+          if (!active) return
+          setMessages(history.messages); setHasMore(history.hasMore)
+          if (history.root) setRoot(history.root)
+        }).catch(reason => { if (active) setError(schoolError(reason)) })
+        .finally(() => { if (active) setLoading(false) })
+      return () => { active = false; alive.current = false }
+    }
     let queued = false, live = Boolean(school.connection?.eventsConnected)
     const load = async (): Promise<void> => {
       void changes()
@@ -145,7 +156,7 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     fetchBusy.current = true; setLoading(true)
     const previousHeight = scroller.current?.scrollHeight || 0, previousTop = scroller.current?.scrollTop || 0
     try {
-      const history = await window.coolcalendar.school.request<ChannelHistory>('channel-messages', { channelId: channel.id, before: messages[0].seq })
+      const history = await window.coolcalendar.school.request<ChannelHistory>(threadId ? 'thread-messages' : 'channel-messages', { channelId: channel.id, rootId: threadId, before: messages[0].seq, offline: !school.online })
       if (!alive.current) return
       setMessages((current) => [...new Map([...history.messages, ...current].map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq)); setHasMore(history.hasMore)
       requestAnimationFrame(() => { if (scroller.current) scroller.current.scrollTop = previousTop + scroller.current.scrollHeight - previousHeight })
@@ -229,7 +240,7 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
         {school.data?.capabilities?.collaboration && ['👍', '✅', '👀', '넵!'].map(emoji => <button key={emoji} className={emoji === '넵!' ? 'message-text-reaction' : undefined} type="button" title={`${emoji} 반응`} aria-label={`${emoji} 반응 추가`} aria-pressed={reacts(emoji)} disabled={!school.online} onClick={() => react(emoji)}>{emoji}</button>)}
         {!threadId && school.data?.capabilities?.threads && <button type="button" title="답글 달기" aria-label="답글 달기" onClick={() => onOpenThread?.(message.id)}><WorkIcon name="chat" size={17} /></button>}
         <button type="button" title="업무로 등록" aria-label="이 대화를 업무로 등록" onClick={task}><WorkIcon name="tasks" size={17} /></button>
-        {school.data?.capabilities?.collaboration && <details onBlur={event => { if(!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open=false }}><summary aria-label="메시지 더보기" title="메시지 더보기">···</summary><div><button disabled={!school.online} onClick={event => { event.currentTarget.closest('details')!.open=false;void messageAction('pin-message', message, { pinned: !message.pinned }) }}>{message.pinned ? '고정 해제' : '중요 메시지 고정'}</button>{message.authorId === userId && !message.announcementId && <>{!message.poll && <button onClick={() => { setEditing(message.id); setEditBody(message.body) }}>메시지 수정</button>}<button disabled={!school.online} onClick={async () => { if (await confirmAction({ title: '메시지를 삭제할까요?', description: '메시지와 첨부가 삭제됩니다. 답글은 남습니다.', confirmLabel: '메시지 삭제', destructive: true })) void messageAction('delete-message', message) }}>메시지 삭제</button></>}</div></details>}
+        {school.data?.capabilities?.collaboration && <details onBlur={event => { if(!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open=false }}><summary aria-label="메시지 더보기" title="메시지 더보기">···</summary><div><button disabled={!school.online} onClick={event => { event.currentTarget.closest('details')!.open=false;void messageAction('pin-message', message, { pinned: !message.pinned }) }}>{message.pinned ? '고정 해제' : '중요 메시지 고정'}</button>{message.authorId === userId && !message.announcementId && <>{!message.poll && <button disabled={!school.online} onClick={() => { setEditing(message.id); setEditBody(message.body) }}>메시지 수정</button>}<button disabled={!school.online} onClick={async () => { if (await confirmAction({ title: '메시지를 삭제할까요?', description: '메시지와 첨부가 삭제됩니다. 답글은 남습니다.', confirmLabel: '메시지 삭제', destructive: true })) void messageAction('delete-message', message) }}>메시지 삭제</button></>}</div></details>}
       </div>}
     </article>
   }
@@ -247,9 +258,10 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     {threadId && !announcementDiscussion && <header className="thread-header"><div><h2>답글</h2><span title={root?.body.split('\n')[0]}># {channel.name}{root && ` · ${root.body.split('\n')[0]}`}</span></div><button className="button secondary small" disabled={!school.online || following} onClick={() => void toggleFollow()}>{followed ? '답글 알림 끄기' : '답글 알림 받기'}</button><button className="icon-button" aria-label="답글 닫기" title="답글 닫기 (Esc)" onClick={onCloseThread}><WorkIcon name="close" /></button></header>}
     {error && <div className="work-alert" role="alert">{error}<button className="button secondary small" onClick={() => void reload.current()}>다시 연결</button></div>}
     <div className="channel-history" ref={scroller} onScroll={() => { bottomPinned.current=atBottom(); if (atBottom()) { setNewBelow(false); void acknowledge() } }}>
-      {hasMore && !threadId && <button className="channel-older" disabled={loading} onClick={() => void older()}>{loading ? '불러오는 중…' : '이전 대화 보기'}</button>}
+      {hasMore && (!threadId || !school.online) && <button className="channel-older" disabled={loading} onClick={() => void older()}>{loading ? '불러오는 중…' : '이전 대화 보기'}</button>}
       {threadId && root && !announcementDiscussion && <div className={`thread-root ${!rootExpanded ? 'collapsed' : ''}`}><div className="thread-context-label">이 메시지에 답하는 중</div>{messageCard(root)}{(root.body.length>180 || root.body.split('\n').length>4) && <button className="thread-expand-root" aria-expanded={rootExpanded} onClick={()=>setRootExpanded(!rootExpanded)}>{rootExpanded?'원글 접기':'원글 전체 보기'}</button>}<div className="thread-divider">답글 {root.replyCount || 0}개</div></div>}
-      {!threadId && !hasMore && !loading && !messages.length && <div className="channel-intro"><span className="channel-intro-mark"><WorkIcon name={channel.visibility === 'school' ? 'hash' : 'lock'} size={30} /></span><h2>{channel.name}에 오신 것을 환영해요</h2><p>{channel.visibility === 'school' ? '학교 전체가 함께하는 공간입니다.' : '선택한 참여자만 함께하는 공간입니다.'} 대화를 나누고, 필요한 내용은 업무로 등록하세요.</p></div>}
+      {!school.online && !loading && !messages.length && <p className="work-help">이 PC에 저장된 대화가 없습니다.</p>}
+      {school.online && !threadId && !hasMore && !loading && !messages.length && <div className="channel-intro"><span className="channel-intro-mark"><WorkIcon name={channel.visibility === 'school' ? 'hash' : 'lock'} size={30} /></span><h2>{channel.name}에 오신 것을 환영해요</h2><p>{channel.visibility === 'school' ? '학교 전체가 함께하는 공간입니다.' : '선택한 참여자만 함께하는 공간입니다.'} 대화를 나누고, 필요한 내용은 업무로 등록하세요.</p></div>}
       {loading && !messages.length && <p className="work-help">{announcementDiscussion ? '질문·답변을 불러오는 중…' : '대화를 불러오고 있습니다…'}</p>}
       {blocks.map(block => <HistoryBlock key={Math.floor(block[0].seq / 30)} root={scroller} keepVisible={announcementDiscussion || block.some(m => m.seq === unreadFrom || m.id === editing || m.id === activeThreadId)} render={() => block.map(message => {
         const index = messageIndexes.get(message.id)!
@@ -261,7 +273,7 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
       })
 } />)}
       {moreNewer && !threadId && <div className="work-inline-actions"><button className="channel-older" onClick={()=>{nextBatch.current=true;catchupPaused.current=false;void reload.current()}}>다음 대화 더 보기</button><button className="channel-older" onClick={()=>void latest()}>최근 대화로 이동 · 모두 읽음</button></div>}
-      {threadId && hasMore && <button className="channel-older" disabled={loading} onClick={() => void reload.current()}>다음 답글 더 보기</button>}
+      {school.online && threadId && hasMore && <button className="channel-older" disabled={loading} onClick={() => void reload.current()}>다음 답글 더 보기</button>}
     </div>
     {moreNewer && <p className="work-help catchup-help">{sentWhileReading ? '메시지를 보냈습니다. 읽던 위치를 유지하고 있어요.' : '이전 대화를 읽고 있습니다. 메시지를 보내도 읽던 위치가 유지됩니다.'}<button onClick={() => void latest()}>최근 대화로 이동 ↓</button></p>}
     {newBelow && <button className="channel-new" onClick={bottom}>새 대화가 도착했습니다 ↓</button>}

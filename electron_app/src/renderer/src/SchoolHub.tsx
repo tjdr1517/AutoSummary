@@ -21,18 +21,19 @@ import { WorkIcon } from './work-icons'
 import { WorkLinks } from './WorkLinks'
 import { groupTaskNews, taskNewsLabel } from '../../shared/task-notifications'
 import { mentionsEveryone } from '../../shared/mentions'
-import { channelAttention, messageNotifications } from './school-notifications'
+import { allowsChannelAlert, type ChannelAlertMode, channelAttention, messageNotifications } from './school-notifications'
 import './school.css'
 import './school-hub.css'
 import './school-usability.css'
 import './notice-layout.css'
 import './notice-page.css'
 
-export type HubView = 'timetable-management' | 'administration' | 'home' | 'activity' | 'tasks' | 'channel' | 'messages' | 'surveys' | 'calendar' | 'links' | 'channels' | 'threads' | 'search'
+export type HubView = 'timetable-management' | 'administration' | 'home' | 'activity' | 'directory' | 'tasks' | 'channel' | 'messages' | 'surveys' | 'calendar' | 'links' | 'channels' | 'threads' | 'search'
 
 const mainNavigation = [
   { id: 'home', label: '홈', icon: 'home' },
   { id: 'activity', label: '알림', icon: 'activity' },
+  { id: 'directory', label: '주소록', icon: 'people' },
   { id: 'messages', label: '쪽지', icon: 'inbox' },
   { id: 'tasks', label: '업무', icon: 'tasks' },
   { id: 'calendar', label: '캘린더', icon: 'calendar' },
@@ -43,15 +44,15 @@ export interface MailIntegration {
   connected: boolean; accountId?: string; loggingOut: boolean; unread: number; sent: number; filter: MessageReadFilter; loading: boolean
   archiveId: string | null; recent: Message[]; onSelect: (filter: MessageReadFilter) => void; onOpen: (message: Message) => void
   hasComposer?: boolean; draftCount?: number; onDrafts?: () => void
-  onDirectory: () => void; onCompose: () => void; onConnect: () => void; onLogout: () => void; onRefresh: () => void
+  directoryContent: ReactNode; onCompose: () => void; onConnect: () => void; onLogout: () => void; onRefresh: () => void
 }
-export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, onToggleAlerts, school, view, onView, mail, messageContent, surveyContent, calendarContent, selectedId, onSelect }: {
-  onSuccess: (message: string) => void; desktopAlerts?: boolean; onToggleAlerts?: () => void
+export function SchoolWorkspace({ onSuccess, onSettings, channelModes, onChannelMode, desktopAlerts = true, onToggleAlerts, school, view, onView, mail, messageContent, surveyContent, calendarContent, selectedId, onSelect }: {
+  onSuccess: (message: string) => void; channelModes: Record<string,ChannelAlertMode>; onChannelMode: (id:string, mode:ChannelAlertMode) => void; desktopAlerts?: boolean; onToggleAlerts?: () => void
   onSettings: () => void; school: SchoolState; view: HubView; onView: (view: HubView) => void; mail: MailIntegration; messageContent: ReactNode; surveyContent: ReactNode; calendarContent: ReactNode; selectedId: string | null; onSelect: (id: string | null) => void
 }): React.JSX.Element {
   const setView = onView
   const isMailView=view==='messages'||view==='surveys'
-  const usesSchoolContent = !isMailView && view !== 'calendar'
+  const usesSchoolContent = view !== 'directory' && !isMailView && view !== 'calendar'
   const taskListArea=useRef<HTMLDivElement>(null)
   const taskListPosition=useRef(0)
   const taskListTrigger=useRef<HTMLElement | null>(null)
@@ -134,10 +135,11 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
   const channelTaskCount = allTasks.filter(task => task.sharedChannelId === channel?.id && !task.archived && task.status !== 'done').length
   const pendingAnnouncements = data?.pendingAnnouncements || [], announcementChannel = channels.find(c=>c.announcements)
   const threadActivity = [...(data?.threadActivity ?? [])].sort((a,b) => Number(b.unread > 0) - Number(a.unread > 0) || b.lastReplyAt.localeCompare(a.lastReplyAt))
-  const attentionMessages = messageNotifications(data)
+  const attentionMessages = messageNotifications(data).filter(m => allowsChannelAlert(channelModes[m.channelId], m.kind))
   const threadUnread = threadActivity.reduce((total,item) => total + item.unread, 0)
-  const unread = attentionMessages.length + mail.unread + (data?.notifications.length || 0) + pendingAnnouncements.length
-  const hasActivity = unread > 0 || channels.some(c => c.unread > 0)
+  const activityAnnouncements = pendingAnnouncements.filter(item => allowsChannelAlert(channelModes[item.channelId]))
+  const unread = attentionMessages.length + mail.unread + (data?.notifications.length || 0) + activityAnnouncements.length
+  const hasActivity = unread > 0 || channels.some(c => c.unread > 0 && allowsChannelAlert(channelModes[c.id]))
   const listedTasks = allTasks.filter(task => !task.archived && !filed.has(task.id))
   const mine = listedTasks.filter(task => task.members.some(member => member.userId === currentUserId && member.role === 'assignee'))
   const pending = mine.filter((task) => taskStatus(task, currentUserId, true) !== 'done')
@@ -217,7 +219,7 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
   }), [scope, channels, data])
   function openChannelAlert(item: typeof channels[number]): void {
     const next = channelAttention(attentionMessages, item.id).at(-1)
-    openChannel(item.id, next ? attentionRoot(next) : null)
+    openChannel(item.id, online && next ? attentionRoot(next) : null)
   }
   function attentionRoot(message: (typeof attentionMessages)[number]): string | null {
     return message.kind === 'direct' || (message.messageId === message.rootId && channels.some(c => c.id === message.channelId && c.direct)) ? null : message.rootId
@@ -264,7 +266,7 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
     if (!targetChannel) return null
     const activeChannel = targetChannel
     const key = rootId ? `${activeChannel.id}:${rootId}` : activeChannel.id
-    return <ChannelConversation focusDiscussion={announcementDiscussion && showAnnouncementDiscussion} announcementDiscussion={announcementDiscussion} key={`${currentUserId}:${key}`} channel={activeChannel} school={school} activeThreadId={threadId || undefined} threadId={rootId} onOpenAnnouncement={id=>openAnnouncement(id)} onCreateAnnouncement={()=>setAnnouncementEditor(true)} onOpenTask={id => { setAnnouncementId(null); setThreadId(null); onSelect(id) }} onOpenThread={id => { onSelect(null); setThreadId(id) }} onCloseThread={() => { const id=threadId;setThreadId(null);requestAnimationFrame(()=>{ const card=document.querySelector<HTMLElement>(`.channel-main [data-message-id="${id}"]`); const target=card?.querySelector<HTMLElement>('.channel-reply-link') || card || document.getElementById('channel-message-input');target?.focus({preventScroll:true}) }) }} files={attachments[key] || []} onFilesChange={update => { if (activeUser.current === currentUserId) setAttachments(current => ({ ...current, [key]: update(current[key] || []) })) }} draft={drafts[key] || ''} onDraftSent={value => { if (activeUser.current === currentUserId) setDrafts(current => ({ ...current, [key]: current[key] === value ? '' : current[key] })) }} onDraftChange={value => setDrafts(current => ({ ...current, [key]: value }))} onTaskDraft={draft => { if(announcementDiscussion)setAnnouncementId(null);setEditor({ draft }) }} />
+    return <ChannelConversation focusDiscussion={announcementDiscussion && showAnnouncementDiscussion} announcementDiscussion={announcementDiscussion} key={`${scope}:${key}:${online}`} channel={activeChannel} school={school} activeThreadId={threadId || undefined} threadId={rootId} onOpenAnnouncement={id=>openAnnouncement(id)} onCreateAnnouncement={()=>setAnnouncementEditor(true)} onOpenTask={id => { setAnnouncementId(null); setThreadId(null); onSelect(id) }} onOpenThread={id => { onSelect(null); setThreadId(id) }} onCloseThread={() => { const id=threadId;setThreadId(null);requestAnimationFrame(()=>{ const card=document.querySelector<HTMLElement>(`.channel-main [data-message-id="${id}"]`); const target=card?.querySelector<HTMLElement>('.channel-reply-link') || card || document.getElementById('channel-message-input');target?.focus({preventScroll:true}) }) }} files={attachments[key] || []} onFilesChange={update => { if (activeUser.current === currentUserId) setAttachments(current => ({ ...current, [key]: update(current[key] || []) })) }} draft={drafts[key] || ''} onDraftSent={value => { if (activeUser.current === currentUserId) setDrafts(current => ({ ...current, [key]: current[key] === value ? '' : current[key] })) }} onDraftChange={value => setDrafts(current => ({ ...current, [key]: value }))} onTaskDraft={draft => { if(announcementDiscussion)setAnnouncementId(null);setEditor({ draft }) }} />
   }
   function taskRow(task: SchoolTask, compact = false): React.JSX.Element {
     return <button className={`hub-task-row ${task.id === selectedId ? 'selected' : ''} ${compact ? 'compact' : ''}`} key={task.id} onClick={() => onSelect(task.id)}>
@@ -291,7 +293,6 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
               <button className={view==='messages'&&!mail.archiveId && mail.filter === 'sent' ? 'selected' : ''} aria-current={view === 'messages' && !mail.archiveId && mail.filter === 'sent' ? 'page' : undefined} onClick={() => openMailbox('sent')}><WorkIcon name="send" size={14}/><span>보낸 쪽지</span></button>
               {mail.onDrafts && <button onClick={mail.onDrafts}><WorkIcon name="edit" size={14}/><span>임시보관함</span>{Boolean(mail.draftCount) && <small>{mail.draftCount}</small>}</button>}
               <button className={view==='surveys'?'selected':''} aria-current={view==='surveys'?'page':undefined} onClick={()=>navigate('surveys')}><WorkIcon name="tasks" size={14}/><span>설문</span></button>
-              <button onClick={mail.onDirectory}><WorkIcon name="people" size={14}/><span>주소록</span></button>
             </div>}
           </Fragment>)}
           {announcementChannel && channelButton(announcementChannel)}
@@ -325,7 +326,7 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
       </aside>
       <section className={`hub-content ${view === 'channel' ? 'is-channel' : ''}`}>
         {!(view === 'channel' && channel && user && !user.mustChangePassword) && <header className="hub-topbar">
-          <div className="hub-breadcrumb"><span>{data?.organization?.name || '우리 학교'}</span><span>/</span><b>{view === 'timetable-management' ? '시간표 관리' : view === 'administration' ? '학교 관리 센터' : view === 'home' ? '홈' : view === 'activity' ? '알림' : view === 'tasks' ? '업무' : view === 'surveys' ? '설문' : view === 'messages' ? (mail.archiveId ? '쪽지 보관함' : mail.filter === 'sent' ? '보낸 쪽지' : '받은 쪽지') : view === 'calendar' ? '캘린더' : view === 'links' ? '링크 모음' : view === 'channels' ? '채널 찾아보기' : view === 'search' ? '학교 검색' : view === 'threads' ? '내 답글' : channel?.name || '대화'}</b></div>
+          <div className="hub-breadcrumb"><span>{data?.organization?.name || '우리 학교'}</span><span>/</span><b>{view === 'timetable-management' ? '시간표 관리' : view === 'administration' ? '학교 관리 센터' : view === 'home' ? '홈' : view === 'directory' ? '주소록' : view === 'activity' ? '알림' : view === 'tasks' ? '업무' : view === 'surveys' ? '설문' : view === 'messages' ? (mail.archiveId ? '쪽지 보관함' : mail.filter === 'sent' ? '보낸 쪽지' : '받은 쪽지') : view === 'calendar' ? '캘린더' : view === 'links' ? '링크 모음' : view === 'channels' ? '채널 찾아보기' : view === 'search' ? '학교 검색' : view === 'threads' ? '내 답글' : channel?.name || '대화'}</b></div>
           {view !== 'links' && <div className="hub-connection">
             {data?.capabilities?.collaboration && <button className="school-search-button" onClick={() => navigate('search')}><WorkIcon name="search" size={16}/> 대화·파일·업무 검색</button>}
             {isMailView && (mail.accountId ? <>
@@ -335,11 +336,11 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
               </span>
               <button type="button" aria-label="쿨메신저 로그아웃" disabled={mail.loggingOut} onClick={mail.onLogout}>로그아웃</button>
             </> : mail.connected ? <span>쪽지 연결됨</span> : <button type="button" onClick={mail.onConnect}>쿨메신저 로그인</button>)}
-            <button title="최신 내용 불러오기" disabled={isMailView || view === 'calendar' ? mail.loading : school.loading} onClick={() => { if (isMailView || view === 'calendar') mail.onRefresh(); else void school.refresh() }}>새로고침</button>
+            <button title="최신 내용 불러오기" disabled={isMailView || view === 'directory' || view === 'calendar' ? mail.loading : school.loading} onClick={() => { if (isMailView || view === 'directory' || view === 'calendar') mail.onRefresh(); else void school.refresh() }}>새로고침</button>
           </div>}
         </header>}
         {data?.organization && (data.organization.readOnly || data.organization.description) && <div className="school-organization-notice">{data.organization.readOnly && <b>읽기 전용 운영 중 · </b>}{data.organization.description || '현재 일반 교직원은 내용을 조회할 수 있습니다.'}</div>}
-        {school.error && usesSchoolContent && <div className="work-alert" role="alert">{school.error} 마지막으로 확인한 내용입니다.</div>}
+        {school.error && usesSchoolContent && <div className="work-alert" role="alert">{data && !online ? '오프라인 · 이 PC에 마지막으로 저장된 내용을 보고 있습니다.' : school.error}</div>}
         {view !== 'links' && draftError && <div className="work-alert" role="alert">{draftError}</div>}
         {view === 'tasks' && filingError && <div className="work-alert" role="alert">보관함을 이 PC에 저장하지 못했습니다. 창을 닫으면 이번 변경이 사라질 수 있습니다.</div>}
         {view !== 'links' && notice && <div className="work-alert" role="status">{notice}<button aria-label="안내 닫기" onClick={() => setNotice('')}>×</button></div>}
@@ -347,6 +348,7 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
           <SchoolAdministration key={scope} school={school} active={view === 'administration'} onDirty={setAdminHasDraft} onCreate={kind => { if (kind === 'channels') setChannelEditor(true); else if (kind === 'announcements') setAnnouncementEditor(true); else setEditor({}) }} />
         </section>}
         {(view === 'timetable-management' || timetableHasDraft) && canManageTimetable && user && !user.mustChangePassword && <section className="hub-admin-page" hidden={view !== 'timetable-management'}><TimetableWorkspace key={scope} school={school} onDirty={setTimetableHasDraft}/></section>}
+        {view === 'directory' && <section className="directory-page" aria-label="주소록"><h1>주소록</h1>{mail.directoryContent}</section>}
         <section className="hub-mail-slot" hidden={view !== 'messages'} aria-label="쪽지 공간">{messageContent}</section>
         <section className="hub-mail-slot" hidden={view !== 'surveys'} aria-label="설문 공간">{surveyContent}</section>
         <section className="hub-calendar-slot" hidden={view !== 'calendar'} aria-label="캘린더 공간">{calendarContent}</section>
@@ -356,7 +358,7 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
           {view==='search' && <SchoolSearch key={scope} school={school} onOpen={async result=>{if(result.taskId){navigate('tasks');onSelect(result.taskId)}else if(result.channelId&&result.rootId){if(!channels.some(c=>c.id===result.channelId)){await window.coolcalendar.school.request('join-channel',{channelId:result.channelId});await school.refresh()}openChannel(result.channelId,result.rootId)}}}/>}
           {view === 'channel' && channel && <>
             <ChannelHeader key={channel.id} channel={channel} school={school} onStar={() => void act(() => window.coolcalendar.school.request('star-channel', { channelId: channel.id, starred: !channel.starred }))} onInvite={() => setInviteOpen(true)} onLeave={() => void leaveChannel()} onHide={() => void hideDirect(channel.id)} onSearch={() => { setChannelMode('messages');setThreadId(null) }} />
-            <div className="channel-toolbar"><nav className="channel-work-tabs" aria-label="채널 보기">{([...(channel.announcements ? [{id:'announcements',label:'공지',icon:'announcement'}] : [{id:'conversation',label:'대화',icon:'chat'}]),...(data.capabilities?.collaboration ? [{id:'files',label:'파일',icon:'file'},{id:'pinned',label:'고정',icon:'star'}] : []),...(data.capabilities?.taskLists ? [{id:'tasks',label:'업무',icon:'tasks'}] : []),...(channelMode==='messages' ? [{id:'messages',label:'채널 검색',icon:'search'}] : [])] as const).map(tab => <button key={tab.id} className={channelMode===tab.id ? 'active' : ''} aria-pressed={channelMode===tab.id} onClick={() => {setChannelMode(tab.id as typeof channelMode);onSelect(null);setThreadId(null)}}>{tab.label}{tab.id==='tasks' && channelTaskCount > 0 && <span>{channelTaskCount}</span>}</button>)}</nav>{data.capabilities?.collaboration && <button className="channel-global-search" onClick={()=>navigate('search')} title="대화·파일·업무 전체 검색"><WorkIcon name="search" size={14}/>전체 검색</button>}</div>
+            <div className="channel-toolbar"><nav className="channel-work-tabs" aria-label="채널 보기">{([...(channel.announcements ? [{id:'announcements',label:'공지',icon:'announcement'}] : [{id:'conversation',label:'대화',icon:'chat'}]),...(data.capabilities?.collaboration ? [{id:'files',label:'파일',icon:'file'},{id:'pinned',label:'고정',icon:'star'}] : []),...(data.capabilities?.taskLists ? [{id:'tasks',label:'업무',icon:'tasks'}] : []),...(channelMode==='messages' ? [{id:'messages',label:'채널 검색',icon:'search'}] : [])] as const).map(tab => <button key={tab.id} className={channelMode===tab.id ? 'active' : ''} aria-pressed={channelMode===tab.id} onClick={() => {setChannelMode(tab.id as typeof channelMode);onSelect(null);setThreadId(null)}}>{tab.label}{tab.id==='tasks' && channelTaskCount > 0 && <span>{channelTaskCount}</span>}</button>)}</nav><label className="channel-alert-mode">알림 <select aria-label="이 채널의 알림" value={channelModes[channel.id] || 'all'} onChange={event => onChannelMode(channel.id, event.target.value as ChannelAlertMode)}><option value="all">모두 받기</option><option value="mentions">멘션만 받기</option><option value="off">모두 끄기</option></select></label>{data.capabilities?.collaboration && <button className="channel-global-search" onClick={()=>navigate('search')} title="대화·파일·업무 전체 검색"><WorkIcon name="search" size={14}/>전체 검색</button>}</div>
             {!channel.announcements && <div className={`channel-with-thread ${threadId ? 'has-thread' : ''} ${channelMode !== 'conversation' ? 'channel-view-hidden' : ''}`} aria-hidden={channelMode !== 'conversation'}>{conversation()}{threadId && conversation(threadId)}</div>}
             {channelMode === 'announcements' && <div className="notice-workspace-frame notice-full-page">
               <div className="notice-list-view" ref={noticeListArea} hidden={Boolean(announcementId)}>
@@ -375,7 +377,7 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
           {['home', 'activity', 'tasks'].includes(view) && <div className="hub-page" ref={taskListArea} hidden={view==='tasks' && Boolean(selected)}>
             {view === 'home' && <>
               <div className="hub-stats">{[{ label: '진행할 업무', count: pending.length, icon: 'tasks', filter: 'mine' }, { label: '오늘 마감', count: dueToday.length, icon: 'calendar', filter: 'mine' }, { label: '기한 지남', count: overdue.length, icon: 'activity', filter: 'mine' }, { label: '내 확인 대기', count: reviews.length, icon: 'check', filter: 'requested' }].map((item) => <button key={item.label} className={item.label === '기한 지남' && item.count ? 'urgent' : ''} onClick={()=>focusTasks(item.filter as TaskFilter, item.label==='오늘 마감'?{deadline:'today'}:item.label==='기한 지남'?{deadline:'overdue'}:item.label==='내 확인 대기'?{status:'review'}:{})} aria-label={`${item.label} ${item.count}건 보기`}><span><WorkIcon name={item.icon} size={18} />{item.label}</span><strong>{item.count}<small>건</small></strong></button>)}</div>
-              {data?.capabilities?.teacherTimetables && <HomeTimetable key={scope} slots={data.myTimetable} changesEnabled={data.capabilities?.timetableChanges}/>}
+              {data?.capabilities?.teacherTimetables && <HomeTimetable key={scope} slots={data.myTimetable} online={online} changesEnabled={data.capabilities?.timetableChanges}/>}
               <PendingAnnouncements compact items={pendingAnnouncements} onOpen={openAnnouncement} />
               <div className="hub-home-columns"><section className="hub-card"><header><h2>먼저 확인할 업무</h2><button onClick={() => { focusTasks('mine') }}>전체 보기 <WorkIcon name="arrow" size={15} /></button></header>{upcoming.map((task) => taskRow(task, true))}{!upcoming.length && <div className="hub-quiet"><span className="hub-quiet-icon"><WorkIcon name="check" size={27} /></span><h3>지금은 담당 업무가 없어요</h3><p>새로 배정된 업무가 여기에 모입니다.</p><button className="button secondary small" onClick={() => { focusTasks('requested') }}>요청한 업무 보기</button></div>}</section><section className="hub-card hub-home-updates">
                 <header><h2>쪽지와 소식</h2><button onClick={()=>navigate('activity')}>알림 보기 <WorkIcon name="arrow" size={15}/></button></header>
@@ -401,7 +403,7 @@ export function SchoolWorkspace({ onSuccess, onSettings, desktopAlerts = true, o
               </section></div>
               {data?.capabilities?.timetableSelection && !data.myTimetable && <button className="tt-first-link" disabled={!canLinkTimetable} onClick={() => setTimetableSettingsScope(scope)}>내 시간표 연결하기</button>}
             </>}
-            {view === 'activity' && <><PendingAnnouncements items={pendingAnnouncements} onOpen={openAnnouncement} /><div className="hub-page-title"><div><span className="eyebrow">놓치지 않도록, 한곳에</span><h1>알림</h1><p>새 쪽지, 채널 대화와 업무 변경 사항을 함께 확인하세요.</p></div>{data.notifications.length > 0 && <button className="button secondary" disabled={!online || busy} onClick={() => void act(() => window.coolcalendar.school.request('read-notifications', { throughId: Math.max(...data.notifications.map((item) => item.id)) }))}>업무 알림 모두 읽음</button>}</div><div className="hub-activity-list">{attentionMessages.map(item => <button key={item.messageId} onClick={() => openChannel(item.channelId,attentionRoot(item))}><span className="activity-symbol chat">{item.kind === 'mention' ? '@' : <WorkIcon name="chat" />}</span><span><b>{item.kind === 'mention' ? name(item.authorId) + (mentionsEveryone(item.body) ? '님이 모두에게 알렸습니다' : '님이 나를 멘션했습니다') : item.kind === 'reply' ? '참여한 대화에 새 답글' : name(item.authorId) + '님의 새 개인 대화'}<small>{channels.find(c => c.id === item.channelId)?.name}</small></b><p>{item.body || '첨부파일 메시지'}</p></span><WorkIcon name="arrow" size={18} /></button>)} {mail.unread > 0 && <button onClick={() => openMailbox('unread')}><span className="activity-symbol chat"><WorkIcon name="inbox" /></span><span><b>읽지 않은 쪽지<small>{mail.unread}개</small></b><p>새로 도착한 쪽지를 확인하세요.</p></span><WorkIcon name="arrow" size={18} /></button>}{channels.filter((item) => !item.pendingAnnouncements && !item.direct && item.unread > 0 && !channelAttention(attentionMessages,item.id).length).map((item) => <button key={item.id} onClick={() => openChannel(item.id)}><span className="activity-symbol chat"><WorkIcon name="chat" /></span><span><b>{item.name}<small>새 대화 {item.unread}개</small></b><p>{item.lastMessage?.body || '채널의 새 대화를 확인하세요.'}</p></span><WorkIcon name="arrow" size={18} /></button>)}{[...taskNews].map(([taskId,notes]) => <button key={taskId} onClick={() => openTaskNotification(notes[0].id,taskId)}><span className="activity-symbol"><WorkIcon name="tasks" /></span><span><b>{allTasks.find(task=>task.id===taskId)?.title || '업무'}<small>{new Date(notes[0].createdAt).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}</small></b><p>{taskNewsLabel(notes)} · {notes[0].message}</p></span><WorkIcon name="arrow" size={18}/></button>)}{!hasActivity && <div className="hub-quiet"><span className="hub-quiet-icon"><WorkIcon name="check" size={30} /></span><h3>새 소식을 모두 확인했어요</h3><p>새 대화나 업무 변경이 생기면 여기에 알려드릴게요.</p></div>}</div></>}
+            {view === 'activity' && <><PendingAnnouncements items={activityAnnouncements} onOpen={openAnnouncement} /><div className="hub-page-title"><div><span className="eyebrow">놓치지 않도록, 한곳에</span><h1>알림</h1><p>새 쪽지, 채널 대화와 업무 변경 사항을 함께 확인하세요.</p></div>{data.notifications.length > 0 && <button className="button secondary" disabled={!online || busy} onClick={() => void act(() => window.coolcalendar.school.request('read-notifications', { throughId: Math.max(...data.notifications.map((item) => item.id)) }))}>업무 알림 모두 읽음</button>}</div><div className="hub-activity-list">{attentionMessages.map(item => <button key={item.messageId} onClick={() => openChannel(item.channelId,attentionRoot(item))}><span className="activity-symbol chat">{item.kind === 'mention' ? '@' : <WorkIcon name="chat" />}</span><span><b>{item.kind === 'mention' ? name(item.authorId) + (mentionsEveryone(item.body) ? '님이 모두에게 알렸습니다' : '님이 나를 멘션했습니다') : item.kind === 'reply' ? '참여한 대화에 새 답글' : name(item.authorId) + '님의 새 개인 대화'}<small>{channels.find(c => c.id === item.channelId)?.name}</small></b><p>{item.body || '첨부파일 메시지'}</p></span><WorkIcon name="arrow" size={18} /></button>)} {mail.unread > 0 && <button onClick={() => openMailbox('unread')}><span className="activity-symbol chat"><WorkIcon name="inbox" /></span><span><b>읽지 않은 쪽지<small>{mail.unread}개</small></b><p>새로 도착한 쪽지를 확인하세요.</p></span><WorkIcon name="arrow" size={18} /></button>}{channels.filter((item) => allowsChannelAlert(channelModes[item.id]) && !item.pendingAnnouncements && !item.direct && item.unread > 0 && !channelAttention(attentionMessages,item.id).length).map((item) => <button key={item.id} onClick={() => openChannel(item.id)}><span className="activity-symbol chat"><WorkIcon name="chat" /></span><span><b>{item.name}<small>새 대화 {item.unread}개</small></b><p>{item.lastMessage?.body || '채널의 새 대화를 확인하세요.'}</p></span><WorkIcon name="arrow" size={18} /></button>)}{[...taskNews].map(([taskId,notes]) => <button key={taskId} onClick={() => openTaskNotification(notes[0].id,taskId)}><span className="activity-symbol"><WorkIcon name="tasks" /></span><span><b>{allTasks.find(task=>task.id===taskId)?.title || '업무'}<small>{new Date(notes[0].createdAt).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}</small></b><p>{taskNewsLabel(notes)} · {notes[0].message}</p></span><WorkIcon name="arrow" size={18}/></button>)}{!hasActivity && <div className="hub-quiet"><span className="hub-quiet-icon"><WorkIcon name="check" size={30} /></span><h3>새 소식을 모두 확인했어요</h3><p>새 대화나 업무 변경이 생기면 여기에 알려드릴게요.</p></div>}</div></>}
             {view === 'tasks' && <TaskManager onCorrection={openCorrection} storageKey={`${scope}:task-list`} filed={filed} onFile={fileTask} onFocusConsumed={() => setTaskFocus(undefined)} initialFocus={taskFocus} key={`${scope}:${taskListRevision}`} tasks={allTasks} notifications={data.notifications} users={data.users} userId={currentUserId} filter={filter} onFilter={setFilter} selectedId={selectedId} onOpen={openTaskPage} onCreate={()=>setEditor({})} online={online} busy={busy} onStatus={(task,status,memberId)=>void act(()=>window.coolcalendar.school.request('status',{taskId:task.id,version:task.version,status,memberId}), '업무 상태를 변경했습니다.')} />}
           </div>}
         </>)}

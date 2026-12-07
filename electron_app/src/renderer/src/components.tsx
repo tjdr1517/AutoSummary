@@ -621,7 +621,7 @@ function RangeField({ label, value, min, max, unit, onChange }: { label: string;
   return <label><span>{label} · {value}{unit}</span><input className="range" type="range" value={value} min={min} max={max} onChange={(e) => onChange(Number(e.target.value))} /></label>
 }
 
-export function DirectoryModal({ directory, onClose, onMessage }: { directory: MessengerDirectory; onClose: () => void; onMessage?: (contactKey: number) => void }): React.JSX.Element {
+export function DirectoryPanel({ directory, onMessage }: { directory: MessengerDirectory; onMessage?: (contactKey: number) => void }): React.JSX.Element {
   const [query, setQuery] = useState('')
   const normalized = query.trim().toLocaleLowerCase('ko')
   const contactMap = useMemo(() => new Map(directory.contacts.map((contact) => [contact.key, contact])), [directory.contacts])
@@ -636,8 +636,7 @@ export function DirectoryModal({ directory, onClose, onMessage }: { directory: M
   const onlineCount = directory.contacts.filter((contact) => contact.status === 'online').length
   const awayCount = directory.contacts.filter((contact) => contact.status === 'away').length
 
-  return <Modal title="주소록" subtitle="쿨메신저 조직도와 현재 접속 상태" onClose={onClose} size="large">
-    <div className="directory-shell">
+  return <div className="directory-shell">
       <div className="directory-toolbar">
         <label className="directory-search"><span>⌕</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="이름, 부서, 담당 업무, 내선 검색" /></label>
         <div className="directory-connection">
@@ -669,7 +668,6 @@ export function DirectoryModal({ directory, onClose, onMessage }: { directory: M
           </details>)}
       </div>
     </div>
-  </Modal>
 }
 
 export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey, original, workspace, onClose, onSent }: {

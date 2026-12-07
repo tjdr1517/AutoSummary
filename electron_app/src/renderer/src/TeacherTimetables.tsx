@@ -77,11 +77,11 @@ export function TimetableSettings({ name, enabled, onLinked, onClose }: {
   </div></Modal>
 }
 
-export function HomeTimetable({ slots, changesEnabled }: { slots?: string[] | null; changesEnabled?: boolean }): React.JSX.Element | null {
-  return slots ? <LinkedTimetable slots={slots} changesEnabled={changesEnabled}/> : null
+export function HomeTimetable({ slots, changesEnabled, online = true }: { online?:boolean; slots?: string[] | null; changesEnabled?: boolean }): React.JSX.Element | null {
+  return slots ? <LinkedTimetable slots={slots} changesEnabled={changesEnabled} online={online}/> : null
 }
 
-function LinkedTimetable({ slots, changesEnabled }: { slots: string[]; changesEnabled?: boolean }): React.JSX.Element {
+function LinkedTimetable({ slots, changesEnabled, online }: { online:boolean; slots: string[]; changesEnabled?: boolean }): React.JSX.Element {
   const [now, setNow] = useState(() => Date.now())
   const [weekOffset, setWeekOffset] = useState(0)
   const [week, setWeek] = useState<TimetableWeek | null>(null), [error, setError] = useState('')
@@ -91,14 +91,14 @@ function LinkedTimetable({ slots, changesEnabled }: { slots: string[]; changesEn
     setWeek(null); setError('')
     async function refresh(): Promise<void> {
       try {
-        const result = await window.coolcalendar.school.request<TimetableWeek>('timetable-week', { date })
+        const result = await window.coolcalendar.school.request<TimetableWeek | null>('timetable-week', { date, offline: !online })
         if (live) { setWeek(result); setError('') }
       } catch (e) { if (live) setError(schoolError(e)) }
     }
     if (changesEnabled) void refresh()
-    const timer = changesEnabled ? window.setInterval(() => void refresh(), 30000) : undefined
+    const timer = changesEnabled && online ? window.setInterval(() => void refresh(), 30000) : undefined
     return () => { live = false; window.clearInterval(timer) }
-  }, [changesEnabled, date])
+  }, [changesEnabled, date, online])
   useEffect(() => {
     let timer: number
     function sync(): void {
@@ -121,7 +121,8 @@ function LinkedTimetable({ slots, changesEnabled }: { slots: string[]; changesEn
   return <section className="hub-card tt-home" aria-label="내 시간표" aria-description={[status.label, status.detail].filter(Boolean).join(' · ')}>
     {changesEnabled && <div className="tt-week-nav"><b>내 시간표</b><div><button className="button secondary small" aria-label="이전 주" onClick={() => setWeekOffset(value => value - 1)}>‹</button><span>{week ? `${week.dates[0]} ~ ${week.dates[4].slice(5)}` : date}</span><button className="button secondary small" aria-label="다음 주" onClick={() => setWeekOffset(value => value + 1)}>›</button><button className="button secondary small" onClick={() => setWeekOffset(0)}>이번 주</button></div></div>}
     {error && <p role="alert">{error}</p>}
-    {changesEnabled && !week ? <p role="status">시간표를 불러오는 중…</p> : <WeekGrid slots={displaySlots} dates={week?.dates} annotations={week?.annotations} today={weekOffset === 0 ? status.today : ''} currentSlot={weekOffset === 0 ? status.currentSlot : null}/>}
+    {!online && <p role="status">{week ? '마지막으로 저장된 주간 시간표입니다.' : '등록된 기본 시간표입니다.'}</p>}
+    {online && changesEnabled && !week && !error ? <p role="status">시간표를 불러오는 중…</p> : <WeekGrid slots={displaySlots} dates={week?.dates} annotations={week?.annotations} today={weekOffset === 0 ? status.today : ''} currentSlot={weekOffset === 0 ? status.currentSlot : null}/>}
     </section>
 }
 

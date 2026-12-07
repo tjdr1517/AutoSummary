@@ -69,6 +69,7 @@ export interface SchoolChannel {
   pendingAnnouncements?: number
   direct?: boolean
   hidden?: boolean
+  historyRevision?: { messages: number; edits: number }
   lastReadSeq?: number
   joined?: boolean
   starred?: boolean

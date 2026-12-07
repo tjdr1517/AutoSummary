@@ -63,6 +63,15 @@ export function useSchool() {
         if (!current.authenticated) { previousSnapshot.current = null; setData(null); setOnline(false); return }
         const previous = previousSnapshot.current
         const sameConnection = connectionKey.current === `${current.serverUrl}\n${current.username}`
+        if (!sameConnection && current.username) {
+          setOnline(false)
+          setData(null)
+          const cached = await window.coolcalendar.school.request<SchoolSnapshot | null>('snapshot', { offline: true }).catch(() => null)
+          if (requestEpoch !== epoch.current) return
+          connectionKey.current = `${current.serverUrl}\n${current.username}`
+          previousSnapshot.current = null
+          if (cached) setData(cached)
+        }
         const snapshot = await window.coolcalendar.school.request<SchoolSnapshot>('snapshot', {
           compact: compact.current, taskId: activeTask.current,
           sinceTasks: sameConnection && previous?.capabilities?.taskDeltas ? previous.taskRevision : undefined,
