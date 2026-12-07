@@ -1,0 +1,238 @@
+// Run with electron-vite dev --entry scripts/verify-school-desktop-alerts.cjs
+const assert = require('node:assert/strict')
+const { randomUUID } = require('node:crypto')
+const { once } = require('node:events')
+const { mkdtempSync, writeFileSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+const { app, BrowserWindow, nativeImage, Notification, screen, Tray } = require('electron')
+
+const profile = mkdtempSync(join(tmpdir(), 'coolcalendar-school-alerts-'))
+app.commandLine.appendSwitch('school-ui-test')
+app.commandLine.appendSwitch('test-data-dir', profile)
+const notices = []
+const testNotices = []
+const trayUpdates = []
+const setTrayMenu = Tray.prototype.setContextMenu
+Tray.prototype.setContextMenu = function (menu) {
+  trayUpdates.push(this)
+  return setTrayMenu.call(this, menu)
+}
+const nativeShow = Notification.prototype.show
+const checkWindowsToast = process.env.COOLCALENDAR_TEST_NATIVE_TOAST === '1'
+let systemResult = ''
+Notification.prototype.show = function () {
+  if (this.title.startsWith('[테스트]')) {
+    testNotices.push(this)
+    if (checkWindowsToast) nativeShow.call(this)
+    else this.emit('show')
+    return
+  }
+  notices.push(this)
+  if (checkWindowsToast && this.title === '새 업무 배정') {
+    this.once('show', () => { systemResult = 'shown' })
+    this.once('failed', (_event, error) => { systemResult = error || 'failed' })
+    nativeShow.call(this)
+  }
+}
+async function until(check, label) {
+  for (let i = 0; i < 250; i++) {
+    const value = await check()
+    if (value) return value
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error('Timed out: ' + label)
+}
+
+async function verify() {
+  const { openStore, initializeAdmin, createSchoolServer } = await import('../../school_server/server.mjs')
+  const db = openStore(':memory:')
+  await initializeAdmin(db, 'sender', 'sender-password')
+  const { schoolTls, schoolAuthority } = await import('../../school_server/school-tls.mjs')
+  const config = join(profile, 'server.json')
+  const server = createSchoolServer({ db, tls: schoolTls(config, {}, '127.0.0.1') })
+  const ca = schoolAuthority(config, {})
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  const address = 'https://127.0.0.1:' + server.address().port
+  const { writeSchoolDeployment } = await import('../scripts/release-package.mjs')
+  writeFileSync(config, JSON.stringify({ host: '127.0.0.1', port: server.address().port }))
+  await writeSchoolDeployment(config, join(profile, 'provisioned'))
+  process.env.COOLCALENDAR_DEV_SCHOOL_PROFILE = join(profile, 'provisioned', 'school-deployment.json')
+  async function post(path, input, token) {
+    return new Promise((resolve, reject) => {
+      const request = require('node:https').request(address + path, { ca, method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) } }, res => {
+        let data = ''; res.on('data', part => data += part); res.on('end', () => res.statusCode < 300 ? resolve(JSON.parse(data)) : reject(new Error(path + ' ' + data)))
+      })
+      request.on('error', reject); request.end(JSON.stringify(input))
+    })
+  }
+  try {
+    const sender = await post('/api/login', { username: 'sender', password: 'sender-password' })
+    const publish = (path, input) => post(path, input, sender.token)
+    await publish('/api/users', { username: 'reader', name: '교사', password: 'initial-password' })
+    const reader = await post('/api/login', { username: 'reader', password: 'initial-password' })
+    await post('/api/password', { currentPassword: 'initial-password', password: 'reader-password' }, reader.token)
+    const assign = title => publish('/api/tasks', { id: randomUUID(), title, kind: 'shared', assigneeIds: [reader.user.id] })
+    const existing = await assign('기존 업무')
+    const direct = await publish('/api/direct', { userIds: [reader.user.id] })
+    const channelId = randomUUID()
+    await publish('/api/channels', { id: channelId, name: '학년 협의', visibility: 'private', memberIds: [reader.user.id] })
+    const chat = (id, body) => publish('/api/channels/' + id + '/messages', { id: randomUUID(), body })
+    writeFileSync(join(profile, 'school-connection.json'), JSON.stringify({ serverUrl: address, username: 'reader' }))
+    writeFileSync(join(profile, 'config.json'), JSON.stringify({ notificationMode: 'windows' }))
+    await import('../out/main/index.js')
+    const win = await until(() => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('#/main')), 'main window')
+    const run = code => win.webContents.executeJavaScript(code)
+    await until(() => run("document.querySelector('form.work-login input[autocomplete=username]')?.value === 'reader' && document.querySelector('#school-server-address')?.value.startsWith('https://')"), 'login form')
+    await run(`(() => { const field = document.querySelector('form.work-login input[autocomplete=current-password]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'reader-password');
+      field.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('form.work-login').requestSubmit() })()`)
+    await until(() => run("!!document.querySelector('.messenger-account-form .secondary')"), 'school login')
+    await run("document.querySelector('.messenger-account-form .secondary').click()")
+    await until(() => run('window.coolcalendar.school.connection().then(c => c.eventsConnected)'), 'authenticated HTTPS event stream')
+    assert.equal(notices.length, 0)
+    win.hide()
+    server.closeSchoolEvents()
+    await assign('새 담당 업무')
+    await publish('/api/announcements', { id: randomUUID(), title: '새 공지 제목', body: '공지 본문', requiresAcknowledgment: false })
+    await chat(channelId, '채널에서 도착')
+    await chat(direct.id, '대화에서 도착')
+    const delivered = Date.now()
+    await until(() => notices.length >= 4, 'background notifications after reconnect')
+    assert.ok(Date.now() - delivered < 4500, 'reconnect fetches missed changes before the background poll')
+    assert.deepEqual(notices.map(n => n.title).sort(), ['새 업무 배정','새 학교 공지','새 대화','새 대화'].sort())
+    assert.ok(notices.every(n => n.body === '클릭하여 확인하세요.' && !n.silent))
+    notices.find(n => n.title === '새 업무 배정').emit('click')
+    await until(() => run("document.querySelector('.task-page')?.textContent.includes('새 담당 업무')"), 'task detail')
+    assert.ok(win.isVisible())
+    notices.find(n => n.title === '새 학교 공지').emit('click')
+    await until(() => run("document.querySelector('.announcement-detail')?.textContent.includes('새 공지 제목')"), 'announcement detail')
+    const messages = new Set()
+    for (const notice of notices.filter(n => n.title === '새 대화')) {
+      notice.emit('click')
+      const body = await until(async () => {
+        const text = await run("document.querySelector('.channel-conversation')?.textContent || document.querySelector('.channel-main')?.textContent || ''")
+        return ['대화에서 도착','채널에서 도착'].find(label => !messages.has(label) && text.includes(label))
+      }, 'conversation')
+      messages.add(body)
+    }
+    const openSettings = async () => {
+      await run("document.querySelector('.hub-profile-trigger').click(); [...document.querySelectorAll('#school-account-options button')].find(b=>b.textContent.trim()==='설정').click()")
+      await run("[...document.querySelectorAll('.settings-nav button')].find(b=>b.textContent==='알림').click()")
+    }
+    const control = (selector, value) => run(`(() => { const el=document.querySelector(${JSON.stringify(selector)});
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(value)});
+      el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true})) })()`)
+    const mode = value => control('select[aria-label="알림 표시 방식"]', value)
+    const popups = () => BrowserWindow.getAllWindows().filter(w => w.isVisible() && w.webContents.getURL().endsWith('/notification.html'))
+    const popupText = w => w.webContents.executeJavaScript("document.querySelector('.cc-notice-card').textContent")
+    const savedStyle = () => run('window.coolcalendar.getSnapshot().then(s => s.config)')
+    await run('window.coolcalendar.showMain()')
+    assert.ok(trayUpdates.length && !trayUpdates[0].isDestroyed())
+    if (process.platform === 'win32') {
+      const icon = nativeImage.createFromPath(join(__dirname, '../build/icon.ico'))
+      assert.ok(!icon.isEmpty())
+      const pixels = icon.resize({ width:16, height:16 }).toBitmap()
+      assert.ok(pixels.filter((alpha, i) => i % 4 === 3 && alpha > 200).length > 150, 'visible icon at Windows tray size')
+    }
+    await openSettings()
+    await mode('custom')
+    await control('#notification-example', 'chat')
+    await control('input[type=color]', '#27475d')
+    await control('input[aria-label="알림창 너비"]', '420')
+    await control('input[aria-label="알림 표시 시간"]', '15')
+    await control('select[aria-label="알림창 위치"]', '0')
+    assert.equal(await run("document.querySelector('.cc-notice-card strong').textContent"), '새 대화')
+    await run("document.querySelector('.notice-preview-controls button').click()")
+    await until(() => run("document.querySelector('.notice-test-status').textContent.includes('표시했습니다')"), 'test toast')
+    const testPopup = await until(() => popups()[0], 'custom popup window')
+    const bounds = testPopup.getBounds()
+    const area = screen.getDisplayMatching(bounds).workArea
+    assert.deepEqual(bounds, { x: area.x + 12, y: area.y + 12, width: 420, height: 127 })
+    assert.equal(await testPopup.webContents.executeJavaScript("getComputedStyle(document.querySelector('.cc-notice-card')).backgroundColor"), 'rgb(39, 71, 93)')
+    assert.match(await popupText(testPopup), /\[테스트\] 새 대화/)
+    assert.ok(!testPopup.isFocused())
+    assert.equal((await savedStyle()).notificationMode, 'windows')
+    await control('input[type=color]', '#513029')
+    await control('input[aria-label="알림창 배경 투명도"]', '40')
+    await control('select[aria-label="알림창 글꼴"]', 'malgun')
+    await control('input[aria-label="알림창 너비"]', '320')
+    await control('select[aria-label="알림창 위치"]', '8')
+    await until(() => testPopup.getBounds().width === 320 && testPopup.getBounds().x === area.x + area.width - 12 - 320, 'same sample moved and resized live')
+    const cardReadout = `(() => { const card = document.querySelector('.cc-notice-card'); const style = getComputedStyle(card);
+      return [style.backgroundColor, style.fontFamily, style.opacity, card.dataset.kind] })()`
+    const readout = await run(cardReadout)
+    assert.deepEqual(await testPopup.webContents.executeJavaScript(cardReadout), readout)
+    assert.deepEqual(readout, ['rgba(81, 48, 41, 0.6)', '"Malgun Gothic", sans-serif', '1', 'chat'])
+    const capture = await testPopup.webContents.capturePage()
+    const bitmap = capture.toBitmap()
+    const pixel = (x, y) => bitmap[(y * capture.getSize().width + x) * 4 + 3]
+    assert.equal(pixel(0, 0), 0, 'rounded corner is transparent')
+    assert.ok(Math.abs(pixel(12, 12) - 153) <= 1, 'background alpha on the actual popup surface')
+    const shown = Date.now()
+    await control('input[aria-label="알림 표시 시간"]', '2')
+    await until(() => testPopup.isDestroyed(), '2 second timeout')
+    assert.ok(Date.now()-shown >= 1400 && Date.now()-shown < 3500)
+    await run("document.querySelector('.settings-actions .secondary').click()")
+    await openSettings()
+    assert.equal(await run("document.querySelector('select[aria-label=\"알림 표시 방식\"]').value"), 'windows')
+    await mode('custom')
+    await run("document.querySelector('.notice-colors [aria-label=소나무]').click()")
+    await control('input[aria-label="알림창 배경 투명도"]', '20')
+    await control('select[aria-label="알림창 글꼴"]', 'batang')
+    await control('input[aria-label="알림 표시 시간"]', '15')
+    await control('select[aria-label="알림창 위치"]', '4')
+    await run("document.querySelector('.notice-position-map').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true}))")
+    await run("for (const label of ['대화와 멘션','알림 소리','내용 미리보기']) [...document.querySelectorAll('.settings-pane .toggle-row')].find(row=>row.querySelector('b').textContent===label).querySelector('button').click()")
+    assert.ok(await run("document.querySelector('.cc-notice-card strong').textContent.includes('김선생') && document.querySelector('.notice-tone-field select').disabled"))
+    if (process.env.COOLCALENDAR_TEST_SETTINGS_SCREENSHOT) {
+      await run("document.querySelector('.notice-appearance').scrollIntoView({block:'start'})")
+      await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 250))))")
+      writeFileSync(process.env.COOLCALENDAR_TEST_SETTINGS_SCREENSHOT, (await win.webContents.capturePage()).toPNG())
+    }
+    await run("document.querySelector('.settings-actions .primary').click()")
+    await until(() => run("!document.querySelector('.settings-actions')"), 'saved settings')
+    await chat(direct.id, '음소거 대화')
+    await assign('알림 표시 테스트')
+    await assign('두 번째 업무')
+    await until(() => popups().length === 2, 'two separately clickable popups')
+    const cards = popups()
+    assert.equal(notices.length, 4)
+    assert.equal((await savedStyle()).notificationPositionX, 60)
+    assert.equal((await savedStyle()).notificationTransparency, 20)
+    assert.equal((await savedStyle()).notificationFont, 'batang')
+    assert.ok(trayUpdates.length >= 2 && new Set(trayUpdates).size === 1, 'settings updates reuse the same Windows tray icon')
+    assert.ok(Math.abs(cards[0].getBounds().y - cards[1].getBounds().y) >= cards[0].getBounds().height)
+    const actual = (await popupText(cards[0])).includes('알림 표시 테스트') ? cards[0] : cards[1]
+    const [actualColor, actualFont, actualOpacity, actualKind] = await actual.webContents.executeJavaScript(cardReadout)
+    assert.deepEqual([actualColor, actualOpacity, actualKind], ['rgba(36, 70, 61, 0.8)', '1', 'task'])
+    assert.match(actualFont, /Batang/)
+    await actual.webContents.executeJavaScript("document.querySelector('.cc-notice-open').click()")
+    await until(() => run("document.querySelector('.task-page')?.textContent.includes('알림 표시 테스트')"), 'custom popup opens its task')
+    if (checkWindowsToast) assert.equal(await until(() => systemResult, 'Windows toast display'), 'shown')
+    const { dialog } = require('electron')
+    const source = join(profile, 'fixture.bin'), destination = join(profile, 'download.bin')
+    const content = Buffer.from([0, 91, 128, 254, 255])
+    writeFileSync(source, content)
+    const choose = dialog.showOpenDialog, save = dialog.showSaveDialog
+    try {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] })
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: destination })
+      assert.equal(await run(`window.coolcalendar.school.upload(${JSON.stringify(existing.id)})`), true)
+      const file = db.prepare('SELECT id FROM files WHERE task_id=? AND name=?').get(existing.id, 'fixture.bin')
+      assert.equal(await run(`window.coolcalendar.school.download(${JSON.stringify(file.id)},'fixture.bin')`), true)
+      assert.deepEqual(require('node:fs').readFileSync(destination), content)
+    } finally { dialog.showOpenDialog = choose; dialog.showSaveDialog = save }
+    await run('window.coolcalendar.school.logout()')
+    win.hide()
+    await until(() => cards.every(w => w.isDestroyed()), 'logout closes outstanding popups')
+    assert.equal(win.isVisible(), false)
+    console.log('PASS: HTTPS attachment round trip, SSE reconnect, tray and foreground school alerts, routing, deduplication, privacy, sound, category settings and logout')
+    if (checkWindowsToast) console.log('PASS: Windows reported native toast display')
+  } finally {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections() })
+    db.close()
+  }
+}
+
+verify().then(() => app.exit(0)).catch(error => { console.error(error); app.exit(1) })

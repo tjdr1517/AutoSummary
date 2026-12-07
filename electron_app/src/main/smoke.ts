@@ -1,8 +1,13 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { AppController } from './controller'
 import { eventUid } from './services/events'
+import { googleEventSupportsBidirectionalSync } from './services/google'
+import { readMessagePage, readReceivedMessagesAfter } from './services/messages'
+import { MessageReader } from './services/message-reader'
+import { runMessengerSmoke } from './messenger-smoke'
 
 export interface SmokeResult {
   ok: boolean
@@ -11,20 +16,115 @@ export interface SmokeResult {
   error?: string
 }
 
-export function runSmokeTest(controller: AppController): SmokeResult {
+export async function runSmokeTest(controller: AppController): Promise<SmokeResult> {
   const eventDir = mkdtempSync(join(tmpdir(), 'coolcalendar-events-'))
   const originalConfig = controller.getConfig()
   const checks: string[] = []
   try {
     controller.updateConfig({ eventDir, googleCalendarEnabled: false, aiAutoEnabled: false })
+    await controller.refresh()
     const messageCount = controller.getSnapshot().messages.length
     checks.push('snapshot')
+    checks.push(...await runMessengerSmoke(eventDir))
+
+    const fixturePath = join(eventDir, 'mail-fixture.udb')
+    const fixture = new Database(fixturePath)
+    fixture.exec(`
+      CREATE TABLE tbl_member (K_MemberID INTEGER, MemberName TEXT);
+      CREATE TABLE tbl_recv (MessageKey INTEGER, MemoID INTEGER, IsUnRead INTEGER, Sender TEXT, SenderKey TEXT, Title TEXT, ReceiveDate TEXT, MessageText TEXT, FilePath TEXT, CoolFile2SessionID TEXT, LinkURL TEXT, MessageBody TEXT);
+      CREATE TABLE tbl_send (MessageKey INTEGER, MemoID INTEGER, Receiver TEXT, ReceiverKey TEXT, Title TEXT, SendDate TEXT, MessageText TEXT, FilePath TEXT, LinkURL TEXT, AnswerBack TEXT, MessageBody TEXT);
+      INSERT INTO tbl_recv VALUES (3, 3, 1, '동명이인', '1|71|', '새 쪽지', '', '', '', '', '', '');
+      INSERT INTO tbl_recv VALUES (2, 2, 0, '동명이인', '1|72|', '읽은 쪽지', '', '', '', '', '', '');
+      INSERT INTO tbl_recv VALUES (1, 1, 0, '이전 동료', '', '보낸 사람 키 없음', '', '', '', '', '', '');
+      INSERT INTO tbl_send VALUES (9, 9, '동료', '1|71|', '보낸 쪽지', '', '', '', '', '', '');
+    `)
+    const savedAttachment = join(eventDir, '받은 첨부.txt')
+    writeFileSync(savedAttachment, '첨부 내용', 'utf8')
+    fixture.prepare('UPDATE tbl_recv SET FilePath = ? WHERE MessageKey = 3').run(savedAttachment)
+    fixture.close()
+    controller.updateConfig({ dbPath: fixturePath }, true)
+    await controller.refresh()
+    const inbox = readMessagePage(fixturePath, { readFilter: 'inbox', messageFilter: 'all', query: '', limit: 2 })
+    const older = readMessagePage(fixturePath, { readFilter: 'inbox', messageFilter: 'all', query: '', beforeKey: inbox.nextBeforeKey, limit: 2 })
+    if (inbox.messages.map((message) => message.key).join(',') !== '3,2' || !inbox.hasMore || older.messages[0]?.key !== 1 || older.hasMore || inbox.messages.some((message) => message.direction !== 'recv')) throw new Error('받은 쪽지 전체·페이지 구분 실패')
+    if (inbox.messages[0].senderKey !== 71 || inbox.messages[1].senderKey !== 72 || older.messages[0].senderKey !== undefined) throw new Error('답장 수신자 고유 키 검증 실패')
+    checks.push('unified-inbox-pagination-and-reply-identity')
+
+    const [attachment] = inbox.messages[0].attachments
+    if (attachment?.name !== '받은 첨부.txt' || attachment.localPath || controller.isKnownAttachmentPath(savedAttachment)) {
+      throw new Error('쪽지 목록에서 첨부파일 위치를 지연 확인하는지 검증하지 못했습니다.')
+    }
+    const [availableAttachment] = await controller.getMessageAttachmentPaths(3, 'recv')
+    if (availableAttachment !== savedAttachment || !controller.isKnownAttachmentPath(savedAttachment)) throw new Error('선택한 쪽지의 첨부파일 위치 검증 실패')
+    checks.push('deferred-local-attachment-lookup')
+
+    const reader = new MessageReader()
+    const lock = new Database(fixturePath)
+    let ticks = 0
+    const heartbeat = setInterval(()=>ticks++,10)
+    try {
+      let rejected = false
+      try { await reader.read('counts', join(eventDir,'missing.udb')) } catch { rejected = true }
+      if (!rejected) throw new Error('메시지 작업 스레드 오류 전달 실패')
+      lock.exec('BEGIN EXCLUSIVE')
+      const counts = await reader.read('counts',fixturePath)
+      if (counts.unread !== 1 || counts.read !== 2 || counts.sent !== 1 || ticks < 5) throw new Error('DB 잠금 중 메인 프로세스 응답성 검증 실패')
+      checks.push('message-worker-error-recovery-and-responsive-main-loop')
+    } finally {
+      clearInterval(heartbeat)
+      if(lock.inTransaction) lock.exec('ROLLBACK')
+      lock.close();reader.dispose()
+    }
+
+    if (!googleEventSupportsBidirectionalSync(undefined) || !googleEventSupportsBidirectionalSync('default')) {
+      throw new Error('Google 일반 일정 쓰기 허용 검증 실패')
+    }
+    for (const eventType of ['birthday', 'focusTime', 'fromGmail', 'outOfOffice', 'workingLocation']) {
+      if (googleEventSupportsBidirectionalSync(eventType)) throw new Error(`Google 특수 일정 쓰기 차단 검증 실패: ${eventType}`)
+    }
+    checks.push('google-special-events-read-only')
+
+    const firstPage = await controller.getMessagePage({ readFilter: 'read', messageFilter: 'all', query: '', limit: 100 })
+    const readFilter = Object.entries(firstPage.counts).sort((left, right) => right[1] - left[1])[0][0] as 'unread' | 'read' | 'sent'
+    const expectedPageTotal = firstPage.counts[readFilter]
+    const pagedKeys = new Set<string>()
+    let beforeKey: number | undefined
+    let hasMore = true
+    let pageCount = 0
+    while (hasMore && pageCount < 100) {
+      const page = await controller.getMessagePage({ readFilter, messageFilter: 'all', query: '', beforeKey, limit: 100 })
+      for (const message of page.messages) pagedKeys.add(`${message.direction}:${message.key}`)
+      hasMore = page.hasMore
+      beforeKey = page.nextBeforeKey
+      pageCount += 1
+    }
+    if (hasMore || pagedKeys.size !== expectedPageTotal) throw new Error('메시지 페이지 연속 조회 검증 실패')
+    checks.push('unlimited-message-pagination')
+
+    const latestReceivedKey = Math.max(0, ...controller.getSnapshot().messages.filter((message) => message.direction === 'recv').map((message) => message.key))
+    const enabledConfig = controller.updateConfig({ messageAnalysisEnabled: true, aiAutoEnabled: true })
+    if (enabledConfig.aiLastProcessedMessageKey !== latestReceivedKey || enabledConfig.aiProcessingCursors[enabledConfig.messageStateDbId] !== latestReceivedKey) {
+      throw new Error('자동 정리 시작 기준점 검증 실패')
+    }
+    controller.updateConfig({ messageAnalysisEnabled: false, aiAutoEnabled: false })
+    checks.push('per-source-auto-analysis-baseline')
+
+    const receivedMessages = controller.getSnapshot().messages.filter((message) => message.direction === 'recv').sort((left, right) => left.key - right.key)
+    if (receivedMessages.length >= 3) {
+      const anchor = receivedMessages.at(-3)!.key
+      const expected = receivedMessages.filter((message) => message.key > anchor).slice(0, 2).map((message) => message.key)
+      const actual = readReceivedMessagesAfter(enabledConfig.dbPath, anchor, 2).map((message) => message.key)
+      if (actual.join(',') !== expected.join(',')) throw new Error('종료 중 수신 메시지 이어 읽기 검증 실패')
+    }
+    checks.push('offline-message-catch-up-query')
 
     const invalidEventDir = join(eventDir, 'not-a-directory')
     writeFileSync(invalidEventDir, 'blocked', 'utf8')
     controller.updateConfig({ eventDir: invalidEventDir })
+    await controller.refresh()
     if (!controller.getSnapshot().eventError) throw new Error('일정 폴더 오류 복구 검증 실패')
     controller.updateConfig({ eventDir })
+    await controller.refresh()
     if (controller.getSnapshot().eventError) throw new Error('일정 폴더 복구 후 새로고침 검증 실패')
     checks.push('event-folder-error-recovery')
 
@@ -73,6 +173,7 @@ export function runSmokeTest(controller: AppController): SmokeResult {
     checks.push('reject-unsafe-event-date')
 
     controller.setCompleted(updated.filePath, true)
+    await controller.refresh()
     if (!controller.getSnapshot().events.find((event) => event.filePath === updated.filePath)?.completed) throw new Error('완료 상태 검증 실패')
     checks.push('completion-state')
 
@@ -94,7 +195,7 @@ export function runSmokeTest(controller: AppController): SmokeResult {
   } catch (error) {
     return { ok: false, messageCount: controller.getSnapshot().messages.length, checks, error: error instanceof Error ? error.message : String(error) }
   } finally {
-    controller.updateConfig(originalConfig)
+    controller.updateConfig(originalConfig, true)
     rmSync(eventDir, { recursive: true, force: true })
   }
 }

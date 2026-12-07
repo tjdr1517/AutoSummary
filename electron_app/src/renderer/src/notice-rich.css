@@ -1,0 +1,23 @@
+.notice-rich-editor { border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.notice-rich-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); background: var(--surface-soft); }
+.notice-rich-toolbar button { min-height: 32px; min-width: 32px; padding: 4px 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.notice-rich-toolbar button:hover { background: var(--panel); }
+.notice-rich-toolbar button[aria-pressed=true] { background: var(--hub-purple-soft); color: var(--hub-purple); border-color: var(--hub-purple); }
+.notice-rich-toolbar button:disabled { opacity: .45; cursor: default; }
+.notice-editor .notice-rich-toolbar select, .task-editor .notice-rich-toolbar select { width: auto; min-height: 32px; padding: 4px 8px; font-size: 12px; }
+.notice-rich-content { font-size: 16px; line-height: 1.8; font-weight: 400; overflow-wrap: anywhere; white-space: pre-wrap; }
+.notice-rich-content .tiptap { min-height: 250px; padding: 16px; outline: none; }
+.notice-rich-editor:focus-within { border-color: var(--muted); }
+/* The editor frame indicates focus; avoid a second ring around the typing area. */
+.notice-rich-editor .notice-rich-content .tiptap:focus,
+.notice-rich-editor .notice-rich-content .tiptap:focus-visible { outline: none; box-shadow: none; }
+.notice-rich-content p { margin: 0 0 .7em; }
+.notice-rich-content ul, .notice-rich-content ol { padding-left: 1.6em; margin: .6em 0; }
+.notice-rich-content img { display: block; max-width: 100%; height: auto; margin: 16px 0; border-radius: 5px; }
+.notice-rich-content img.ProseMirror-selectednode { outline: 3px solid var(--hub-purple); outline-offset: 2px; }
+.notice-rich-content blockquote { border-left: 3px solid var(--line-strong); margin-left: 0; padding-left: 16px; }
+.notice-rich-content h1 { font-size: 32px; }.notice-rich-content h2 { font-size: 24px; }.notice-rich-content h3 { font-size: 18px; }
+.notice-rich-content .tiptap:has(> p:only-child > br:only-child)::before { content: attr(data-placeholder); float: left; height: 0; pointer-events: none; color: var(--muted); font-size: 14px; }
+.notice-rich-help { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+.notice-photo-placeholder { display: block; padding: 24px; margin: 12px 0; background: var(--surface-soft); color: var(--muted); }
+.notice-photo-placeholder button { margin-left: 12px; }

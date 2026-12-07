@@ -1,0 +1,69 @@
+* { box-sizing: border-box }
+[hidden], p:empty, ul:empty { display: none !important }
+:root {
+  color-scheme: light;
+  font-family: "Segoe UI", "Malgun Gothic", sans-serif;
+  color: #202c35;
+  background: #f5f6f4;
+  --accent: #18594c;
+  --line: #d4dcd6;
+}
+body { margin: 0; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere }
+header { background: white; border-bottom: 1px solid var(--line) }
+.bar, main { width: min(100% - 48px, 1040px); margin-inline: auto }
+.bar { display: flex; align-items: center; gap: 16px; min-height: 68px }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 700; letter-spacing: -.6px }
+.environment { border-left: 1px solid var(--line); padding-left: 16px; color: #53665e; font-size: 13px }
+#logout { margin-left: auto }
+main { padding: clamp(28px, 5vw, 60px) 0 40px }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.2; letter-spacing: -1.7px; margin-bottom: 24px }
+h2 { font-size: 20px; letter-spacing: -.65px }
+.versions { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px }
+.version, .panel { border: 1px solid var(--line); border-radius: 16px; padding: clamp(20px, 3vw, 32px) }
+.version { min-height: 160px }
+.version h2 { display: flex; align-items: center; gap: 9px; color: #475b51; font-size: 15px }
+.dot { display: inline-block; width: 9px; height: 9px; border: 2px solid #758779; border-radius: 50% }
+.live { color: white; background: #183c35; border-color: #183c35 }
+.live h2, .live p { color: #d4e9dd }
+.live .dot { border-color: #a6dbc1; background: #a6dbc1 }
+.staged { background: #edf2eb }
+.version strong { display: block; margin-top: 15px; font-size: clamp(24px, 3vw, 36px); line-height: 1.25; letter-spacing: -1.2px; font-variant-numeric: tabular-nums }
+.version p { margin-top: 8px; white-space: pre-wrap; font-size: 14px }
+#actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px }
+.panel { background: white; box-shadow: 0 3px 15px #14382b06 }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 22px 0 }
+label { display: block; font-size: 14px; font-weight: 650; margin-bottom: 7px }
+label small { font-weight: 400; color: #63736a; margin-left: 4px }
+input, textarea, button { font: inherit }
+input:not([type=file]), textarea { width: 100%; padding: 11px 13px; border: 1px solid #bdcac2; border-radius: 8px; color: inherit; background: white; font-size: 15px }
+textarea { min-height: 116px; resize: vertical; display: block }
+.file-box { padding: 14px; border: 1px dashed #a9b9ac; border-radius: 8px; min-height: 116px; background: #fafbf9 }
+input[type=file] { width: 100%; font-size: 13px; color: #43564a; cursor: pointer }
+input::file-selector-button, button { border-radius: 7px; border: 1px solid #b6c4bb; background: white; color: #223a30; cursor: pointer; font-weight: 650; padding: 8px 14px }
+input::file-selector-button { margin-right: 9px }
+button:hover, input::file-selector-button:hover { background: #eff4ee }
+button { font-size: 14px; min-height: 38px }
+button.primary { background: var(--accent); color: white; border-color: var(--accent) }
+button.primary:hover { background: #104536 }
+button:disabled { opacity: .6; cursor: wait }
+:focus-visible { outline: 3px solid #3387c6; outline-offset: 2px }
+.file-box small, footer span { display: block; font-size: 13px; color: #53655a }
+.file-box small { margin-top: 10px }
+#file-list { margin: 10px 0 0; padding-left: 17px; font-size: 13px }
+footer { padding-top: 18px; border-top: 1px solid #e5eae5; display: flex; align-items: center; justify-content: space-between; gap: 16px }
+#login { max-width: 420px }
+#login label { margin: 16px 0 0 }
+#login input { display: block; margin-top: 6px }
+#login .primary { width: 100%; margin-top: 22px }
+#status { border-left: 3px solid #45836e; background: #e9f1eb; padding: 12px 16px; margin: 15px 0; font-size: 14px }
+#status[data-error="true"] { border-color: #bd6148; background: #fff0ea; color: #823923 }
+@media(max-width: 680px) {
+  .bar, main { width: calc(100% - 32px) }
+  .bar { min-height: 56px; gap: 10px }
+  .environment { padding-left: 10px }
+  .versions, .fields { grid-template-columns: 1fr; gap: 12px }
+  .version { min-height: 0 }
+  .fields { gap: 18px }
+  footer { align-items: stretch; flex-direction: column }
+}

@@ -1,0 +1,11 @@
+.app-update-settings { display: grid; gap: 9px; min-width: 0; }
+.app-update-settings > header, .app-update-card { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px 14px; }
+.app-update-settings > header > span { font-size: 12px; color: var(--muted); }
+.app-update-settings > header b { margin-left: 3px; color: var(--text); font-variant-numeric: tabular-nums; }
+.app-update-card { padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.app-update-status { display: flex; flex: 1 1 210px; min-width: 0; gap: 11px; align-items: flex-start; }
+.app-update-status strong { font-size: 14px; line-height: 1.5; color: var(--text); }
+.app-update-status p { margin: 3px 0 0; font-size: 12px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+.app-update-icon { display: grid; flex: none; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: var(--muted); background: color-mix(in srgb, currentColor 9%, var(--surface)); }
+.app-update-card[data-phase='ready'] .app-update-icon, .app-update-card[data-phase='downloading'] .app-update-icon { color: var(--accent); }
+.app-update-version { display: inline-block; margin-left: 6px; font-variant-numeric: tabular-nums; }

@@ -1,0 +1,16 @@
+.modal-backdrop:has(.confirmation-content) { z-index: 1100; background: rgba(15, 15, 15, .4); backdrop-filter: blur(2px); }
+.modal:has(.confirmation-content) { width: min(440px, 100%); border-radius: 14px; box-shadow: 0 20px 70px rgba(0,0,0,.2); }
+.modal:has(.confirmation-content) .modal-head { padding: 24px 24px 0; border-bottom: 0; align-items: flex-start; }
+.modal:has(.confirmation-content) .modal-head h2 { font-size: 19px; line-height: 1.4; letter-spacing: -.4px; }
+.modal:has(.confirmation-content) .modal-head p { margin-top: 10px; color: var(--muted-bright); font-size: 13px; line-height: 1.7; white-space: pre-line; }
+.modal:has(.confirmation-content) .modal-head .icon-button { width: 28px; height: 28px; flex-shrink: 0; margin: -3px -5px 0 8px; }
+.confirmation-content { padding: 18px 24px 22px; }
+.confirmation-subject { padding: 12px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); }
+.confirmation-subject > span { color: var(--muted); font-size: 10px; }
+.confirmation-subject > p { margin: 5px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; color: var(--text); }
+.confirmation-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.confirmation-actions .button { min-width: 86px; min-height: 38px; font-size: 13px; }
+.confirmation-actions .button.danger { background: #b73732; border-color: #b73732; color: #fff; }
+.confirmation-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (hover: hover) and (pointer: fine) { .confirmation-actions .button.danger:hover { background: #9d302c; border-color: #9d302c; } }
+@media (max-width: 480px) { .modal:has(.confirmation-content) .modal-head { padding: 20px 18px 0; }.confirmation-content { padding: 16px 18px 18px; } }

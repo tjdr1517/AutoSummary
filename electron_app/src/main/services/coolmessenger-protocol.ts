@@ -1,7 +1,16 @@
-import Database from 'better-sqlite3'
+import { constants as bufferLimits } from 'node:buffer'
+import { scheduleDelay } from '../../shared/message-schedule'
+import type { SurveyAnswer, SurveyView, SurveyStatistics, SurveyDraft, SurveyCreated } from '../../shared/survey'
+import { parseSurvey, parseSurveyReply, parseSurveyStatistics, parseSurveyParticipation, parseSurveyResponses, statisticsFromResponses, SurveyCountError, encodeSurveyReply, encodeSurveyDraft, surveyInt } from './surveys'
+import { messageDocumentHtml } from '../../shared/message-rich'
+import { messageAttachments, messageImage } from './message-compose-assets'
+import { uploadMessageFiles } from './message-upload'
+import { MessengerDatabase } from './messenger-database'
+import type { IncomingMemo, IncomingReceipt, MemberRow } from './messenger-db'
+import { parseJsonMemos } from './messenger-incoming-json'
 import iconv from 'iconv-lite'
 import { KISA_SEED_CBC } from 'kisa-seed'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { Socket } from 'node:net'
 import { deflateSync } from 'node:zlib'
@@ -9,6 +18,7 @@ import { powerMonitor } from 'electron'
 import type {
   ContactPresence,
   MarkReadResult,
+  MessengerAccount,
   MessengerContact,
   MessengerDirectory,
   MessengerGroup,
@@ -23,37 +33,21 @@ const INFORMATION_REGISTRY = 'HKCU\\Software\\Jiransoft\\CoolMsg50\\Information'
 const AWAY_REGISTRY = 'HKCU\\Software\\Jiransoft\\CoolMsg50\\Option\\OffMsg'
 const MAIN_SERVER_PORT = 55051
 const DIRECTORY_SERVER_PORT = 55052
+const SUPPORTED_MESSENGER_VERSION = '5.75.80.2'
 const SEED_KEY = Buffer.from('      1197667669', 'ascii')
 const SEED_IV = Buffer.from('0123456789012345', 'ascii')
 
 interface RegistryValues {
-  OfficeID?: string
   ServerAddress?: string
-  Passwd?: string
   MessengerVersion?: string
   AutoMsgOff?: string
   AutoMsgOffTimer?: string
 }
 
-interface Credentials {
-  host: string
-  officeId: string
+export interface MessengerCredentials extends MessengerAccount {
   version: string
   password: string
   passwordHash: string
-}
-
-interface ReceiptRow {
-  MessageKey: number
-  SenderKey: string
-  IsUnRead: number
-  MemoID: number
-}
-
-interface MemberRow {
-  K_MemberID: number
-  MemberID: string
-  MemberName: string
 }
 
 interface PendingSend {
@@ -68,21 +62,6 @@ interface PendingRecall {
   timer: NodeJS.Timeout
 }
 
-interface OutgoingRow {
-  MessageKey: number
-  MemoID: number
-  ReceiverKey: string
-  AnswerBack: string
-}
-
-interface IncomingReceipt {
-  memberKey: number
-  memberId: string
-  memberName: string
-  memoId: number
-  receivedAt: string
-}
-
 class DefiniteSendFailure extends Error {
   constructor(message: string) {
     super(message)
@@ -95,17 +74,17 @@ interface DirectoryData {
   contacts: Array<{ key: number; name: string; displayName: string; extension: string }>
 }
 
-const EMPTY_DIRECTORY: MessengerDirectory = {
+export const EMPTY_MESSENGER_DIRECTORY: MessengerDirectory = {
   connected: false,
-  syncing: true,
+  syncing: false,
   groups: [],
   contacts: [],
   error: '',
   updatedAt: ''
 }
 
-function queryRegistry(path: string): RegistryValues {
-  const rawOutput = execFileSync('reg.exe', ['query', path], { windowsHide: true, timeout: 3000 })
+function queryRegistry(path: string, name?: string): RegistryValues {
+  const rawOutput = execFileSync('reg.exe', ['query', path, ...(name ? ['/v', name] : [])], { windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'] })
   let output: string
   try {
     output = new TextDecoder('utf-8', { fatal: true }).decode(rawOutput)
@@ -120,29 +99,20 @@ function queryRegistry(path: string): RegistryValues {
   return values
 }
 
-function loadCredentials(): Credentials {
-  const connect = queryRegistry(CONNECT_REGISTRY)
-  const information = queryRegistry(INFORMATION_REGISTRY)
-  const host = String(connect.ServerAddress || '').trim()
-  const officeId = String(connect.OfficeID || '').trim()
-  const version = String(information.MessengerVersion || '').trim()
-  const encryptedPassword = String(connect.Passwd || '').trim()
-  if (!host || !officeId || !version || !encryptedPassword) {
-    throw new Error('쿨메신저 로그인 정보를 레지스트리에서 읽을 수 없습니다.')
-  }
-  const passwordBytes = seedDecrypt(Buffer.from(encryptedPassword, 'base64'))
-  const password = iconv.decode(passwordBytes, 'cp949').replace(/\0+$/, '')
+export function messengerCredentials(account: MessengerAccount, password: string): MessengerCredentials {
+  let version = SUPPORTED_MESSENGER_VERSION
+  try { version = queryRegistry(INFORMATION_REGISTRY).MessengerVersion || version } catch { /* Gentoo is optional. */ }
   return {
-    host,
-    officeId,
+    ...account,
     version,
     password,
     passwordHash: createHash('sha256').update(iconv.encode(password, 'cp949')).digest('base64')
   }
 }
 
-export function coolMessengerOfficeId(): string {
-  return loadCredentials().officeId
+export function readGentooHost(): string {
+  try { return String(queryRegistry(CONNECT_REGISTRY, 'ServerAddress').ServerAddress || '').trim() }
+  catch { return '' }
 }
 
 function loadAwaySettings(): { enabled: boolean; idleSeconds: number } {
@@ -186,8 +156,8 @@ function narrowString(value: string): Buffer {
   return Buffer.concat([Buffer.from(value, 'ascii'), Buffer.alloc(1)])
 }
 
-function encryptedFrame(command: number, payload = Buffer.alloc(0)): Buffer {
-  const encrypted = seedEncrypt(Buffer.concat([int32(command), Buffer.alloc(12), payload]))
+function encryptedFrame(command: number, payload: Buffer = Buffer.alloc(0), count = 0): Buffer {
+  const encrypted = seedEncrypt(Buffer.concat([int32(command), int32(0), int32(count), int32(0), payload]))
   return Buffer.concat([uint32(encrypted.length), encrypted])
 }
 
@@ -203,114 +173,6 @@ function senderKey(value: string): number {
   return parsed
 }
 
-function readReceiptRow(dbPath: string, messageKey: number): ReceiptRow {
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true })
-  try {
-    const row = db.prepare(`
-      SELECT MessageKey, COALESCE(SenderKey, '') AS SenderKey,
-        COALESCE(IsUnRead, 0) AS IsUnRead, COALESCE(MemoID, 0) AS MemoID
-      FROM tbl_recv WHERE MessageKey = ?
-    `).get(messageKey) as ReceiptRow | undefined
-    if (!row) throw new Error('읽음 처리할 메시지를 찾을 수 없습니다.')
-    return row
-  } finally {
-    db.close()
-  }
-}
-
-function readMember(dbPath: string, memberKey: number): MemberRow {
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true })
-  try {
-    const row = db.prepare(`
-      SELECT K_MemberID, COALESCE(MemberID, '') AS MemberID,
-        COALESCE(MemberName, '') AS MemberName
-      FROM tbl_member WHERE K_MemberID = ?
-    `).get(memberKey) as MemberRow | undefined
-    if (!row?.MemberID) throw new Error('현재 사용자의 쿨메신저 정보를 확인할 수 없습니다.')
-    return row
-  } finally {
-    db.close()
-  }
-}
-
-function readOutgoingRow(dbPath: string, messageKey: number): OutgoingRow {
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true })
-  try {
-    const row = db.prepare(`
-      SELECT MessageKey, COALESCE(MemoID, 0) AS MemoID,
-        COALESCE(ReceiverKey, '') AS ReceiverKey,
-        COALESCE(AnswerBack, '') AS AnswerBack
-      FROM tbl_send WHERE MessageKey = ?
-    `).get(messageKey) as OutgoingRow | undefined
-    if (!row) throw new Error('회수할 보낸 쪽지를 찾을 수 없습니다.')
-    if (row.MemoID <= 0) throw new Error('서버 발송 번호가 없는 쪽지는 회수할 수 없습니다.')
-    if (parseAnswerBack(row.AnswerBack).length > 0) throw new Error('받는 사람이 이미 수신한 쪽지는 회수할 수 없습니다.')
-    return row
-  } finally {
-    db.close()
-  }
-}
-
-function outgoingReceiverKeys(value: string): number[] {
-  const values = String(value || '')
-    .split('|')
-    .map((item) => item.trim())
-    .filter((item) => /^\d+$/.test(item))
-    .map(Number)
-  const declaredCount = values[0] || 0
-  const keys = [...new Set(values.slice(1).filter((item) => item > 0))]
-  const result = declaredCount > 0 ? keys.slice(0, declaredCount) : keys
-  if (!result.length) throw new Error('회수할 쪽지의 받는 사람 정보를 확인할 수 없습니다.')
-  return result
-}
-
-function parseAnswerBack(value: string): Array<{ memberKey: number; receivedAt: string }> {
-  const parts = String(value || '').split('|').filter(Boolean)
-  const count = Math.max(0, Number(parts[0]) || 0)
-  const receipts: Array<{ memberKey: number; receivedAt: string }> = []
-  for (let index = 0; index < count; index += 1) {
-    const memberKey = Number(parts[1 + index * 2])
-    const receivedAt = String(parts[2 + index * 2] || '').trim()
-    if (Number.isInteger(memberKey) && memberKey > 0 && receivedAt) receipts.push({ memberKey, receivedAt })
-  }
-  return receipts
-}
-
-function saveOutgoingReceipt(dbPath: string, receipt: IncomingReceipt): boolean {
-  const db = new Database(dbPath, { fileMustExist: true })
-  try {
-    db.pragma('busy_timeout = 5000')
-    return db.transaction(() => {
-      const row = db.prepare(`
-        SELECT MessageKey, COALESCE(ReceiverKey, '') AS ReceiverKey,
-          COALESCE(AnswerBack, '') AS AnswerBack
-        FROM tbl_send WHERE MemoID = ? ORDER BY MessageKey DESC LIMIT 1
-      `).get(receipt.memoId) as { MessageKey: number; ReceiverKey: string; AnswerBack: string } | undefined
-      if (!row || !outgoingReceiverKeys(row.ReceiverKey).includes(receipt.memberKey)) return false
-      const receipts = parseAnswerBack(row.AnswerBack)
-      if (receipts.some((item) => item.memberKey === receipt.memberKey)) return false
-      receipts.push({ memberKey: receipt.memberKey, receivedAt: receipt.receivedAt })
-      const answerBack = `|${receipts.length}|${receipts.map((item) => `${item.memberKey}|${item.receivedAt}|`).join('')}`
-      return db.prepare('UPDATE tbl_send SET AnswerBack = ? WHERE MessageKey = ?').run(answerBack, row.MessageKey).changes > 0
-    })()
-  } finally {
-    db.close()
-  }
-}
-
-function setLocallyRead(dbPath: string, row: ReceiptRow): void {
-  const db = new Database(dbPath, { fileMustExist: true })
-  try {
-    db.pragma('busy_timeout = 3000')
-    db.prepare(`
-      UPDATE tbl_recv SET IsUnRead = 0
-      WHERE MessageKey = ? AND MemoID = ? AND IsUnRead = ?
-    `).run(row.MessageKey, row.MemoID, row.IsUnRead)
-  } finally {
-    db.close()
-  }
-}
-
 function escapeMessageHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -321,90 +183,14 @@ function escapeMessageHtml(value: string): string {
     .replace(/\r?\n/g, '<br>')
 }
 
-function compressedMessageBody(body: string): string {
-  const html = `<div style="line-height: 1.35;"><code>${escapeMessageHtml(body)}</code></div>`
+function compressedMessageBody(body: string, richHtml?: string): string {
+  const html = richHtml || `<div style="line-height: 1.35;"><code>${escapeMessageHtml(body)}</code></div>`
   return deflateSync(Buffer.from(html, 'utf16le')).toString('base64')
 }
 
-function outgoingDate(): string {
-  const now = new Date()
+function outgoingDate(now = new Date()): string {
   const weekday = '일월화수목금토'[now.getDay()]
   return `${protocolDate(now)} (${weekday})`
-}
-
-function reserveOutgoingMessage(
-  dbPath: string,
-  recipients: MemberRow[],
-  title: string,
-  body: string,
-  compressedBody: string
-): number {
-  const db = new Database(dbPath, { fileMustExist: true })
-  try {
-    db.pragma('busy_timeout = 5000')
-    return db.transaction(() => {
-      const row = db.prepare('SELECT COALESCE(MAX(MessageKey), 0) + 1 AS MessageKey FROM tbl_send').get() as { MessageKey: number }
-      const messageKey = Number(row.MessageKey)
-      const receiverKey = `|${recipients.length}|${recipients.map((recipient) => recipient.K_MemberID).join('|')}|`
-      const receiverNames = recipients.map((recipient) => `${recipient.MemberName}(${recipient.MemberID});`).join(' ')
-      db.prepare(`
-        INSERT INTO tbl_send (
-          MessageKey, MessageBody, Title, Receiver, ReceiverKey, ReferenceList, CCList,
-          MessageType, SendDate, FilePath, FileHost, AnswerBack, CoolFile2SessionID,
-          ScheduledDate, MessageText, MemoID, IsChecked, IsMoved, LinkURL,
-          MessageCategory, DeletedDate
-        ) VALUES (?, ?, ?, ?, ?, ?, '|0|', 5, ?, '', '', '', '', '', ?, 0, 0, NULL, '', 0, NULL)
-      `).run(
-        messageKey,
-        `{COMP}${compressedBody}`,
-        title,
-        receiverNames,
-        receiverKey,
-        receiverKey,
-        outgoingDate(),
-        `\r\n${body}`
-      )
-      return messageKey
-    })()
-  } finally {
-    db.close()
-  }
-}
-
-function deleteReservedOutgoingMessage(dbPath: string, messageKey: number): boolean {
-  const db = new Database(dbPath, { fileMustExist: true })
-  try {
-    db.pragma('busy_timeout = 5000')
-    return db.prepare(`
-      DELETE FROM tbl_send
-      WHERE MessageKey = ? AND COALESCE(MemoID, 0) = 0
-    `).run(messageKey).changes > 0
-  } finally {
-    db.close()
-  }
-}
-
-function discardDefinitelyFailedOutgoing(dbPath: string, messageKey: number): void {
-  try {
-    if (!deleteReservedOutgoingMessage(dbPath, messageKey)) {
-      console.warn(`[CoolMessenger] 확정 실패한 발송 예약 행을 정리하지 못했습니다. messageKey=${messageKey}`)
-    }
-  } catch (error) {
-    console.warn(`[CoolMessenger] 확정 실패한 발송 예약 행 정리 중 오류가 발생했습니다. messageKey=${messageKey}`, error)
-  }
-}
-
-function setOutgoingMemoId(dbPath: string, messageKey: number, memoId: number): boolean {
-  const db = new Database(dbPath, { fileMustExist: true })
-  try {
-    db.pragma('busy_timeout = 5000')
-    const updated = db.prepare('UPDATE tbl_send SET MemoID = ? WHERE MessageKey = ? AND MemoID = 0').run(memoId, messageKey)
-    if (updated.changes > 0) return true
-    const row = db.prepare('SELECT COALESCE(MemoID, 0) AS MemoID FROM tbl_send WHERE MessageKey = ?').get(messageKey) as { MemoID: number } | undefined
-    return Number(row?.MemoID || 0) === memoId
-  } finally {
-    db.close()
-  }
 }
 
 function pad(value: number): string {
@@ -466,6 +252,27 @@ class BufferReader {
     return this.buffer.readUInt32BE(this.offset)
   }
 
+  memberKeys(): number[] {
+    const count = this.u32()
+    if (count > Math.floor(this.remaining() / 4)) throw new Error('수신자 목록이 잘렸습니다.')
+    return Array.from({ length: count }, () => this.u32())
+  }
+
+  unixTime(): number {
+    this.ensure(4)
+    const seconds = this.buffer.readUInt32LE(this.offset)
+    this.offset += 4
+    return seconds
+  }
+
+  narrow(): string {
+    const end = this.buffer.indexOf(0, this.offset)
+    if (end < 0) throw new Error('수신 쪽지 본문이 잘렸습니다.')
+    const result = this.buffer.toString('latin1', this.offset, end)
+    this.offset = end + 1
+    return result
+  }
+
   wide(): string {
     let end = this.offset
     while (end + 1 < this.buffer.length && (this.buffer[end] !== 0 || this.buffer[end + 1] !== 0)) end += 2
@@ -478,6 +285,76 @@ class BufferReader {
   private ensure(length: number): void {
     if (this.offset + length > this.buffer.length) throw new Error('주소록 데이터가 예상보다 짧습니다.')
   }
+}
+
+export function parseIncomingMemos(frame: Buffer, userKey: number): IncomingMemo[] {
+  if (frame.length < 20 || userKey <= 0) return []
+  const command = frame.readInt32BE(0)
+  const payload = frame.subarray(16)
+  if (command === 8 || command === 62 || (command === 10 && payload.readUInt32BE(0) !== userKey)) {
+    const memos = parseJsonMemos(command, payload, userKey, outgoingDate())
+    if (memos) return memos
+  }
+  const reader = new BufferReader(payload)
+  if (command === 8 || command === 9) {
+    if (frame.length <= 48) return [] // A routing notification can arrive without a memo body.
+    const recipientKeys = command === 9 ? reader.memberKeys() : [reader.u32()]
+    const ccKeys = command === 9 ? reader.memberKeys() : []
+    if (!recipientKeys.includes(userKey) && !ccKeys.includes(userKey)) return []
+    const senderKey = reader.u32()
+    const senderId = reader.wide()
+    const senderName = reader.wide()
+    const sentAt = reader.unixTime()
+    reader.u32()
+    const compressed = frame.readUInt32BE(8) === 1
+    const body = compressed ? reader.narrow() : reader.wide()
+    const title = reader.wide()
+    const fields = [reader.wide(), reader.wide()]
+    // Some deliveries also include the plain-text copy before the two file fields.
+    if (reader.remaining() > 20) fields.push(reader.wide())
+    if (reader.remaining() !== 20) throw new Error('수신 쪽지의 길이가 올바르지 않습니다.')
+    const unread = reader.i32() // The sender's local key is required for the read receipt.
+    reader.u32()
+    const deliveredAt = reader.unixTime()
+    reader.u32()
+    const memoId = reader.i32()
+    const seconds = deliveredAt || sentAt
+    const date = seconds > 946684800 && seconds <= Date.now() / 1000 + 86400 ? new Date(seconds * 1000) : new Date()
+    return [{
+      senderKey, senderId, senderName, memoId, unread, receivedAt: outgoingDate(date),
+      title, recipientKeys, ccKeys, richBody: compressed && !body.startsWith('{COMP}') ? `{COMP}${body}` : body,
+      text: fields.length === 3 ? fields[0] : '', fileSessionId: fields.at(-2)!, filePath: fields.at(-1)!
+    }]
+  }
+  if (command !== 10 || reader.u32() !== userKey) return []
+  const count = reader.u32()
+  if (count === 0) return []
+  if (count > Math.floor(reader.remaining() / 32)) throw new Error('대기 쪽지 개수가 올바르지 않습니다.')
+  reader.u32()
+  const memos: IncomingMemo[] = []
+  for (let index = 0; index < count; index++) {
+    const senderKey = reader.u32()
+    const fileSessionId = reader.wide()
+    const filePath = reader.wide()
+    const receivedAt = reader.wide()
+    const richBody = reader.narrow()
+    const title = reader.wide()
+    reader.u8()
+    const unread = reader.i32()
+    // Gentoo queues To and CC together, with the last ccCount keys belonging to CC.
+    const recipientList = reader.wide().trim()
+    const ccCount = reader.u32()
+    const keys = recipientList.replace(/;$/, '').split(';').map(key => key.trim())
+    const valid = keys.every(key => /^\d+$/.test(key) && Number.isSafeInteger(Number(key)) && Number(key) > 0)
+    const allKeys = valid && ccCount <= keys.length ? keys.map(Number) : []
+    const directCount = Math.max(0, allKeys.length - ccCount)
+    const memoId = reader.i32()
+    reader.u32()
+    memos.push({ senderKey, senderId: '', senderName: '', fileSessionId, filePath, receivedAt,
+      richBody, title, unread, memoId, text: '', recipientKeys: allKeys.slice(0, directCount), ccKeys: allKeys.slice(directCount) })
+  }
+  if (reader.remaining() !== 0) throw new Error('대기 쪽지의 길이가 올바르지 않습니다.')
+  return memos
 }
 
 function parseIncomingReceipt(payload: Buffer): IncomingReceipt | undefined {
@@ -577,11 +454,53 @@ function presence(code: number | undefined, statusLoaded: boolean, connected: bo
   return 'offline'
 }
 
+// Collect only bytes actually received. TCP may split a header or combine several memos.
+export class MemoFrameReader {
+  private header = Buffer.alloc(4)
+  private headerBytes = 0
+  private length = 0
+  private received = 0
+  private parts: Buffer[] = [];
+
+  *frames(chunk: Buffer, loggedIn: () => boolean): Generator<Buffer> {
+    let offset = 0
+    while (offset < chunk.length) {
+      if (this.headerBytes < 4) {
+        const copied = chunk.copy(this.header, this.headerBytes, offset, offset + 4 - this.headerBytes)
+        this.headerBytes += copied
+        offset += copied
+        if (this.headerBytes < 4) return
+        this.length = this.header.readUInt32BE()
+        const limit = loggedIn() ? bufferLimits.MAX_STRING_LENGTH : 8 * 1024 * 1024
+        if (!this.length || this.length % 16 || this.length > limit) throw new Error('쪽지 패킷 길이가 올바르지 않습니다.')
+      }
+      const take = Math.min(this.length - this.received, chunk.length - offset)
+      if (take) this.parts.push(chunk.subarray(offset, offset + take))
+      offset += take
+      this.received += take
+      if (this.received < this.length) return
+      const frame = this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts, this.length)
+      this.parts = []
+      this.headerBytes = 0
+      this.received = 0
+      yield frame
+    }
+  }
+}
+
 export class CoolMessengerSession {
+  private readonly surveyCreates = new Map<string, Promise<SurveyCreated>>()
+  private readonly surveyMutations = new Map<number, Promise<SurveyView>>()
+  private surveyQueue: Promise<unknown> = Promise.resolve()
+  private surveyPending?: { command:number; resolve:(data:Buffer)=>void; reject:(error:Error)=>void; timer:NodeJS.Timeout }
+  private readonly database = new MessengerDatabase()
+  private dbGeneration = 0
+  private readonly readRequests = new Map<string, Promise<MarkReadResult>>()
   private mainSocket?: Socket
-  private mainIncoming = Buffer.alloc(0)
+  private directorySocket?: Socket
   private currentUserKey = 0
   private loggedIn = false
+  private loginRejected = false
   private initialFrames = 0
   private loginSent = false
   private statusLoaded = false
@@ -596,7 +515,7 @@ export class CoolMessengerSession {
   private desiredPresence: 1 | 3 = 1
   private directoryData: DirectoryData = { groups: [], contacts: [] }
   private statuses = new Map<number, number>()
-  private directory: MessengerDirectory = { ...EMPTY_DIRECTORY }
+  private directory: MessengerDirectory = { ...EMPTY_MESSENGER_DIRECTORY }
   private readonly pendingSends = new Map<number, PendingSend>()
   private readonly pendingRecalls = new Map<number, PendingRecall>()
   private readonly sendRequests = new Map<string, Promise<SendMessageResult>>()
@@ -619,15 +538,17 @@ export class CoolMessengerSession {
   constructor(
     private dbPath: string,
     private readonly onUpdate: (directory: MessengerDirectory) => void,
-    private readonly onReceipt: () => void
+    private readonly onReceipt: () => void,
+    private readonly credentials?: MessengerCredentials,
+    private readonly managedMailbox = false
   ) {}
 
   start(): void {
+    if (!this.credentials) return
     this.stopped = false
     this.awaySettings = loadAwaySettings()
     this.updateIdlePresence()
     this.connectMain()
-    void this.syncDirectory()
     this.directoryTimer = setInterval(() => void this.syncDirectory(), 30 * 60 * 1000)
     this.idleTimer = setInterval(() => this.updateIdlePresence(), 5000)
     powerMonitor.on('suspend', this.handleSuspend)
@@ -638,6 +559,8 @@ export class CoolMessengerSession {
 
   dispose(): void {
     this.stopped = true
+    this.dbGeneration++
+    this.database.dispose()
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     if (this.statusTimer) clearInterval(this.statusTimer)
@@ -648,11 +571,17 @@ export class CoolMessengerSession {
     powerMonitor.off('resume', this.handleResume)
     powerMonitor.off('unlock-screen', this.handleResume)
     powerMonitor.off('user-did-become-active', this.handleUserActive)
-    this.mainSocket?.destroy()
+    const socket = this.mainSocket
+    this.mainSocket = undefined
+    this.loggedIn = false
+    socket?.destroy()
+    this.directorySocket?.destroy()
     this.rejectPendingSends(new Error('쿨메신저 연결이 종료되었습니다.'))
   }
 
   updateDbPath(dbPath: string): void {
+    if (this.dbPath === dbPath) return
+    this.dbGeneration++
     this.dbPath = dbPath
   }
 
@@ -661,22 +590,186 @@ export class CoolMessengerSession {
   }
 
   async login(): Promise<void> {
-    if (this.loggedIn) return
-    this.reconnectImmediately()
     await this.waitForLogin()
   }
 
-  async markMessageRead(messageKey: number): Promise<MarkReadResult> {
-    const row = readReceiptRow(this.dbPath, messageKey)
+  get account(): MessengerAccount | undefined {
+    const { host, officeId } = this.credentials ?? {}
+    return host && officeId ? { host, officeId } : undefined
+  }
+
+  get usesManagedMailbox(): boolean { return this.managedMailbox }
+
+  private readCurrentMember(dbPath: string, key: number): Promise<MemberRow> {
+    if (this.managedMailbox && this.credentials) {
+      const contact = this.directoryData.contacts.find((entry) => entry.key === key)
+      return Promise.resolve({ K_MemberID: key, MemberID: this.credentials.officeId, MemberName: contact?.name || this.credentials.officeId })
+    }
+    return this.database.run('readMember', dbPath, key)
+  }
+
+  createSurvey(input:SurveyDraft):Promise<SurveyCreated> {
+    if(!input||typeof input.requestId!=='string'||!/^[a-z0-9-]{16,80}$/i.test(input.requestId))return Promise.reject(new Error('설문 요청이 올바르지 않습니다.'))
+    const prior=this.surveyCreates.get(input.requestId);if(prior)return prior
+    const request=this.performCreateSurvey(input)
+    this.surveyCreates.set(input.requestId,request)
+    return request
+  }
+
+  private async performCreateSurvey(input:SurveyDraft):Promise<SurveyCreated> {
+    await this.waitForLogin()
+    const generation=this.dbGeneration,userId=this.currentUserKey,dbPath=this.dbPath
+    if(!Array.isArray(input.recipientKeys)||!input.recipientKeys.length||input.recipientKeys.length>500||input.recipientKeys.some(k=>!Number.isInteger(k)||k<=0||k===userId))throw new Error('설문 대상자를 확인해 주세요. 본인은 제외해 주세요.')
+    const recipients=await Promise.all([...new Set(input.recipientKeys)].map(k=>this.database.run('readMember',dbPath,k,this.managedMailbox)))
+    const member=await this.readCurrentMember(dbPath,userId)
+    this.assertDatabase(generation)
+    const payload=encodeSurveyDraft(input,{key:userId,name:member.MemberName},recipients.map(r=>({key:r.K_MemberID,name:r.MemberName})),receiptTimestamp().replaceAll('/','-'),input.requestId)
+    const response=await this.surveyRequest(78,payload)
+    if(response.length!==8||response.readInt32BE(0)!==1||response.readInt32BE(4)<=0)throw new Error('서버가 설문 등록을 확인하지 못했습니다. 재등록 전에 발신 설문을 확인해 주세요.')
+    const id=response.readInt32BE(4)
+    this.assertDatabase(generation)
+    try {
+      await this.performSendMessage({clientSendId:input.requestId,recipientKeys:recipients.map(r=>r.K_MemberID),title:`[설문] ${input.title}`.slice(0,200),body:`[설문] ${input.title}\n\n설문 열기 버튼으로 참여해 주세요.`,attachmentIds:[]},id)
+      return {id,messageSent:true}
+    }catch(error){return {id,messageSent:false,warning:`설문은 등록되었지만 안내 쪽지 발송을 확인하지 못했습니다. 쿨메신저의 발신 설문에서 확인해 주세요. ${error instanceof Error?error.message:String(error)}`}}
+  }
+
+  private surveyRequest(command:number, payload:Buffer):Promise<Buffer> {
+    const generation=this.dbGeneration
+    const task=this.surveyQueue.then(async()=>{
+      await this.waitForLogin()
+      this.assertDatabase(generation)
+      return new Promise<Buffer>((resolve,reject)=>{
+        const timer=setTimeout(()=>{this.surveyPending=undefined;this.mainSocket?.destroy();reject(new Error('설문 서버 응답이 지연되었습니다. 제출한 경우 다시 열어 응답 여부를 확인해 주세요.'))},15000)
+        this.surveyPending={command:command+1,resolve,reject,timer}
+        try{this.writeMain(command,payload)}catch(error){clearTimeout(timer);this.surveyPending=undefined;reject(error)}
+      })
+    })
+    this.surveyQueue=task.catch(()=>{})
+    return task
+  }
+
+  async getSurvey(id:number):Promise<SurveyView> {
+    if(!Number.isSafeInteger(id)||id<=0)throw new Error('설문 번호가 올바르지 않습니다.')
+    await this.waitForLogin()
+    const userId=this.currentUserKey,generation=this.dbGeneration
+    const payload=Buffer.concat([surveyInt(userId),surveyInt(id)])
+    const survey=parseSurvey(await this.surveyRequest(84,payload),id)
+    this.assertDatabase(generation)
+    if(survey.authorId!==userId&&!survey.recipients.some(r=>r.memberId===userId))throw new Error('이 설문의 대상자가 아닙니다.')
+    const reply=parseSurveyReply(await this.surveyRequest(94,payload),id,userId)
+    this.assertDatabase(generation)
+    return {survey,reply,userId}
+  }
+
+  private mutateSurvey(id:number,operation:()=>Promise<SurveyView>):Promise<SurveyView> {
+    if(this.surveyMutations.has(id))return Promise.reject(new Error('이 설문의 응답을 처리 중입니다. 잠시 기다려 주세요.'))
+    const request=operation().finally(()=>this.surveyMutations.delete(id))
+    this.surveyMutations.set(id,request)
+    return request
+  }
+
+  replySurvey(id:number,answers:SurveyAnswer[]):Promise<SurveyView> {
+    return this.mutateSurvey(id,()=>this.performReplySurvey(id,answers))
+  }
+
+  private async performReplySurvey(id:number,answers:SurveyAnswer[]):Promise<SurveyView> {
+    const generation=this.dbGeneration
+    const view=await this.getSurvey(id)
+    if(!view.survey.recipients.some(r=>r.memberId===view.userId))throw new Error('이 설문의 대상자가 아닙니다.')
+    if(view.reply)throw new Error('이미 응답한 설문입니다. 응답 내용을 확인해 주세요.')
+    const member=await this.readCurrentMember(this.dbPath,view.userId)
+    this.assertDatabase(generation)
+    await this.surveyRequest(86,encodeSurveyReply(view.survey,answers,view.userId,member.MemberName,receiptTimestamp().replaceAll('/','-')))
+    // Server versions use different acknowledgement fields; read back the saved response.
+    const updated=await this.getSurvey(id)
+    if(!updated.reply)throw new Error('서버에 응답이 반영되지 않았습니다. 설문을 다시 확인해 주세요.')
+    return updated
+  }
+
+  cancelSurveyReply(id:number):Promise<SurveyView> {
+    return this.mutateSurvey(id,()=>this.performCancelSurveyReply(id))
+  }
+
+  private async performCancelSurveyReply(id:number):Promise<SurveyView> {
+    const generation=this.dbGeneration
+    const view=await this.getSurvey(id)
+    this.assertDatabase(generation)
+    if(!view.reply)throw new Error('취소할 응답이 없습니다.')
+    // Use the same deadline validation as submission before changing the response.
+    encodeSurveyReply(view.survey,view.reply.answers,view.userId,view.reply.name,view.reply.date)
+    await this.surveyRequest(88,Buffer.concat([surveyInt(view.userId),surveyInt(id)]))
+    const updated=await this.getSurvey(id)
+    if(updated.reply)throw new Error('응답 취소가 반영되지 않았습니다.')
+    return updated
+  }
+
+  async surveyStatistics(id:number):Promise<SurveyStatistics> {
+    const generation=this.dbGeneration
+    const view=await this.getSurvey(id)
+    this.assertDatabase(generation)
+    if((view.survey.type<0||view.survey.type>3||(view.survey.type&2)!==0)&&view.survey.authorId!==view.userId)throw new Error('설문 작성자만 결과를 조회할 수 있습니다.')
+    const payload=Buffer.concat([surveyInt(view.userId),surveyInt(id)])
+    const aggregate=await this.surveyRequest(90,payload)
+    this.assertDatabase(generation)
+    let statistics:SurveyStatistics, details:Buffer|undefined
+    try {
+      statistics=parseSurveyStatistics(aggregate,id)
+    } catch(error) {
+      if(!(error instanceof SurveyCountError))throw error
+      details=await this.surveyRequest(92,payload)
+      this.assertDatabase(generation)
+      statistics=statisticsFromResponses(details,view.survey)
+    }
+    try {
+      const response=details??await this.surveyRequest(92,payload)
+      statistics.participation=parseSurveyParticipation(response,view.survey,statistics)
+      try {
+        statistics.responses=parseSurveyResponses(response,view.survey,statistics)
+      } catch {
+        statistics.responses={available:false,reason:'답변 내용을 확인할 수 없습니다. 현황을 새로고침해 주세요.'}
+      }
+    } catch {
+      statistics.participation={available:false,reason:'참여자 명단을 불러오지 못했습니다. 현황을 새로고침해 주세요.'}
+      statistics.responses={available:false,reason:'답변 내용을 불러오지 못했습니다. 현황을 새로고침해 주세요.'}
+    }
+    this.assertDatabase(generation)
+    return statistics
+  }
+
+  markMessageRead(messageKey: number): Promise<MarkReadResult> {
+    const id = `${this.dbGeneration}:${messageKey}`
+    const existing = this.readRequests.get(id)
+    if (existing) return existing
+    const request = this.performMarkMessageRead(messageKey).finally(() => {
+      if (this.readRequests.get(id) === request) this.readRequests.delete(id)
+    })
+    this.readRequests.set(id, request)
+    return request
+  }
+
+  private assertDatabase(generation: number): void {
+    if (this.stopped || generation !== this.dbGeneration) throw new Error('메시지 DB 또는 연결이 변경되었습니다. 다시 시도해 주세요.')
+  }
+
+  private async performMarkMessageRead(messageKey: number): Promise<MarkReadResult> {
+    const dbPath = this.dbPath
+    const generation = this.dbGeneration
+    const row = await this.database.run('readReceiptRow', dbPath, messageKey)
+    this.assertDatabase(generation)
     if (row.IsUnRead === 0) return { marked: false, alreadyRead: true }
     if (row.MemoID <= 0) throw new Error('이 메시지에는 서버 읽음 번호가 없습니다.')
     await this.waitForLogin()
+    this.assertDatabase(generation)
     const socket = this.mainSocket
-    if (!socket || socket.destroyed || !this.currentUserKey) throw new Error('쿨메신저 서버에 연결되어 있지 않습니다.')
-    const member = readMember(this.dbPath, this.currentUserKey)
+    const userKey = this.currentUserKey
+    if (!socket || socket.destroyed || !userKey) throw new Error('쿨메신저 서버에 연결되어 있지 않습니다.')
+    const member = await this.readCurrentMember(dbPath, userKey)
+    this.assertDatabase(generation)
+    if (this.mainSocket !== socket || socket.destroyed || this.currentUserKey !== userKey) throw new Error('쿨메신저 연결이 변경되었습니다. 다시 시도해 주세요.')
     const payload = Buffer.concat([
       uint32(senderKey(row.SenderKey)),
-      int32(this.currentUserKey),
+      int32(userKey),
       wideString(member.MemberID),
       wideString(member.MemberName),
       int32(row.MemoID),
@@ -686,7 +779,10 @@ export class CoolMessengerSession {
     await new Promise<void>((resolve, reject) => {
       socket.write(encryptedFrame(11, payload), (error) => error ? reject(error) : setTimeout(resolve, 500))
     })
-    setLocallyRead(this.dbPath, row)
+    // Persist to the source DB even if the selected DB changes after the receipt
+    // has been sent; never mark a same-numbered message in the new DB as read.
+    await this.database.run('setLocallyRead', dbPath, row)
+    this.assertDatabase(generation)
     return { marked: true, alreadyRead: false }
   }
 
@@ -697,7 +793,10 @@ export class CoolMessengerSession {
     }
     const existing = this.sendRequests.get(clientSendId)
     if (existing) return existing
-    const request = this.performSendMessage(input)
+    const request = this.performSendMessage(input).catch(error => {
+      if (!String(error?.message || error).includes('발송 결과 확인 필요:') && this.sendRequests.get(clientSendId) === request) this.sendRequests.delete(clientSendId)
+      throw error
+    })
     this.sendRequests.set(clientSendId, request)
     if (this.sendRequests.size > 100) {
       const oldest = this.sendRequests.keys().next().value
@@ -725,11 +824,15 @@ export class CoolMessengerSession {
   private async performRecallMessage(input: RecallMessageInput): Promise<RecallMessageResult> {
     const messageKey = Number(input.messageKey)
     if (!Number.isInteger(messageKey) || messageKey <= 0) throw new Error('회수할 쪽지 번호가 올바르지 않습니다.')
-    const row = readOutgoingRow(this.dbPath, messageKey)
+    const dbPath = this.dbPath
+    const generation = this.dbGeneration
+    const row = await this.database.run('readOutgoingRow', dbPath, messageKey)
+    this.assertDatabase(generation)
     await this.waitForLogin()
     const socket = this.mainSocket
     if (!socket || socket.destroyed) throw new Error('쿨메신저 서버에 연결되어 있지 않습니다.')
-    await this.sendRecall(socket, row.MemoID, outgoingReceiverKeys(row.ReceiverKey))
+    this.assertDatabase(generation)
+    await this.sendRecall(socket, row.MemoID, row.receiverKeys)
     return { recalled: true, alreadyRecalled: false, memoId: row.MemoID, recalledAt: new Date().toISOString() }
   }
 
@@ -759,8 +862,11 @@ export class CoolMessengerSession {
     })
   }
 
-  private async performSendMessage(input: SendMessageInput): Promise<SendMessageResult> {
+  private async performSendMessage(input: SendMessageInput, surveyId?:number): Promise<SendMessageResult> {
+    const dbPath = this.dbPath
+    const generation = this.dbGeneration
     const recipientKeys = [...new Set(input.recipientKeys.map(Number))]
+    scheduleDelay(input.scheduledFor)
     const title = String(input.title || '').trim()
     const body = String(input.body || '').trim()
     if (recipientKeys.length === 0 || recipientKeys.some((key) => !Number.isInteger(key) || key <= 0)) {
@@ -769,89 +875,138 @@ export class CoolMessengerSession {
     if (!title || title.length > 200) throw new Error('제목은 1자 이상 200자 이하로 입력해 주세요.')
     if (!body || body.length > 20_000) throw new Error('본문은 1자 이상 20,000자 이하로 입력해 주세요.')
     await this.waitForLogin()
+    this.assertDatabase(generation)
     const socket = this.mainSocket
     if (!socket || socket.destroyed || !this.currentUserKey) throw new Error('쿨메신저 서버에 연결되어 있지 않습니다.')
     if (recipientKeys.includes(this.currentUserKey)) {
       throw new Error('본인에게 보내기는 쿨메신저의 5분 예약 발송 방식이 필요합니다. 현재는 다른 사람에게 보내기를 이용해 주세요.')
     }
-    if (recipientKeys.length > 1) {
-      throw new Error('단체 쪽지 패킷 확인이 필요합니다. 현재는 한 명에게 보내기만 사용할 수 있습니다.')
-    }
 
-    const sender = readMember(this.dbPath, this.currentUserKey)
-    const recipients = recipientKeys.map((recipientKey) => readMember(this.dbPath, recipientKey))
-    const compressedBody = compressedMessageBody(body)
-    const messageKey = reserveOutgoingMessage(this.dbPath, recipients, title, body, compressedBody)
-    let payloads: Buffer[]
+    const userKey = this.currentUserKey
+    const sender = await this.readCurrentMember(dbPath, userKey)
+    const recipients = await Promise.all(recipientKeys.map((recipientKey) => this.database.run('readMember', dbPath, recipientKey, this.managedMailbox)))
+    this.assertDatabase(generation)
+    const richHtml = surveyId ? `<div>${escapeMessageHtml(body)}</div><div id="CoolMessengerSurveyID" style="display:none" class="${surveyId}"></div>` : input.richBody ? messageDocumentHtml(input.richBody, messageImage) : undefined
+    const files = await messageAttachments(input.attachmentIds)
+    const compressedBody = compressedMessageBody(body, richHtml)
+    const assertActive = (): void => {
+      this.assertDatabase(generation)
+      if (this.mainSocket !== socket || socket.destroyed || this.currentUserKey !== userKey) throw new Error('쿨메신저 연결이 변경되었습니다. 다시 시도해 주세요.')
+    }
+    assertActive()
+    if (files.length && recipients.some((recipient) => !recipient.MemberID)) {
+      throw new Error('첨부파일을 보내려면 받는 사람의 쿨메신저 아이디가 필요합니다. 해당 사용자가 보낸 쪽지를 받은 뒤 다시 시도해 주세요.')
+    }
+    const attachment = files.length ? await uploadMessageFiles(this.credentials!.host, sender, recipients, files, assertActive) : { sessionId: '', filePath: '' }
+    assertActive()
+    const messageKey = await this.database.run('reserveOutgoingMessage', dbPath, recipients, title, body, compressedBody, outgoingDate(), attachment, input.scheduledFor ? outgoingDate(new Date(input.scheduledFor)) : '')
+    let frame: Buffer
     try {
-      payloads = recipientKeys.map((recipientKey) => Buffer.concat([
-        int32(recipientKey),
-        int32(this.currentUserKey),
+      this.assertDatabase(generation)
+      if (this.mainSocket !== socket || socket.destroyed || this.currentUserKey !== userKey) throw new Error('쿨메신저 연결이 변경되었습니다. 다시 시도해 주세요.')
+      // Command 8 routes to a single key. Command 9 prefixes one shared memo
+      // with the counted recipient and CC lists. Both headers count one memo.
+      const group = recipientKeys.length > 1
+      const routing = group
+        ? Buffer.concat([int32(recipientKeys.length), ...recipientKeys.map(int32), int32(0)])
+        : int32(recipientKeys[0])
+      const timestamp = Buffer.alloc(8)
+      const now = new Date()
+      timestamp.writeBigInt64LE(BigInt(Math.floor(now.getTime() / 1000)))
+      // Both native memo commands end with a signed little-endian delay in seconds.
+      const delay = Buffer.alloc(8)
+      delay.writeBigInt64LE(BigInt(scheduleDelay(input.scheduledFor, now)))
+      frame = encryptedFrame(group ? 9 : 8, Buffer.concat([
+        routing,
+        int32(userKey),
         wideString(sender.MemberID),
         wideString(sender.MemberName),
-        randomBytes(4),
-        int32(0),
+        timestamp,
         narrowString(compressedBody),
         wideString(title),
         wideString(`\r\n${body}`),
-        int32(0),
+        wideString(attachment.sessionId),
+        wideString(attachment.filePath),
         int32(messageKey),
         int32(0),
-        int32(0),
-        int32(0)
-      ]))
+        delay
+      ]), 1)
     } catch (error) {
-      discardDefinitelyFailedOutgoing(this.dbPath, messageKey)
+      await this.discardDefinitelyFailedOutgoing(dbPath, messageKey)
       throw error
     }
 
     let memoId: number
     try {
-      memoId = await this.sendPacketAndWaitForAck(socket, messageKey, payloads)
+      memoId = await this.sendPacketAndWaitForAck(socket, dbPath, messageKey, frame)
     } catch (error) {
-      if (error instanceof DefiniteSendFailure) discardDefinitelyFailedOutgoing(this.dbPath, messageKey)
-      throw error
+      if (error instanceof DefiniteSendFailure) {
+        await this.discardDefinitelyFailedOutgoing(dbPath, messageKey)
+        throw error
+      }
+      throw new Error(`발송 결과 확인 필요: ${error instanceof Error ? error.message : String(error)}`)
     }
+    return { sent: true, memoId, recipientCount: recipientKeys.length, sentAt: new Date().toISOString(), ...(input.scheduledFor && { scheduledFor: input.scheduledFor }) }
+  }
+
+  private async saveSendAck(dbPath: string, messageKey: number, memoId: number): Promise<void> {
     try {
-      if (!setOutgoingMemoId(this.dbPath, messageKey, memoId)) {
+      if (!await this.database.run('setOutgoingMemoId', dbPath, messageKey, memoId)) {
         console.warn(`[CoolMessenger] 서버 발송은 성공했지만 로컬 MemoID를 확인하지 못했습니다. messageKey=${messageKey}, memoId=${memoId}`)
       }
     } catch (error) {
       console.warn(`[CoolMessenger] 서버 발송은 성공했지만 로컬 MemoID 저장에 실패했습니다. messageKey=${messageKey}, memoId=${memoId}`, error)
     }
-    return { sent: true, memoId, recipientCount: recipientKeys.length, sentAt: new Date().toISOString() }
   }
 
-  private sendPacketAndWaitForAck(socket: Socket, messageKey: number, payloads: Buffer[]): Promise<number> {
+  private async discardDefinitelyFailedOutgoing(dbPath: string, messageKey: number): Promise<void> {
+    try {
+      if (!await this.database.run('deleteReservedOutgoingMessage', dbPath, messageKey)) {
+        console.warn(`[CoolMessenger] 확정 실패한 발송 예약 행을 정리하지 못했습니다. messageKey=${messageKey}`)
+      }
+    } catch (error) {
+      console.warn(`[CoolMessenger] 확정 실패한 발송 예약 행 정리 중 오류가 발생했습니다. messageKey=${messageKey}`, error)
+    }
+  }
+
+  private sendPacketAndWaitForAck(socket: Socket, dbPath: string, messageKey: number, frame: Buffer): Promise<number> {
     if (socket.destroyed || this.mainSocket !== socket) {
       throw new DefiniteSendFailure('쪽지 패킷을 보내기 전에 쿨메신저 연결이 종료되었습니다.')
     }
-    let frame: Buffer
-    try {
-      const plain = Buffer.concat([int32(8), int32(0), int32(payloads.length), int32(0), ...payloads])
-      const encrypted = seedEncrypt(plain)
-      frame = Buffer.concat([uint32(encrypted.length), encrypted])
-    } catch {
-      throw new DefiniteSendFailure('쪽지 패킷을 준비하지 못했습니다.')
+    if (this.pendingSends.has(messageKey)) {
+      throw new DefiniteSendFailure('같은 번호의 발송 확인을 기다리고 있습니다.')
     }
     return new Promise((resolve, reject) => {
+      let timedOut = false
       const timer = setTimeout(() => {
-        this.pendingSends.delete(messageKey)
+        // Keep the reservation on this connection so a late ACK still updates the outbox.
+        timedOut = true
         reject(new Error('서버의 쪽지 발송 확인이 지연되고 있습니다. 중복 발송을 막기 위해 자동 재시도하지 않았습니다.'))
       }, 12_000)
-      this.pendingSends.set(messageKey, { resolve, reject, timer })
+      const pending: PendingSend = {
+        timer,
+        resolve: memoId => {
+          void this.saveSendAck(dbPath, messageKey, memoId).then(() => {
+            resolve(memoId)
+            if (timedOut && dbPath === this.dbPath) this.onReceipt()
+          })
+        },
+        reject: error => {
+          if (timedOut && error instanceof DefiniteSendFailure) void this.discardDefinitelyFailedOutgoing(dbPath, messageKey)
+          reject(error)
+        }
+      }
+      this.pendingSends.set(messageKey, pending)
       try {
         socket.write(frame, (error) => {
           if (!error) return
-          const pending = this.pendingSends.get(messageKey)
-          if (!pending) return
+          if (this.pendingSends.get(messageKey) !== pending) return
           clearTimeout(pending.timer)
           this.pendingSends.delete(messageKey)
           pending.reject(error)
         })
       } catch {
-        const pending = this.pendingSends.get(messageKey)
-        if (!pending) return
+        if (this.pendingSends.get(messageKey) !== pending) return
         clearTimeout(pending.timer)
         this.pendingSends.delete(messageKey)
         pending.reject(new DefiniteSendFailure('쪽지 패킷을 서버에 전달하지 못했습니다.'))
@@ -860,6 +1015,7 @@ export class CoolMessengerSession {
   }
 
   private rejectPendingSends(error: Error): void {
+    if(this.surveyPending){clearTimeout(this.surveyPending.timer);this.surveyPending.reject(error);this.surveyPending=undefined}
     for (const pending of this.pendingSends.values()) {
       clearTimeout(pending.timer)
       pending.reject(error)
@@ -873,24 +1029,23 @@ export class CoolMessengerSession {
   }
 
   private connectMain(): void {
-    if (this.stopped || (this.mainSocket && !this.mainSocket.destroyed)) return
-    let credentials: Credentials
-    try {
-      credentials = loadCredentials()
-    } catch (error) {
-      this.setConnectionError(error)
-      this.scheduleReconnect()
-      return
-    }
+    const credentials = this.credentials
+    if (!credentials || this.stopped || this.loginRejected || (this.mainSocket && !this.mainSocket.destroyed)) return
 
     const socket = new Socket()
+    if (this.mainSocket) this.rejectPendingSends(new Error('쪽지를 보내는 중 쿨메신저 연결이 변경되었습니다.'))
     this.mainSocket = socket
-    this.mainIncoming = Buffer.alloc(0)
+    const incoming = new MemoFrameReader()
     this.loggedIn = false
     this.initialFrames = 0
     this.loginSent = false
     this.statusLoaded = false
     let loginFallback: NodeJS.Timeout | undefined
+    const loginDeadline = setTimeout(() => {
+      if (this.mainSocket !== socket || this.loggedIn) return
+      this.setConnectionError(new Error('쿨메신저 서버에 연결하지 못했습니다. 서버 주소와 네트워크를 확인해 주세요.'))
+      socket.destroy()
+    }, 12_000)
 
     const sendLogin = (): void => {
       if (this.loginSent || socket.destroyed) return
@@ -920,27 +1075,25 @@ export class CoolMessengerSession {
     })
     socket.on('data', (chunk) => {
       if (this.mainSocket !== socket) return
-      this.mainIncoming = Buffer.concat([this.mainIncoming, chunk])
-      while (this.mainIncoming.length >= 4) {
-        const length = this.mainIncoming.readUInt32BE(0)
-        if (length <= 0 || length > 8 * 1024 * 1024) {
-          this.setConnectionError(new Error('쿨메신저 서버가 올바르지 않은 패킷을 반환했습니다.'))
-          socket.destroy()
-          return
+      try {
+        for (const encrypted of incoming.frames(chunk, () => this.loggedIn)) {
+          const plain = seedDecrypt(encrypted)
+          if (plain.length < 16) continue
+          if (!this.loginSent && ++this.initialFrames >= 3) sendLogin()
+          this.handleMainPacket(plain, credentials)
+          if (this.loggedIn) clearTimeout(loginDeadline)
+          if (socket.destroyed) return
         }
-        if (this.mainIncoming.length < length + 4) return
-        const encrypted = this.mainIncoming.subarray(4, length + 4)
-        this.mainIncoming = this.mainIncoming.subarray(length + 4)
-        const plain = seedDecrypt(encrypted)
-        if (plain.length < 16) continue
-        if (!this.loginSent && ++this.initialFrames >= 3) sendLogin()
-        this.handleMainPacket(plain, credentials)
+      } catch {
+        this.setConnectionError(new Error('쿨메신저 서버가 올바르지 않은 패킷을 반환했습니다.'))
+        socket.destroy()
       }
     })
     socket.on('error', (error) => {
       if (this.mainSocket === socket) this.setConnectionError(error)
     })
     socket.on('close', () => {
+      clearTimeout(loginDeadline)
       if (loginFallback) clearTimeout(loginFallback)
       if (this.mainSocket !== socket) return
       if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
@@ -950,6 +1103,8 @@ export class CoolMessengerSession {
       this.currentUserKey = 0
       this.statusLoaded = false
       this.statuses.clear()
+      this.directorySocket?.destroy()
+      this.directory = { ...this.directory, syncing: false }
       this.rejectPendingSends(new Error('쪽지를 보내는 중 쿨메신저 연결이 끊어졌습니다.'))
       this.publish()
       this.scheduleReconnect()
@@ -957,17 +1112,38 @@ export class CoolMessengerSession {
     socket.connect(MAIN_SERVER_PORT, credentials.host)
   }
 
-  private handleMainPacket(plain: Buffer, credentials: Credentials): void {
+  private handleMainPacket(plain: Buffer, credentials: MessengerCredentials): void {
     const command = plain.readInt32BE(0)
     const payload = plain.subarray(16)
+    if(this.surveyPending?.command===command){const pending=this.surveyPending;this.surveyPending=undefined;clearTimeout(pending.timer);pending.resolve(payload);return}
+    if (command === 10 || command === 62 || ((command === 8 || command === 9) && payload.length > 32)) {
+      const dbPath = this.dbPath
+      if (!this.loggedIn || !dbPath) return
+      try {
+        const memos = parseIncomingMemos(plain, this.currentUserKey)
+        if (memos.length) {
+          const generation = this.dbGeneration
+          void this.database.run('saveIncomingMemos', dbPath, memos, this.managedMailbox).then(changed => {
+            if (changed && !this.stopped && generation === this.dbGeneration) this.onReceipt()
+          }).catch(() => {
+            if (!this.stopped && generation === this.dbGeneration) this.setConnectionError(new Error('받은 쪽지를 UDB에 저장하지 못했습니다.'))
+          })
+        }
+      } catch {
+        this.setConnectionError(new Error('서버에서 받은 쪽지 형식을 확인할 수 없습니다.'))
+      }
+      return
+    }
     if (command === 11) {
+      if (!this.loggedIn || !this.dbPath) return
       const receipt = parseIncomingReceipt(payload)
       if (receipt) {
-        try {
-          if (saveOutgoingReceipt(this.dbPath, receipt)) this.onReceipt()
-        } catch {
-          // The periodic refresh and a later server receipt remain available if the DB is briefly locked.
-        }
+        const generation = this.dbGeneration
+        void this.database.run('saveOutgoingReceipt', this.dbPath, receipt).then(changed => {
+          if (changed && !this.stopped && generation === this.dbGeneration) this.onReceipt()
+        }).catch(() => {
+          // A later server receipt can retry if the DB remains locked.
+        })
       }
       return
     }
@@ -1001,8 +1177,10 @@ export class CoolMessengerSession {
       return
     }
     if (command === 3) {
+      if (this.loggedIn) return
       if (payload.length < 4 || payload.readInt32BE(0) <= 0) {
-        this.setConnectionError(new Error('쿨메신저 서버 로그인이 거부되었습니다.'))
+        this.loginRejected = true
+        this.setConnectionError(new Error('쿨메신저 로그인이 거부되었습니다. 아이디와 비밀번호를 확인해 주세요.'))
         this.mainSocket?.destroy()
         return
       }
@@ -1014,6 +1192,7 @@ export class CoolMessengerSession {
       this.statusTimer = setInterval(() => this.requestStatus(), 60_000)
       this.updateIdlePresence(true)
       this.publish()
+      void this.syncDirectory()
       return
     }
     if (command === 6 && payload.length >= 4) {
@@ -1050,7 +1229,7 @@ export class CoolMessengerSession {
     this.writeMain(5, Buffer.concat([wideString(protocolDate(now, true)), wideString(protocolDate(now))]))
   }
 
-  private writeMain(command: number, payload = Buffer.alloc(0)): void {
+  private writeMain(command: number, payload: Buffer = Buffer.alloc(0)): void {
     const socket = this.mainSocket
     if (!socket || socket.destroyed) return
     socket.write(encryptedFrame(command, payload))
@@ -1078,57 +1257,79 @@ export class CoolMessengerSession {
   }
 
   private waitForLogin(timeout = 12_000): Promise<void> {
+    if (this.stopped || !this.credentials) return Promise.reject(new Error('쿨메신저에 로그인해 주세요.'))
+    if (this.loginRejected) return Promise.reject(new Error(this.directory.error))
     if (this.loggedIn) return Promise.resolve()
     if (!this.mainSocket || this.mainSocket.destroyed) this.connectMain()
     return new Promise((resolve, reject) => {
       const startedAt = Date.now()
       const timer = setInterval(() => {
-        if (this.loggedIn) {
+        if (this.loggedIn || this.stopped || this.loginRejected) {
           clearInterval(timer)
           clearTimeout(deadline)
-          resolve()
-        } else if (this.stopped || Date.now() - startedAt >= timeout) {
+          if (this.loggedIn) resolve()
+          else reject(new Error(this.stopped ? '쿨메신저 연결이 종료되었습니다.' : this.directory.error))
+        } else if (Date.now() - startedAt >= timeout) {
           clearInterval(timer)
           clearTimeout(deadline)
-          reject(new Error('쿨메신저 서버 로그인 시간이 초과되었습니다.'))
+          reject(new Error('쿨메신저 서버에 연결하지 못했습니다. 서버 주소와 네트워크를 확인해 주세요.'))
         }
       }, 100)
       const deadline = setTimeout(() => {
         clearInterval(timer)
-        reject(new Error('쿨메신저 서버 로그인 시간이 초과되었습니다.'))
+        reject(new Error('쿨메신저 서버에 연결하지 못했습니다. 서버 주소와 네트워크를 확인해 주세요.'))
       }, timeout + 100)
     })
   }
 
   private scheduleReconnect(): void {
-    if (this.stopped || this.reconnectTimer) return
+    if (this.stopped || this.loginRejected || this.reconnectTimer) return
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined
-      this.mainSocket = undefined
       this.connectMain()
     }, 2500)
   }
 
   private reconnectImmediately(): void {
-    if (this.stopped) return
+    if (this.stopped || this.loginRejected) return
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = undefined
     }
     const socket = this.mainSocket
+    if (socket) this.rejectPendingSends(new Error('쪽지를 보내는 중 쿨메신저 연결이 변경되었습니다.'))
     this.mainSocket = undefined
+    this.loggedIn = false
+    this.currentUserKey = 0
+    this.statuses.clear()
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
+    if (this.statusTimer) clearInterval(this.statusTimer)
+    this.directorySocket?.destroy()
+    this.directory = { ...this.directory, syncing: false }
     if (socket && !socket.destroyed) socket.destroy()
+    this.publish()
     this.connectMain()
   }
 
   private async syncDirectory(): Promise<void> {
-    if (this.stopped) return
+    const credentials = this.credentials
+    const socket = this.mainSocket
+    if (!credentials || !this.loggedIn || this.stopped || this.directory.syncing) return
     this.directory = { ...this.directory, syncing: true, error: '' }
     this.publish()
     try {
-      this.directoryData = await this.fetchDirectory()
+      const data = await this.fetchDirectory(credentials)
+      if (this.stopped || this.mainSocket !== socket) return
+      if (this.managedMailbox) {
+        await this.database.run('syncMessengerMembers', this.dbPath, data.contacts.map((contact) => ({
+          K_MemberID: contact.key, MemberID: '', MemberName: contact.name
+        })))
+      }
+      if (this.stopped || this.mainSocket !== socket) return
+      this.directoryData = data
       this.directory = { ...this.directory, syncing: false, error: '', updatedAt: new Date().toISOString() }
     } catch (error) {
+      if (this.stopped || this.mainSocket !== socket) return
       this.directory = {
         ...this.directory,
         syncing: false,
@@ -1138,10 +1339,10 @@ export class CoolMessengerSession {
     this.publish()
   }
 
-  private fetchDirectory(): Promise<DirectoryData> {
-    const credentials = loadCredentials()
+  private fetchDirectory(credentials: MessengerCredentials): Promise<DirectoryData> {
     return new Promise((resolve, reject) => {
       const socket = new Socket()
+      this.directorySocket = socket
       let incoming = Buffer.alloc(0)
       let data: DirectoryData | undefined
       let settled = false
@@ -1151,6 +1352,7 @@ export class CoolMessengerSession {
         if (settled) return
         settled = true
         clearTimeout(timeout)
+        if (this.directorySocket === socket) this.directorySocket = undefined
         socket.destroy()
         if (error) reject(error)
         else if (data) resolve(data)
@@ -1229,6 +1431,7 @@ export class CoolMessengerSession {
     this.directory = {
       ...this.directory,
       connected: this.loggedIn,
+      currentUserKey: this.currentUserKey || undefined,
       groups,
       contacts
     }

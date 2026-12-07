@@ -1,0 +1,105 @@
+.hub-task-detail.slack-task-detail .hub-detail-head { align-items: flex-start; gap: 12px; }
+.hub-task-detail .task-detail-header-actions { display: flex; flex: 0 0 auto; gap: 4px; }
+.hub-task-detail .task-detail-header-actions > button { width: 30px; height: 30px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.task-management-trigger { anchor-name: --task-management; font-size: 22px; font-weight: 700; line-height: 1; }
+.task-management-popover { position: fixed; position-anchor: --task-management; top: anchor(bottom); right: anchor(right); left: auto; bottom: auto; margin: 6px 0 0; padding: 5px; min-width: 150px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); box-shadow: 0 5px 18px #0002; }
+.task-management-popover:popover-open { display: grid; gap: 2px; }
+.hub-task-detail .task-management-popover .button { display: flex; width: 100%; height: auto; justify-content: flex-start; border: 0; box-shadow: none; background: transparent; min-height: 34px; padding: 7px 10px; font-size: 13px; line-height: 1.5; white-space: nowrap; }
+.hub-task-detail.slack-task-detail .task-properties { gap: 8px; }
+.hub-task-detail.slack-task-detail .task-properties > div { grid-template-columns: 76px minmax(0,1fr); }
+.hub-task-detail.slack-task-detail .task-properties dt { font-size: 12px; }
+.task-self-label { color: var(--muted); font-size: 11px; }
+.task-discussion-heading { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.hub-task-detail.slack-task-detail .task-discussion-heading h3 { margin: 0; }
+.task-privacy-hint { display: inline-flex; anchor-scope: --task-privacy-hint; }
+.task-privacy-trigger { anchor-name: --task-privacy-hint; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 4px; color: var(--muted); background: transparent; cursor: help; }
+.task-privacy-trigger:hover, .task-privacy-trigger:focus-visible { color: var(--text); background: var(--surface-soft); }
+.task-privacy-tooltip { position: fixed; position-anchor: --task-privacy-hint; bottom: anchor(top); left: anchor(left); top: auto; right: auto; position-try-fallbacks: flip-inline, flip-block, flip-inline flip-block; width: min(320px, calc(100vw - 32px)); margin: 0 0 6px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); box-shadow: 0 4px 16px #0002; font-size: 12px; font-weight: 400; line-height: 1.7; text-align: left; }
+.hub-task-detail.slack-task-detail .work-detail > .task-description-section { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 20px; }
+.hub-task-detail.slack-task-detail .work-detail > .task-description-section .work-description { margin: 10px 0 0; }
+.hub-task-detail.slack-task-detail .work-detail > .task-submission-section { border: 1px solid color-mix(in srgb, var(--text) 18%, var(--panel)); border-radius: 6px; padding: 0; margin-top: 24px; overflow: hidden; background: var(--panel); }
+.task-submission-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0; padding: 13px 14px; background: color-mix(in srgb, var(--hub-purple) 7%, var(--panel)); border-bottom: 1px solid color-mix(in srgb, var(--text) 14%, var(--panel)); }
+.hub-task-detail.slack-task-detail .task-submission-heading h3 { margin: 0; }
+.task-submission-heading > span { font-size: 12px; white-space: nowrap; color: var(--muted); }
+.task-submission-heading > span b { color: var(--text); font-variant-numeric: tabular-nums; }
+.task-submission-tools { padding: 0 14px 10px; border-bottom: 1px solid var(--line); }
+.task-submission-tools nav { display: flex; gap: 16px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.task-submission-tools nav button { display: flex; gap: 5px; flex-shrink: 0; padding: 8px 0; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.task-submission-tools nav button[aria-pressed=true] { color: var(--hub-purple); border-bottom-color: var(--hub-purple); font-weight: 650; }
+.task-submission-tools nav span { font-variant-numeric: tabular-nums; }
+.task-submission-tools input { width: 100%; min-width: 0; min-height: 34px; margin: 12px 0 4px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; }
+.task-submission-list { max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
+.task-submission-person { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 14px; min-height: 58px; border-bottom: 1px solid var(--line); }
+.task-submission-person:last-child { border-bottom: 0; }
+.task-submission-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.task-submission-controls { display: flex; align-items: center; flex: 0 0 auto; gap: 6px; }
+.task-submission-state { min-height: 30px; max-width: 95px; border: 0; border-radius: 4px; padding: 4px; background: var(--surface-soft); color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.task-check-list .task-submission-state { width: 92px; min-height: 32px; padding-inline: 8px; font-size: 13px; }
+.task-submission-empty { padding: 16px 0; margin: 0; font-size: 12px; color: var(--muted); text-align: center; }
+.task-check-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.task-check-toolbar nav { display: flex; max-width: 100%; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 7px; background: var(--surface-soft); }
+.task-check-toolbar nav button { display: inline-flex; align-items: baseline; gap: 5px; min-height: 30px; padding: 5px 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.task-check-toolbar nav button[aria-pressed=true] { background: var(--panel); color: var(--text); border-color: var(--line); font-weight: 650; }
+.task-check-toolbar nav span { font-variant-numeric: tabular-nums; }
+.task-check-search { display: flex; flex: 0 1 128px; min-width: 0; margin-inline-start: auto; box-sizing: border-box; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); }
+.task-check-search input { width: 100%; min-width: 0; min-height: 32px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; }
+.task-check-search:focus-within { border-color: var(--hub-purple); outline: 1px solid var(--hub-purple); }
+.task-check-toolbar .task-check-search input:focus-visible { outline: none; }
+.task-check-list { list-style: none; margin: 0; padding: 0; }
+.task-check-row { display: flex; align-items: center; gap: 12px; padding: 8px 16px; min-height: 48px; }
+.task-check-list li + li { border-top: 1px solid var(--line); }
+.task-submitter-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 32px; margin-right: auto; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 14px; font-weight: 600; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.task-submitter-name svg { flex-shrink: 0; color: var(--muted); }
+.task-submitter-name[aria-expanded=true] svg { transform: rotate(180deg); }
+.task-submitter-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.task-member-materials { display: grid; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--surface-soft); font-size: 13px; }
+.task-member-materials p { margin: 0; }
+.task-response-scroll { min-width: 0; max-height: 320px; overflow: auto; }
+.task-response-scroll table { width: 100%; border-collapse: collapse; background: var(--panel); }
+.task-response-scroll :is(th,td) { text-align: left; vertical-align: top; padding: 6px 10px; border: 1px solid var(--line); min-width: 80px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-member-files { display: grid; justify-items: start; gap: 6px; }
+.task-member-files button { max-width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text); cursor: pointer; font: inherit; }
+.task-member-files button span { overflow-wrap: anywhere; white-space: pre-wrap; }
+.task-check-state, .task-check-chat { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; font-size: 13px; cursor: pointer; }
+.task-check-state { min-width: 82px; color: var(--muted); }
+.task-check-state input { width: 16px; height: 16px; margin: 0; accent-color: var(--success); cursor: inherit; }
+.task-check-state input:checked + span { color: var(--success); }
+.task-check-state:has(input:disabled) { cursor: default; }
+.task-check-chat { padding: 4px 7px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-family: inherit; }
+@media (hover:hover) { .task-check-chat:hover { background: var(--surface-soft); color: var(--text); } }
+.hub-task-detail.slack-task-detail .work-detail > .task-file-section { margin-top: 24px; padding: 16px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.task-detail-files { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.hub-task-detail.slack-task-detail .work-detail .task-detail-files > h3 { margin: 0; font-size: 15px; }
+.task-detail-files > h3 small { margin-inline-start: 4px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.task-detail-files > :not(h3, .task-attachment-picker) { grid-column: 1 / -1; }
+.task-detail-files .task-attachment-picker .task-inline-action { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text); font-size: 12px; }
+.task-detail-files > .button { justify-self: start; }
+.slack-task-detail .task-detail-files .work-files { min-width: 0; margin: 0; gap: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 7px; }
+.slack-task-detail .task-detail-files .work-files > button { width: 100%; min-width: 0; margin: 0; border: 0; border-radius: 0; padding: 10px 12px; }
+.task-detail-files .work-files > button + button { border-top: 1px solid var(--line); }
+.slack-task-detail .task-detail-files .work-files > button > span { flex: 1; }
+.task-detail-files .work-files > button:hover:not(:disabled) { background: var(--surface-soft); }
+.task-detail-files .work-files > button:focus-visible { outline-offset: -2px; }
+.hub-task-detail.slack-task-detail .work-detail > .task-file-section + .task-discussion { margin-top: 24px; padding-top: 0; border-top: 0; }
+.hub-task-detail.slack-task-detail .work-detail h3 { font-size: 15px; letter-spacing: -.2px; }
+.task-submission-state:disabled { cursor: default; opacity: .6; }
+@media (hover:hover) {
+  .hub-task-detail .task-detail-header-actions button:hover, .task-management-popover .button:hover { background: var(--surface-soft); color: var(--text); }
+}
+
+.task-privacy-tooltip p { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
+.task-privacy-tooltip p + p { margin-top: 4px; }
+.task-privacy-tooltip b { font-weight: 600; }
+.task-conversation-switcher { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 10px; }
+.task-conversation-tabs { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.task-conversation-tabs nav { display: flex; gap: 20px; }
+.task-conversation-tabs nav button { display: flex; align-items: center; gap: 5px; border: 0; border-bottom: 2px solid transparent; padding: 10px 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+.task-conversation-tabs nav button[aria-pressed=true] { border-bottom-color: var(--hub-purple); color: var(--hub-purple); font-weight: 650; }
+.task-conversation-tabs nav span { min-width: 17px; padding: 1px 4px; border-radius: 4px; background: var(--surface-soft); font-size: 11px; text-align: center; }
+.task-conversation-switcher > select { width: 100%; min-height: 36px; margin-top: 14px; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; }
+.task-conversation-note { color: var(--muted); font-size: 12px; line-height: 1.7; word-break: keep-all; }
+.task-reply-recipient { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+.task-reply-recipient.is-broadcast { color: var(--hub-purple); font-weight: 600; }
+.task-conversation-readonly { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }
+.task-person-chat, .task-conversation-readonly button { border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.task-person-chat:disabled { opacity: .5; cursor: default; }

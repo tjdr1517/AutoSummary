@@ -1,0 +1,24 @@
+.mail-archive-form { display: grid; gap: 12px; padding: 12px 20px 16px; }
+.mail-archive-form fieldset { margin: 0; padding: 0; border: 0; max-height: 38vh; overflow-y: auto; }
+.mail-archive-option { display: flex; align-items: center; gap: 10px; padding: 9px 10px; min-height: 40px; border-radius: 6px; cursor: pointer; }
+.mail-archive-option:has(:checked) { background: var(--accent-soft); }
+.mail-archive-option > svg, .mail-folder-select > svg { flex: none; color: var(--hub-purple, var(--accent)); }
+.mail-archive-option span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mail-archive-form .mail-archive-option input { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--hub-purple, var(--accent)); }
+.mail-archive-new { display: inline-flex; align-items: center; gap: 6px; justify-self: start; border: 0; background: transparent; color: var(--hub-purple, var(--accent)); cursor: pointer; padding: 6px 4px; }
+.mail-archive-create { display: flex; align-items: end; gap: 6px; }
+.mail-archive-name { flex: 1; min-width: 0; display: grid; gap: 5px; font-size: 13px; font-weight: 600; }
+.mail-archive-name input { min-width: 0; width: 100%; }
+.mail-row-stamp { display: inline-flex; align-items: center; align-self: center; flex: none; gap: 5px; }
+.mail-row-stamp time:empty { display: none; }
+.mail-filing-mark { display: inline-flex; color: color-mix(in srgb, var(--muted-bright) 65%, var(--accent)); }
+.mail-filing-mark svg { fill: color-mix(in srgb, currentColor 20%, transparent); }
+.mail-archive-form .modal-actions { margin: 0; padding: 10px 0 0; }
+.message-panel .mailbox-filter-row { height: 36px; flex-shrink: 0; margin: 0 14px 8px; }
+.mailbox-filter-row.read-filter { align-items: stretch; }
+.mail-folder-select { display: flex; align-items: center; gap: 8px; }
+.mail-folder-select select { flex: 1; min-width: 0; height: 100%; padding-block: 0; }
+.mailbox-heading-actions, .mailbox-shortcut { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.mailbox-heading-actions .mailbox-shortcut { inline-size: 7.75em; justify-content: center; white-space: nowrap; font-size: 12px; }
+.message-archive-trigger { display: inline-flex; align-items: center; gap: 5px; }
+.message-archive-trigger.filed { color: var(--hub-purple, var(--accent)); }

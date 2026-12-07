@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 import type { CalendarEvent, EventInput, TrashedEvent } from '../../shared/types'
 import { dataPath } from './config'
@@ -217,6 +218,10 @@ function parseDateTime(value: string): { date: string; time: string } | null {
 export function parseIcsFile(path: string): CalendarEvent | null {
   let text = ''
   try { text = readFileSync(path, 'utf8').replace(/^\uFEFF/, '') } catch { return null }
+  return parseIcsText(path, text, completedKeys())
+}
+
+function parseIcsText(path: string, text: string, completed: Set<string>): CalendarEvent | null {
   let title = ''
   let description = ''
   let date = ''
@@ -268,10 +273,14 @@ export function parseIcsFile(path: string): CalendarEvent | null {
     allDay,
     endDate,
     endTimeText,
-    completed: completedKeys().has(eventKey(path)),
+    completed: completed.has(eventKey(path)),
     sourceMessageKey,
     sourceMessageDbId
   }
+}
+
+function compareEvents(a: CalendarEvent, b: CalendarEvent): number {
+  return `${a.date}-${a.allDay ? '0' : '1'}-${a.timeText}-${a.title}`.localeCompare(`${b.date}-${b.allDay ? '0' : '1'}-${b.timeText}-${b.title}`, 'ko')
 }
 
 export function loadEvents(eventDir: string): CalendarEvent[] {
@@ -281,7 +290,61 @@ export function loadEvents(eventDir: string): CalendarEvent[] {
     .sort()
     .map((name) => parseIcsFile(join(eventDir, name)))
     .filter((event): event is CalendarEvent => event !== null)
-    .sort((a, b) => `${a.date}-${a.allDay ? '0' : '1'}-${a.timeText}-${a.title}`.localeCompare(`${b.date}-${b.allDay ? '0' : '1'}-${b.timeText}-${b.title}`, 'ko'))
+    .sort(compareEvents)
+}
+
+interface EventWithUid {
+  event: CalendarEvent
+  uid: string
+}
+
+export async function readEventWithUid(path: string): Promise<EventWithUid | null> {
+  try {
+    const text = (await readFile(path, 'utf8')).replace(/^\uFEFF/, '')
+    const event = parseIcsText(path, text, new Set())
+    return event ? { event, uid: eventUidFromText(text) } : null
+  } catch {
+    return null
+  }
+}
+
+export async function loadEventsWithUids(eventDir: string): Promise<EventWithUid[]> {
+  await mkdir(eventDir, { recursive: true })
+  const events: EventWithUid[] = []
+  for (const name of (await readdir(eventDir)).filter(name => name.toLowerCase().endsWith('.ics')).sort()) {
+    const record = await readEventWithUid(join(eventDir, name))
+    if (record) events.push(record)
+  }
+  return events.sort((a, b) => compareEvents(a.event, b.event))
+}
+
+// Cache parsed files, but refresh completion state once per scan. Disk operations
+// yield to Electron even when the calendar lives on a slow or disconnected drive.
+export class EventReader {
+  private cache = new Map<string, { signature: string; event: CalendarEvent | null }>()
+  async read(eventDir: string): Promise<CalendarEvent[]> {
+    await mkdir(eventDir, { recursive: true })
+    const names = (await readdir(eventDir)).filter(name => name.toLowerCase().endsWith('.ics')).sort()
+    let completed = new Set<string>()
+    try { completed = new Set(JSON.parse(await readFile(completionPath(), 'utf8'))) } catch { /* No completion file yet. */ }
+    const next = new Map<string, { signature: string; event: CalendarEvent | null }>()
+    const events: CalendarEvent[] = []
+    for (const name of names) {
+      const path = join(eventDir, name)
+      try {
+        const info = await stat(path)
+        const signature = `${info.mtimeMs}:${info.ctimeMs}:${info.size}`
+        const cached = this.cache.get(path)
+        const entry = cached?.signature === signature ? cached : {
+          signature, event: parseIcsText(path, (await readFile(path, 'utf8')).replace(/^\uFEFF/, ''), completed)
+        }
+        next.set(path, entry)
+        if (entry.event) events.push({ ...entry.event, completed: completed.has(eventKey(path)) })
+      } catch { /* Files can be moved or replaced during a directory scan. */ }
+    }
+    this.cache = next
+    return events.sort(compareEvents)
+  }
 }
 
 export function saveEvent(eventDir: string, input: EventInput): CalendarEvent {

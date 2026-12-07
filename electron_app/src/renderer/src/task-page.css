@@ -1,0 +1,310 @@
+/* The list stays mounted while its detail replaces the workspace. */
+.hub-page[hidden] { display: none !important; }
+.task-detail-body, .task-detail-main { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.task-detail-main { flex-direction: column; }
+.task-overview-content > section { margin-top: 22px; }
+.task-overview-content .task-description-section { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 20px; }
+
+.hub-content > .hub-task-detail.task-page { position: static; inset: auto; width: 100%; flex: 1; min-height: 0; border: 0; box-shadow: none; background: var(--panel); }
+.task-page { container: detail-page / inline-size; --task-page-gutter: max(clamp(16px, 4%, 36px), calc((100% - 920px) / 2)); }
+.task-page-backbar { display: flex; align-items: center; gap: 10px; padding: 10px var(--task-page-gutter) 0; flex-shrink: 0; }
+.task-page-backbar button {
+  display: inline-flex; align-items: center; gap: 7px;
+  min-height: 40px; padding: 4px 6px 4px 0; border: 0; border-radius: 5px;
+  background: transparent; color: var(--text);
+  font: inherit; font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer;
+}
+.task-page-kind { border-left: 1px solid var(--line); padding-left: 12px; color: var(--muted); font-size: 12px; }
+.hub-task-detail.slack-task-detail.task-page .hub-detail-head > div > span { display: none; }
+.task-page-backbar svg { box-sizing: border-box; padding: 5px; border-radius: 6px; background: var(--surface-soft); transform: rotate(180deg); }
+.hub-task-detail.slack-task-detail.task-page .hub-detail-head { padding: 6px var(--task-page-gutter) 0; border: 0; gap: 24px; }
+.hub-task-detail.task-page .hub-detail-head h2 { font-size: 22px; margin: 0; overflow-wrap: anywhere; line-height: 1.4; font-weight: 700; letter-spacing: -.035em; }
+.task-page .hub-detail-head h2:focus { outline: none; }
+.task-page .hub-detail-head > div > span { font-size: 12px; }
+.task-page-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 20px; padding: 8px var(--task-page-gutter) 10px; color: var(--muted); font-size: 13px; flex-shrink: 0; }
+.task-page-facts > span { display: inline-flex; align-items: center; gap: 8px; }
+.task-page-facts b { color: var(--text); font-weight: 500; }
+.task-page-overdue { font-size: 12px; font-weight: 600; color: var(--danger); }
+.task-page-facts .correction-link {
+  min-height: 30px; margin-inline-start: auto; padding: 3px 10px; border: 1px solid var(--line);
+  border-radius: 6px; color: var(--muted-bright); font-size: 12px; white-space: nowrap;
+}
+.task-page-facts .correction-link:hover { background: var(--surface-soft); color: var(--text); text-decoration: none; }
+.task-page-facts .correction-link.is-pending { color: var(--hub-purple); background: var(--hub-purple-soft); }
+.task-assignment-reply { flex-basis: 100%; overflow-wrap: anywhere; font-size: 12px; }
+.task-page-tabs { display: flex; align-items: stretch; gap: 28px; overflow-x: auto; padding: 0 var(--task-page-gutter); border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.task-page-tabs button { display: flex; gap: 7px; align-items: center; padding: 10px 0; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.task-page-tabs button[aria-selected=true] { color: var(--hub-purple); border-bottom-color: var(--hub-purple); font-weight: 650; }
+.task-page-tabs button span { padding: 1px 5px; border-radius: 4px; background: var(--surface-soft); font-size: 11px; font-variant-numeric: tabular-nums; }
+.task-page .task-detail-body { width: calc(100% - var(--task-page-gutter) - var(--task-page-gutter)); align-self: center; }
+.hub-task-detail.slack-task-detail.task-page .work-detail { padding: 20px 0 28px; overscroll-behavior: contain; font-size: 14px; }
+.task-detail-body:has(.task-conversation-people) { gap: 18px; }
+.task-page .task-overview-content { margin: 0; }
+.task-overview-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(225px, 285px); border: 1px solid var(--line); border-radius: 12px; }
+.task-overview-layout > .submission-heading { grid-column: 1 / -1; }
+.task-overview-brief { display: grid; align-content: start; gap: 20px; min-width: 0; padding: 20px clamp(16px, 3cqi, 24px); }
+.task-overview-brief > .task-page-empty { margin: 0; padding: 0; text-align: start; }
+.task-page .task-overview-brief .task-description-section { min-width: 0; margin: 0; padding: 0; border: 0; }
+.task-overview-brief .work-description { margin: 0; }
+.task-overview-brief .notice-rich-published > :first-child { margin-top: 0; }
+.task-overview-brief .notice-rich-published > :last-child { margin-bottom: 0; }
+.task-page .task-overview-brief > .task-file-section { margin: 0; padding: 0; border: 0; }
+.task-page .task-overview-brief > :not(:first-child).task-file-section { padding-top: 16px; border-top: 1px solid var(--line); }
+.task-page .task-overview-summary .task-access-note { display: flex; align-items: baseline; gap: 6px; margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.task-overview-summary .task-access-note svg { align-self: flex-start; margin-top: 3px; flex-shrink: 0; }
+.task-page .task-overview-layout > .task-overview-summary { margin: 0; padding: 18px; border-inline-start: 1px solid var(--line); border-radius: 0 0 11px 0; background: var(--surface-soft); }
+.task-summary-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.task-page .task-overview-summary .task-summary-heading h3 { margin: 0; }
+.task-summary-actions:not(:first-child) { margin-top: 12px; }
+.task-summary-actions:empty { display: none; }
+.task-summary-actions .document-open > button, .task-summary-actions .task-next-step > .button { width: 100%; min-height: 36px; }
+.task-overview-summary .task-summary-action { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 36px; padding: 7px 10px; font-size: 13px; }
+.task-page .task-submitted-total { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+.task-submitted-total strong { font-size: 21px; color: var(--text); font-variant-numeric: tabular-nums; }
+.task-overview-summary progress { display: block; width: 100%; height: 5px; appearance: none; border: 0; }
+.task-overview-summary progress::-webkit-progress-bar { background: var(--line); border-radius: 6px; }
+.task-overview-summary progress::-webkit-progress-value { background: var(--hub-purple); border-radius: 6px; }
+.task-submission-breakdown { display: grid; gap: 6px; margin: 14px 0; font-size: 13px; }
+.task-submission-breakdown div { display: flex; justify-content: space-between; }
+.task-submission-breakdown dt { color: var(--muted); }
+.task-submission-breakdown dd { margin: 0; font-variant-numeric: tabular-nums; }
+.task-submission-breakdown .needs-review :is(dt,dd) { color: var(--hub-purple); font-weight: 650; }
+.task-overview-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.task-overview-link:hover { border-color: var(--muted); }
+.hub-task-detail.slack-task-detail.task-page .work-detail h3 { font-size: 17px; letter-spacing: -.3px; }
+.task-page .task-overview-content .work-description { font-size: 16px; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-page .task-access-note { font-size: 12px; }
+.task-page .task-next-step { flex-wrap: wrap; justify-content: flex-start; gap: 8px; padding: 0; border: 0; margin: 0; }
+.task-page .task-next-step + :is(.task-properties, .task-overview-link) { margin-top: 14px; }
+.task-page .task-overview-layout .task-overview-summary .task-properties > div { display: grid; grid-template-columns: 1fr; gap: 5px; }
+.task-page .task-overview-summary .task-properties dt { min-height: 0; }
+.hub-task-detail.slack-task-detail.task-page .work-detail > .task-submission-section { margin: 0; border: 1px solid var(--line); }
+.task-page .task-submission-heading { padding: 18px 20px; background: var(--surface-soft); }
+.task-page .task-submission-list { max-height: none; overflow: visible; }
+.task-page .task-submission-person { padding: 18px 20px; min-height: 68px; }
+.task-page .task-submission-name { font-size: 14px; }
+.task-page .task-submission-controls { gap: 16px; }
+.task-page .task-submission-tools { padding: 0 20px 14px; }
+.task-page .task-submission-tools input { max-width: 300px; }
+.task-page .task-conversation-switcher { border: 0; margin: 0; padding: 0; }
+.task-page-conversation-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+.task-page-conversation-heading > div { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.task-page-conversation-heading svg { color: var(--muted); flex-shrink: 0; }
+.hub-task-detail.task-page .task-page-conversation-heading h3 { margin: 0; overflow-wrap: anywhere; }
+.task-page .task-discussion-heading { display: none; }
+.hub-task-detail.slack-task-detail.task-page .work-detail > .task-discussion { border: 0; padding: 0; margin: 0; }
+.task-page .work-comments { gap: 24px; }
+.hub-task-detail.task-page .work-comments p { font-size: 15px; line-height: 1.85; }
+.task-page .task-comment-avatar { width: 34px; height: 34px; flex-basis: 34px; }
+.task-page .task-reply-footer { padding: 14px 0 22px; }
+.task-page .task-reply-composer textarea { min-height: 78px; }
+.task-page .task-reply-recipient { margin-bottom: 10px; }
+.task-page .task-new-replies { padding: 10px var(--task-page-gutter); }
+.task-page-empty { padding: 42px 20px; text-align: center; font-size: 13px; color: var(--muted); }
+.task-material-form form { display: grid; gap: 8px; }
+.task-material-form form[hidden] { display: none; }
+.task-material-form > button + form:not([hidden]) { margin-top: 16px; }
+.task-material-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.task-material-picker small { font-size: 12px; color: var(--muted); }
+.task-material-form label { font-size: 13px; font-weight: 600; }
+.task-material-form label small { font-weight: 400; color: var(--muted); }
+.task-material-form textarea { width: 100%; min-height: 78px; padding: 10px 12px; resize: vertical; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; }
+.task-material-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.task-conversation-people { width: 232px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--surface-soft); }
+.task-conversation-people header { padding: 24px 16px 16px; flex-shrink: 0; }
+.task-conversation-people h3 { margin: 0 0 14px; font-size: 13px; }
+.task-conversation-people h3 span { margin-left: 6px; color: var(--muted); font-weight: 400; }
+.task-conversation-people label { display: flex; align-items: center; gap: 7px; padding: 7px 9px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
+.task-conversation-people input { min-width: 0; width: 100%; border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--text); }
+.task-conversation-people > div { overflow-y: auto; min-height: 0; padding: 0 8px 14px; }
+.task-conversation-people > div > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 66px; padding: 12px 10px; border: 1px solid transparent; border-radius: 5px; background: transparent; text-align: left; color: var(--text); font: inherit; cursor: pointer; }
+.task-conversation-people button[aria-current=true] { background: var(--panel); border-color: var(--line); box-shadow: inset 3px 0 var(--hub-purple); }
+.task-conversation-people button i { display: grid; place-items: center; width: 30px; height: 30px; flex-shrink: 0; border-radius: 5px; background: var(--hub-purple-soft); color: var(--hub-purple); font-size: 12px; font-style: normal; }
+.task-conversation-people button > span { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.task-conversation-people button b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.task-conversation-people button small { color: var(--muted); font-size: 11px; }
+.task-conversation-people button em { border-radius: 4px; padding: 2px 5px; background: var(--hub-purple); color: white; font-size: 11px; font-style: normal; }
+@media (hover:hover) {
+  .task-page-backbar button:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .task-page-backbar button:hover svg { background: var(--surface-hover); }
+  .task-page-tabs button:hover { color: var(--text); }
+  .task-conversation-people button:not([aria-current=true]):hover { background: var(--panel); }
+}
+@media (max-width: 1050px) {
+  .task-page .task-conversation-people { width: 190px; }
+  .task-page .task-reply-footer { padding-block: 12px 18px; }
+  .task-page-tabs { gap: 20px; }
+}
+@media (max-width: 760px) {
+  .task-page .task-conversation-people { width: 160px; }
+  .task-page .task-page-facts { gap: 6px 16px; padding-bottom: 10px; }
+  .task-page .task-reply-toolbar small { display: none; }
+  .task-page .task-submission-controls { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+}
+@container detail-page (max-width: 720px) {
+  .task-overview-layout { grid-template-columns: minmax(0,1fr); }
+  .task-page .task-overview-layout > .task-overview-summary { border-inline-start: 0; border-top: 1px solid var(--line); border-radius: 0 0 11px 11px; }
+  .task-detail-body:has(.task-conversation-people) { flex-direction: column; gap: 0; }
+  .task-page .task-conversation-people { width: 100%; border: 0; border-bottom: 1px solid var(--line); }
+  .task-conversation-people header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 16px 4px; }
+  .task-conversation-people h3 { margin: 0; white-space: nowrap; }
+  .task-conversation-people label { max-width: 160px; }
+  .task-conversation-people > div { display: flex; gap: 4px; overflow-x: auto; padding: 4px 12px 8px; }
+  .task-conversation-people > div > button { width: auto; flex: none; min-height: 36px; padding: 4px 8px; }
+  .task-conversation-people button i { display: none; }
+  .task-conversation-people button > span { display: flex; align-items: baseline; white-space: nowrap; }
+  .task-conversation-people .task-page-empty { margin: 0; padding: 5px; }
+}
+@media (max-height: 800px) {
+  .hub-task-detail.slack-task-detail.task-page .hub-detail-head { padding-top: 4px; }
+  .hub-task-detail.slack-task-detail.task-page .hub-detail-head > div > span { display: none; }
+  .task-page .task-page-facts { padding-top: 6px; padding-bottom: 8px; }
+  .task-page-tabs button { padding-top: 10px; padding-bottom: 10px; }
+  .task-page .task-reply-footer { padding-top: 10px; padding-bottom: 12px; }
+  .task-page .task-reply-composer textarea { min-height: 52px; }
+}
+
+/* Keep broadcast writing beside its heading, rather than below the discussion. */
+.task-announcement-empty { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px; border-radius: 8px; background: var(--surface-soft); }
+.task-announcement-empty strong { font-size: 14px; font-weight: 600; }
+.task-announcement-empty p { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.task-announcement-empty .button { flex-shrink: 0; }
+.task-inline-announcement { margin: 18px 0 24px; }
+.task-page .task-inline-announcement .task-reply-footer { padding: 0; border: 0; }
+.task-page .task-inline-announcement textarea { min-height: 100px; }
+@media (max-width: 600px) { .task-announcement-empty { align-items: flex-start; flex-direction: column; } }
+
+.task-rich-reply .notice-rich-editor { border: 0; border-radius: 0; }
+.task-rich-reply .notice-rich-toolbar select { width: auto; min-height: 32px; padding: 4px 8px; font-size: 12px; }
+.task-rich-reply .notice-rich-content .tiptap { min-height: 160px; max-height: 320px; overflow-y: auto; }
+.task-rich-reply .notice-rich-content p { margin: 0 0 .7em; }
+.task-comment-body { min-width: 0; }
+
+.task-reply-composer.task-rich-reply:focus-within { border-color: var(--muted); box-shadow: none; }
+
+.hub-task-detail.slack-task-detail .work-detail > .submission-workspace {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  container: submission / inline-size;
+  --submission-padding: clamp(16px, 3cqi, 24px);
+}
+.submission-heading {
+  display: flex; align-items: center; gap: 10px;
+  padding: 14px var(--submission-padding, 20px); background: var(--panel);
+  border-radius: 11px 11px 0 0;
+  border-bottom: 1px solid var(--line);
+}
+.submission-state-icon {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 8px;
+  color: var(--hub-purple); background: var(--hub-purple-soft);
+}
+.hub-task-detail.slack-task-detail .work-detail .submission-heading h3 { margin: 0; color: var(--text); line-height: 1.4; font-size: 16px; }
+.submission-heading-copy { min-width: 0; overflow-wrap: anywhere; }
+.submission-heading p { margin: 3px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.submission-document-row {
+  position: relative; anchor-scope: --submission-options;
+}
+.submission-file-open {
+  display: block; width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 0 0 11px 11px; text-align: start;
+  font: inherit; color: var(--text); background: transparent; cursor: pointer;
+}
+.submission-file-details { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 18px var(--submission-padding); }
+.submission-document-row:has(.submission-file-more) .submission-file-details { padding-right: calc(var(--submission-padding) + 40px); }
+.submission-file-glyph {
+  position: relative; display: grid; place-items: end center; box-sizing: border-box; width: 36px; height: 43px;
+  padding-bottom: 8px; border-radius: 4px; clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+  background: color-mix(in srgb, var(--hub-purple) 11%, var(--panel)); color: var(--hub-purple);
+  font-size: 9px; font-weight: 750; letter-spacing: .02em; line-height: 1;
+}
+.submission-file-glyph::before {
+  content: ''; position: absolute; top: 0; right: 0; width: 10px; height: 10px; border-bottom-left-radius: 2px;
+  background: color-mix(in srgb, var(--hub-purple) 28%, var(--panel));
+}
+.submission-file-info { display: grid; gap: 4px; }
+.submission-file-info strong { font-size: 15px; font-weight: 600; line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
+.submission-file-info small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.submission-file-more {
+  position: absolute; top: 20px; right: var(--submission-padding); anchor-name: --submission-options; display: grid; place-items: center;
+  width: 34px; height: 34px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.submission-file-open:hover:not(:disabled), .submission-file-more:hover:not(:disabled),
+.submission-document-row:has(:popover-open) .submission-file-more { background: var(--surface-soft); }
+.submission-file-menu {
+  position: fixed; position-anchor: --submission-options; inset: auto; top: anchor(bottom); right: anchor(right);
+  position-try-fallbacks: flip-block, flip-inline; margin: 4px 0; padding: 4px; min-width: 148px;
+  border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--panel); box-shadow: 0 5px 16px #0002;
+}
+.submission-file-menu:popover-open { display: grid; }
+.submission-file-menu button {
+  display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 6px 10px; border: 0;
+  border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 13px; text-align: start; cursor: pointer;
+}
+.submission-file-menu button:hover, .submission-file-menu button:focus-visible { background: var(--surface-soft); }
+.submission-document :is(.submission-file-open,.submission-file-more,.submission-file-menu button):focus-visible { outline: 2px solid var(--hub-purple); outline-offset: -2px; }
+.submission-document button:disabled { opacity: .55; cursor: default; }
+.submission-workspace .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; }
+.submission-workspace .button.quiet { box-shadow: none; background: transparent; border: 1px solid transparent; color: var(--muted); font-weight: 500; }
+.submission-workspace .button.quiet:hover:not(:disabled) { background: var(--surface-soft); color: var(--text); }
+.task-page .submission-workspace > :is(.task-material-form, .task-collection, .task-detail-files) { margin: 0; border: 0; padding: 18px var(--submission-padding); min-width: 0; }
+.task-page .submission-workspace > .task-detail-files + .task-material-form { border-top: 1px solid var(--line); }
+.submission-workspace > .submission-conversation { margin: 0 var(--submission-padding) 12px; }
+.submission-workspace .task-material-form textarea { box-sizing: border-box; }
+.submission-heading-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.submission-heading-title small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.submission-heading .collection-refresh { margin-left: auto; flex-shrink: 0; }
+.submission-heading > .collection-actions { margin-inline-start: auto; justify-content: flex-end; }
+.hub-task-detail.slack-task-detail.task-page .work-detail > .task-collection-report {
+  margin: 16px 0 0; padding: 0 0 16px; border: 1px solid var(--line); border-radius: 12px;
+}
+.task-collection-report > :not(.submission-heading,.collection-sheet-expanded) { margin-inline: 16px; }
+.task-page .task-submission-section.task-check-roster { border-radius: 12px; }
+.task-page .submission-collection > .task-collection { gap: 0; padding: 0; }
+.submission-collection .task-collection > :not(.collection-actions, .collection-sheet-expanded) { margin: 16px var(--submission-padding); }
+.submission-collection .task-collection > .task-answer-input { min-width: 0; margin-block: 0; padding: 20px 0; }
+.submission-collection .short-answer-inputs { gap: 20px; }
+.submission-collection .task-answer-input .short-answer-inputs > label { gap: 7px; }
+.submission-collection .short-answer-inputs > label > span, .submission-collection .answer-radio-group legend {
+  font-size: 15px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere;
+}
+.submission-collection .short-answer-inputs small { margin-left: 4px; font-size: 12px; }
+.submission-collection .short-answer-inputs input[type=text] { min-height: 40px; padding: 8px 11px; font: inherit; font-size: 14px; }
+.school-hub .submission-collection .short-answer-inputs input[type=text]:focus,
+.school-hub .submission-workspace .task-material-form textarea:focus {
+  border-color: var(--hub-purple); outline: 1px solid var(--hub-purple); outline-offset: 0;
+}
+.task-page .collection-sheet { --sheet-accent: var(--hub-purple); }
+.school-hub .task-page .sheet-grid :is(input,select):focus-visible { outline: none; }
+.submission-collection .answer-radio-group { display: flex; flex-wrap: wrap; gap: 7px; }
+.submission-collection .answer-radio-group legend { margin-bottom: 7px; padding: 0; }
+.submission-collection .answer-radio-group label {
+  min-width: 0; max-width: 100%; min-height: 36px; padding: 6px 12px; border: 1px solid var(--line);
+  border-radius: 6px; font-size: 14px; overflow-wrap: anywhere; cursor: pointer;
+}
+.submission-collection .answer-radio-group label:has(:checked) { border-color: var(--hub-purple); background: var(--hub-purple-soft); }
+.submission-workspace .task-panel-actions {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 12px var(--submission-padding); border-top: 1px solid var(--line);
+  border-radius: 0 0 11px 11px; background: var(--surface-soft);
+}
+.task-material-form .task-panel-actions { margin: 8px calc(0px - var(--submission-padding)) -18px; }
+.submission-workspace .task-panel-actions .button { min-height: 36px; font-size: 13px; }
+.submission-workspace .task-panel-actions .primary { min-width: 80px; }
+.submission-workspace .task-panel-actions .primary:disabled {
+  color: var(--muted); background: var(--line); border-color: transparent; box-shadow: none; opacity: 1;
+}
+.submission-collection .answer-progress {
+  display: inline-flex; align-items: center; gap: 6px; margin-inline-end: auto;
+  color: var(--muted-bright); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.answer-progress b { color: var(--text); font-weight: 600; }
+.answer-progress progress { width: 44px; height: 4px; margin-right: 2px; appearance: none; border: 0; }
+.answer-progress progress::-webkit-progress-bar { background: var(--line-strong); border-radius: 4px; }
+.answer-progress progress::-webkit-progress-value { background: var(--hub-purple); border-radius: 4px; }
+.submission-collection .submitted-answers > div:first-child { border-top: 0; }
+@container detail-page (max-width: 530px) {
+  .task-page-facts .correction-link { margin-inline-start: 0; }
+}

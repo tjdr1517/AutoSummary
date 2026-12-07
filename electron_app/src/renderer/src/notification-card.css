@@ -1,0 +1,74 @@
+@import './app-font.css';
+
+.cc-notice-card {
+  box-sizing: border-box;
+  position: relative;
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+  padding: 8px 15px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, currentColor 17%, transparent);
+  border-radius: 14px;
+  font-family: "CoolCalendar Sans", "Malgun Gothic", sans-serif;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+}
+.cc-notice-card[data-font=malgun] { font-family: "Malgun Gothic", sans-serif; }
+.cc-notice-card[data-font=batang] { font-family: Batang, "바탕", serif; }
+.cc-notice-badge {
+  display: grid;
+  place-items: center;
+  flex: 0 0 clamp(30px, 10cqw, 40px);
+  aspect-ratio: 1;
+  border-radius: 10px;
+  color: #fff;
+  background: #2759a1;
+}
+.cc-notice-card[data-kind=task] .cc-notice-badge { background: #276554; }
+.cc-notice-card[data-kind=chat] .cc-notice-badge { background: #655395; }
+.cc-notice-card[data-kind=announcement] .cc-notice-badge { background: #8b5235; }
+.cc-notice-copy {
+  flex: 1;
+  min-width: 0;
+  text-shadow: 0 1px 2px var(--notice-halo), 0 -1px 2px var(--notice-halo), 1px 0 1px var(--notice-halo), -1px 0 1px var(--notice-halo);
+}
+.cc-notice-brand {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  margin: 0 16px 3px 0;
+  font-size: clamp(10px, 3.2cqw, 12px);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.cc-notice-brand span { opacity: .55; }
+.cc-notice-copy strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: clamp(14px, 4.7cqw, 20px);
+  font-weight: 720;
+  letter-spacing: -.025em;
+  line-height: 1.35;
+}
+.cc-notice-copy p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin: 2px 0 0;
+  color: inherit;
+  font-size: clamp(12px, 3.8cqw, 16px);
+  letter-spacing: -.012em;
+  line-height: 1.4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.cc-notice-open, .cc-notice-dismiss { position: absolute; background: transparent; color: inherit; border: 0; cursor: pointer; }
+.cc-notice-open { inset: 0; width: 100%; border-radius: inherit; }
+.cc-notice-dismiss { display: grid; place-items: center; right: 5px; top: 4px; width: 26px; height: 26px; padding: 0; border-radius: 7px; }
+.cc-notice-dismiss:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.cc-notice-card button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }

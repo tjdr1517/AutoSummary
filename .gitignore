@@ -6,6 +6,8 @@ desktop_app/google_sync_state.json
 desktop_app/google_credentials.json
 
 # Generated and personal application data
+.local-backup/
+.playwright-cli/
 data/
 desktop_app/data/
 
@@ -24,6 +26,26 @@ Thumbs.db
 # Electron build outputs and dependencies
 electron_app/node_modules/
 electron_app/out/
+electron_app/build/generated-school/
 electron_app/release/
+electron_app/release-*/
 electron_app/output/
 electron_app/.playwright-cli/
+school_server/data/
+school_server/backups/
+school_server/server.json
+school_server/local-server.json
+school_server/*.pem
+!school_server/release-signing-public.pem
+school_server/*.key
+school_server/*.pfx
+school_server/service/
+school_server/certificates/
+school-tls/
+output/
+
+electron_app/*.tsbuildinfo
+
+# Local recipient-format inspection copy
+/recipients-check.udb*
+/electron_app/src/renderer/public/word-editor/

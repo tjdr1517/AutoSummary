@@ -1,0 +1,7 @@
+{
+  "host": "10.45.67.2",
+  "port": 7443,
+  "database": "data/school.sqlite",
+  "allowedNetworks": ["10.45.67.0/24", "127.0.0.1/32"],
+  "loopbackHttp": true
+}

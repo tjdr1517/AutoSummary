@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Word 문서</title>
+  <link rel="stylesheet" href="./word-frame.css">
+  <style>
+    html,body,#word{height:100%;margin:0;font-family:'Malgun Gothic',sans-serif;color-scheme:light}
+    #word{display:flex;flex-direction:column}
+    /* The enclosing document dialog already displays the filename. */
+    #word div:has(> .word-title-row-marker){display:none!important}
+  </style>
+</head>
+<body><main id="word"></main><script type="module" src="./word-frame.js"></script></body>
+</html>

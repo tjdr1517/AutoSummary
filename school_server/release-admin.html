@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>배포 관리 · 교무.zip</title>
+  <link rel="icon" href="/admin/releases.png">
+  <link rel="stylesheet" href="/admin/releases.css">
+  <script src="/admin/releases.js" defer></script>
+</head>
+<body>
+  <header><div class="bar">
+    <div class="brand"><img src="/admin/releases.png" width="28" height="28" alt="">교무.zip</div>
+    <span class="environment" id="environment">학교 서버</span>
+    <button id="logout" hidden>로그아웃</button>
+  </div></header>
+  <main>
+    <h1>배포 관리</h1>
+    <form id="login" method="post" class="panel">
+      <h2>담당자 로그인</h2>
+      <label>학교 아이디<input name="username" autocomplete="username" required></label>
+      <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary">로그인</button>
+    </form>
+    <div id="workspace" hidden>
+      <div class="versions">
+        <section class="version live">
+          <h2><i class="dot" aria-hidden="true"></i>현재 정식 버전</h2>
+          <strong id="current"></strong>
+          <p id="published"></p><p id="current-notes"></p>
+        </section>
+        <section class="version staged">
+          <h2><i class="dot" aria-hidden="true"></i>배포 후보</h2>
+          <strong id="candidate"></strong>
+          <p id="candidate-notes"></p>
+          <p id="candidate-warning" hidden>이 후보는 배포 서명이 없습니다. 새 배포 파일을 등록하세요.</p>
+          <div id="actions" hidden>
+            <button id="download">시험용 다운로드</button>
+            <button class="primary" id="publish">정식 배포</button>
+          </div>
+        </section>
+      </div>
+      <form id="upload" method="post" class="panel">
+        <h2>새 후보 등록</h2>
+        <div class="fields">
+          <div>
+            <label for="build-files">배포 파일</label>
+            <div class="file-box">
+              <input id="build-files" name="files" type="file" accept=".ccrelease" required aria-describedby="file-tip file-list">
+              <small id="file-tip">빌드 폴더에 나온 .ccrelease 파일 하나를 선택하세요.</small>
+              <ul id="file-list" aria-live="polite"></ul>
+            </div>
+          </div>
+          <div>
+            <label for="notes">변경 내용 <small>선택</small></label>
+            <textarea id="notes" name="notes" maxlength="500" rows="4" placeholder="이번 버전에서 달라진 내용을 입력하세요."></textarea>
+          </div>
+        </div>
+        <footer><span id="upload-hint">등록한 후보는 시험 설치 후 정식 배포할 수 있습니다.</span><button class="primary" id="register">배포 후보 등록</button></footer>
+      </form>
+    </div>
+    <p role="status" aria-live="polite" id="status"></p>
+  </main>
+</body>
+</html>

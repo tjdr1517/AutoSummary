@@ -1,11 +1,22 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from 'electron'
+import { MessageDraftWindows } from './services/message-draft-windows'
+import { registerUpdates } from './services/app-updates'
+import { chooseMessageAssets, discardMessageAssets, messageImagePreview } from './services/message-compose-assets'
+import { getMessageEmoticons, getRecentMessageEmoticons, listMessageEmoticonPacks, prepareMessageEmoticon } from './services/message-emoticons'
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell, Tray } from 'electron'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { mkdirSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
+import { installedProfilePath } from './services/installation-profile'
+import { testNotification, updateTestNotification } from './services/desktop-notification'
 import { AppController } from './controller'
+import { rendererConfig } from './services/config'
+import { readLocalWorkLinks } from './services/work-links'
 import { placeWindowOnDesktop, revealDesktop } from './native-window'
 import { runSmokeTest, writeSmokeResult } from './smoke'
-import { readMessageRichContent } from './services/messages'
-import type { AppConfig, EventInput, RecallMessageInput, SendMessageInput } from '../shared/types'
+import { execFile } from 'node:child_process'
+import { closeSchoolNotices, uploadNoticeImage, noticeImage, chooseTaskFiles, sendTaskFile, discardTaskFiles, uploadChannelFile, downloadChannelFile, downloadSchoolFile, schoolConnection, findSchoolServers, schoolLogin, schoolLogout, schoolRequest, schoolWorkLinks, uploadSchoolFile } from './services/school'
+import type { AppConfig, EventInput, MessageDirection, MessagePageRequest, MessengerLoginInput, RecallMessageInput, SendMessageInput } from '../shared/types'
 
 let mainWindow: BrowserWindow | null = null
 let overlayWindow: BrowserWindow | null = null
@@ -15,24 +26,45 @@ let quitting = false
 let boundsSaveTimer: NodeJS.Timeout | undefined
 
 const EDITABLE_CONFIG_KEYS: Array<keyof AppConfig> = [
-  'dbPath', 'eventDir', 'refreshSeconds', 'recentLimit', 'autoSaveAttachments', 'attachmentSaveDir',
-  'uiTheme', 'uiFontFamily', 'uiFontScale', 'overlayTheme', 'overlayOpacity', 'overlayFontScale',
+  'dbPath', 'eventDir', 'refreshSeconds', 'autoSaveAttachments', 'attachmentSaveDir',
+  'uiTheme', 'uiFontFamily', 'uiFontScale', 'messageDensity', 'overlayTheme', 'overlayOpacity', 'overlayFontScale',
+  'overlayEnabled', 'messageAnalysisEnabled',
+  'memoNotifications', 'notificationSound', 'notificationPreview', 'notificationTone', 'notificationMode',
+  'notificationBackground', 'notificationTransparency', 'notificationFont', 'notificationWidth', 'notificationPositionX', 'notificationPositionY', 'notificationSeconds',
   'openaiApiKey', 'openaiModel', 'aiAutoEnabled', 'aiEventSuggestionPopup', 'googleCalendarEnabled',
   'googleCalendarId', 'googleCredentialsPath', 'googleOauthClientId', 'googleOauthClientSecret',
   'googleTokenPath', 'googleTimezone', 'launchAtLogin'
 ]
 
 const smokeTest = app.commandLine.hasSwitch('smoke-test')
+const schoolUiTest = !app.isPackaged && app.commandLine.hasSwitch('school-ui-test')
 const defaultUserData = app.getPath('userData')
-if (smokeTest) app.setPath('userData', `${defaultUserData}-smoke`)
+if (schoolUiTest) app.setPath('userData', resolve(app.commandLine.getSwitchValue('test-data-dir') || `${defaultUserData}-school-test`))
+else if (smokeTest) app.setPath('userData', `${defaultUserData}-smoke`)
 else if (!app.isPackaged) app.setPath('userData', `${defaultUserData}-dev`)
-const singleInstance = smokeTest || app.requestSingleInstanceLock()
+else if (process.platform === 'win32') {
+  const profile = installedProfilePath(defaultUserData, process.resourcesPath)
+  mkdirSync(profile, { recursive: true })
+  app.setPath('userData', profile)
+  app.setPath('sessionData', profile)
+}
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'kr.coolcalendar.desktop' : process.execPath)
+const interactiveDev = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL) && !smokeTest && !schoolUiTest && !app.commandLine.hasSwitch('hidden')
+let singleInstance = smokeTest || schoolUiTest || app.requestSingleInstanceLock({ tryingDevProfile: interactiveDev })
+app.setName('교무.zip')
+let mainWindowTitle = '교무.zip'
+if (!singleInstance && interactiveDev) {
+  const secondProfile = `${defaultUserData}-dev-2`
+  app.setPath('userData', secondProfile)
+  app.setPath('sessionData', secondProfile)
+  singleInstance = app.requestSingleInstanceLock()
+  mainWindowTitle = '교무.zip (Dev 2)'
+}
 if (!singleInstance) app.quit()
-app.on('second-instance', () => {
-  if (!mainWindow) return
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.show()
-  mainWindow.focus()
+app.on('second-instance', (_event, commandLine, _workingDirectory, data) => {
+  if (interactiveDev && (data as { tryingDevProfile?: boolean } | undefined)?.tryingDevProfile) return
+  if (commandLine.includes('--hidden') || commandLine.includes('--morning-briefing')) return
+  showMainWindow()
 })
 
 function validBounds(bounds: AppConfig['mainBounds'], fallback: Electron.Rectangle): Electron.Rectangle {
@@ -46,7 +78,7 @@ function validBounds(bounds: AppConfig['mainBounds'], fallback: Electron.Rectang
   return visible ? candidate : fallback
 }
 
-function pageUrl(window: BrowserWindow, route: 'main' | 'overlay'): void {
+function pageUrl(window: BrowserWindow, route: 'main' | 'overlay' | 'compose'): void {
   if (process.env.ELECTRON_RENDERER_URL) {
     void window.loadURL(`${process.env.ELECTRON_RENDERER_URL}#/${route}`)
   } else {
@@ -67,7 +99,9 @@ function editableConfigPatch(value: unknown): Partial<AppConfig> {
 function isTrustedRendererNavigation(url: string): boolean {
   try {
     if (process.env.ELECTRON_RENDERER_URL) {
-      return new URL(url).origin === new URL(process.env.ELECTRON_RENDERER_URL).origin
+      const page = new URL(process.env.ELECTRON_RENDERER_URL)
+      const target = new URL(url)
+      return target.origin === page.origin && target.pathname === page.pathname
     }
     const page = pathToFileURL(join(__dirname, '../renderer/index.html')).href
     return url === page || url.startsWith(`${page}#`)
@@ -83,18 +117,51 @@ function secureRenderer(window: BrowserWindow): void {
   })
 }
 
-function createMainWindow(config: AppConfig): BrowserWindow {
-  const display = screen.getPrimaryDisplay().workArea
-  const fallback = { x: display.x + 60, y: display.y + 48, width: Math.min(1480, display.width - 120), height: Math.min(940, display.height - 96) }
-  const bounds = validBounds(config.mainBounds, fallback)
+const composers = new MessageDraftWindows(
+  () => controller!.getSnapshot(),
+  title => {
+    const area = screen.getDisplayMatching(mainWindow?.getBounds() || screen.getPrimaryDisplay().bounds).workArea
+    const width = Math.min(1040, area.width), height = Math.min(760, area.height)
+    const x = area.x + Math.round((area.width - width) / 2)
+    const y = area.y + Math.round((area.height - height) / 2)
+    const win = new BrowserWindow({ title, x, y,
+      width, height, minWidth: 460, minHeight: 420, show: false, autoHideMenuBar: true, icon: appIconPath(),
+      webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+    secureRenderer(win)
+    win.on('page-title-updated', event => event.preventDefault())
+    win.once('ready-to-show', () => win.show())
+    pageUrl(win, 'compose')
+    return win
+  },
+  () => mainWindow?.webContents.send('composer-changed'),
+  (scope, result) => mainWindow?.webContents.send('composer-sent', { scope, result })
+)
+const composeChannels = new Set(['composer:load', 'composer:save', 'composer:close', 'composer:pin', 'message:choose-assets',
+  'message:emoticon-packs', 'message:emoticons', 'message:recent-emoticons', 'message:prepare-emoticon', 'message:content', 'message:send'])
+
+function defaultMainBounds(area: Electron.Rectangle): Electron.Rectangle {
+  const width = Math.min(area.width, 1360, Math.max(960, Math.round(area.width * 0.76)))
+  const height = Math.min(area.height, 860, Math.max(580, Math.round(area.height * 0.78)))
+  return { x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2), width, height }
+}
+
+function createMainWindow(config: AppConfig, showOnReady: boolean): BrowserWindow {
+  const saved = validBounds(config.mainBounds, defaultMainBounds(screen.getPrimaryDisplay().workArea))
+  const area = screen.getDisplayMatching(saved).workArea
+  // Older settings could contain the maximized rectangle as the restore size.
+  const legacyLarge = config.mainMaximized === undefined && saved.width >= area.width * 0.9 && saved.height >= area.height * 0.85
+  const bounds = legacyLarge ? defaultMainBounds(area) : saved
+  const startMaximized = config.mainMaximized === true || (legacyLarge && saved.width >= area.width - 2 && saved.height >= area.height - 2)
   const window = new BrowserWindow({
     ...bounds,
-    minWidth: 1040,
-    minHeight: 680,
+    icon: appIconPath(),
+    minWidth: Math.min(960, area.width),
+    minHeight: Math.min(580, area.height),
     frame: false,
     show: false,
     backgroundColor: '#07101d',
     webPreferences: {
+      backgroundThrottling: false,
       preload: join(__dirname, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
@@ -102,18 +169,23 @@ function createMainWindow(config: AppConfig): BrowserWindow {
     }
   })
   secureRenderer(window)
-  window.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) window.show() })
-  window.webContents.on('did-finish-load', () => window.setTitle('CoolCalendar'))
+  window.once('ready-to-show', () => { if (showOnReady) window.show() })
+  if (startMaximized) window.once('show', () => window.maximize())
+  window.webContents.on('did-finish-load', () => window.setTitle(mainWindowTitle))
   pageUrl(window, 'main')
   window.on('close', (event) => {
     if (!quitting) { event.preventDefault(); window.hide() }
   })
   const saveBounds = (): void => {
     if (boundsSaveTimer) clearTimeout(boundsSaveTimer)
-    boundsSaveTimer = setTimeout(() => controller?.saveWindowBounds('main', window.getBounds()), 350)
+    boundsSaveTimer = setTimeout(() => {
+      if (!window.isDestroyed() && !window.isMinimized()) controller?.saveWindowBounds('main', window.getNormalBounds(), window.isMaximized())
+    }, 350)
   }
   window.on('move', saveBounds)
   window.on('resize', saveBounds)
+  window.on('maximize', saveBounds)
+  window.on('unmaximize', saveBounds)
   return window
 }
 
@@ -139,13 +211,12 @@ function createOverlayWindow(config: AppConfig): BrowserWindow {
     }
   })
   secureRenderer(window)
-  window.webContents.on('did-finish-load', () => window.setTitle('CoolCalendar Overlay'))
+  window.webContents.on('did-finish-load', () => window.setTitle('교무.zip 바탕화면 캘린더'))
   pageUrl(window, 'overlay')
   window.setOpacity(config.overlayOpacity / 100)
-  window.on('minimize', (event) => {
-    event.preventDefault()
+  window.on('minimize', () => {
     setTimeout(() => {
-      if (!window.isDestroyed()) { window.restore(); window.showInactive(); placeWindowOnDesktop(window) }
+      if (!window.isDestroyed() && window.isVisible() && controller?.getConfig().overlayEnabled) { window.restore(); window.showInactive(); placeWindowOnDesktop(window) }
     }, 120)
   })
   let timer: NodeJS.Timeout | undefined
@@ -159,20 +230,44 @@ function createOverlayWindow(config: AppConfig): BrowserWindow {
   return window
 }
 
+function ensureMainWindow(showOnReady = false): BrowserWindow | null {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow
+  if (!controller) return null
+  mainWindow = createMainWindow(controller.getConfig(), showOnReady)
+  return mainWindow
+}
+
+function showMainWindow(): void {
+  const window = ensureMainWindow(true)
+  if (!window) return
+  const reveal = (): void => {
+    if (window.isDestroyed()) return
+    if (window.isMinimized()) window.restore()
+    window.show()
+    window.focus()
+  }
+  if (window.webContents.isLoading()) window.once('ready-to-show', reveal)
+  else reveal()
+  if (!tray) createTray()
+}
+
+function appIconPath(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(__dirname, '../../build/icon.ico')
+}
+
 function createTray(): void {
-  tray?.destroy()
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect rx="8" width="32" height="32" fill="#63d8ff"/><rect x="7" y="9" width="18" height="16" rx="3" fill="#07101d"/><path d="M7 14h18M12 6v6M20 6v6" stroke="#fff" stroke-width="2"/></svg>`
-  const icon = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`).resize({ width: 20, height: 20 })
-  tray = new Tray(icon)
-  tray.setToolTip('CoolCalendar')
+  if (!tray) {
+    tray = new Tray(appIconPath())
+    tray.setToolTip('교무.zip')
+    tray.on('double-click', showMainWindow)
+  }
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'CoolCalendar 열기', click: () => { mainWindow?.show(); mainWindow?.focus() } },
-    { label: '바탕화면 캘린더', type: 'checkbox', checked: overlayWindow?.isVisible(), click: (item) => toggleOverlay(item.checked) },
+    { label: '교무.zip 열기', click: () => showMainWindow() },
+    { label: '바탕화면 캘린더', type: 'checkbox', visible: controller?.getConfig().overlayEnabled === true, checked: overlayWindow?.isVisible(), click: (item) => toggleOverlay(item.checked) },
     { type: 'separator' },
     { label: '새로고침', click: () => controller?.refresh() },
     { label: '종료', click: () => { quitting = true; app.quit() } }
   ]))
-  tray.on('double-click', () => { mainWindow?.show(); mainWindow?.focus() })
 }
 
 function ensureOverlayWindow(): BrowserWindow | null {
@@ -183,6 +278,7 @@ function ensureOverlayWindow(): BrowserWindow | null {
 }
 
 function toggleOverlay(visible: boolean): boolean {
+  if (visible && !controller?.getConfig().overlayEnabled) return false
   if (visible) {
     const window = ensureOverlayWindow()
     if (!window) return false
@@ -190,7 +286,7 @@ function toggleOverlay(visible: boolean): boolean {
     placeWindowOnDesktop(window)
     revealDesktop()
     setTimeout(() => {
-      if (!overlayWindow?.isDestroyed()) { overlayWindow?.restore(); overlayWindow?.showInactive(); placeWindowOnDesktop(overlayWindow) }
+      if (overlayWindow?.isVisible() && controller?.getConfig().overlayEnabled) { overlayWindow.restore(); overlayWindow.showInactive(); placeWindowOnDesktop(overlayWindow) }
     }, 220)
   } else if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide()
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send('overlay-visibility', visible)
@@ -198,97 +294,202 @@ function toggleOverlay(visible: boolean): boolean {
   return visible
 }
 
+const overlayChannels = new Set(['app:get-overlay-snapshot', 'event:save', 'event:set-completed', 'window:show-main', 'window:action'])
+const handle: typeof ipcMain.handle = (channel, listener) => {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (quitting || event.sender.isDestroyed() || (mainWindow?.isDestroyed() && !overlayWindow)) return
+    const frame = event.senderFrame
+    const fromMain = mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
+    const fromOverlay = overlayWindow && !overlayWindow.isDestroyed() && event.sender === overlayWindow.webContents && overlayChannels.has(channel)
+    const fromComposer = composers.has(event.sender) && composeChannels.has(channel)
+    if ((!fromMain && !fromOverlay && !fromComposer) || !frame || frame !== event.sender.mainFrame || !isTrustedRendererNavigation(frame.url)) {
+      throw new Error('허용되지 않은 앱 화면 요청입니다.')
+    }
+    if (fromComposer && channel !== 'composer:save' && channel !== 'composer:close') composers.check(event.sender)
+    return listener(event, ...args)
+  })
+}
+
 function registerIpc(): void {
   if (!controller) return
-  ipcMain.handle('app:get-snapshot', () => controller!.getSnapshot())
-  ipcMain.handle('app:get-overlay-snapshot', () => controller!.getOverlaySnapshot())
-  ipcMain.handle('app:refresh', () => controller!.refresh())
-  ipcMain.handle('config:save', (_event, patch: Partial<AppConfig>) => {
+  handle('notification:test', (_event, kind, style) => testNotification(kind, style))
+  handle('notification:test-update', (_event, kind, style) => updateTestNotification(kind, style))
+  handle('school:connection', () => schoolConnection())
+  handle('school:discover', () => findSchoolServers())
+  handle('school:login', (_event, input) => schoolLogin(input))
+  handle('school:logout', () => schoolLogout())
+  handle('school:request', (_event, action, input) => schoolRequest(action, input, controller!.getConfig()))
+  handle('school:upload-notice-image', (_event, channelId) => uploadNoticeImage(channelId))
+  handle('school:notice-image', (_event, fileId) => noticeImage(fileId))
+  handle('school:upload-channel', (_event, channelId) => uploadChannelFile(channelId))
+  handle('school:download-channel', (_event, fileId, name) => downloadChannelFile(fileId, name))
+  handle('school:upload', (_event, taskId, conversationId) => uploadSchoolFile(taskId, conversationId))
+  handle('school:choose-task-files', (_event, limit) => chooseTaskFiles(limit))
+  handle('school:send-task-file', (_event, id, taskId, conversationId) => sendTaskFile(id, taskId, conversationId))
+  handle('school:discard-task-files', (_event, ids) => discardTaskFiles(ids))
+  handle('school:download', (_event, fileId, name) => downloadSchoolFile(fileId, name))
+  handle('work-links:local', () => readLocalWorkLinks())
+  handle('work-links:collection', (_event,scope) => schoolWorkLinks(scope))
+  handle('work-links:change', (_event,scope,change) => schoolWorkLinks(scope,change))
+  handle('app:get-snapshot', () => controller!.getSnapshot())
+  handle('app:get-overlay-snapshot', () => controller!.getOverlaySnapshot())
+  handle('app:refresh', () => controller!.refresh())
+  handle('message:page', (_event, request: MessagePageRequest) => controller!.getMessagePage(request))
+  handle('message:archives', (_event, scope) => controller!.getMessageArchives(scope))
+  handle('message:archived-mailboxes', () => controller!.getArchivedMailboxes())
+  handle('message:archive-save', (_event, scope, key, direction, selection) => controller!.saveMessageArchives(scope, key, direction, selection))
+  handle('config:save', async (_event, patch: Partial<AppConfig>) => {
+    const previewWasEnabled = controller!.getConfig().notificationPreview
     const config = controller!.updateConfig(editableConfigPatch(patch))
+    if (previewWasEnabled && !config.notificationPreview) closeSchoolNotices()
     if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.setOpacity(config.overlayOpacity / 100)
-    return config
+    if (!config.overlayEnabled && overlayWindow?.isVisible()) toggleOverlay(false)
+    else if (tray) createTray()
+    return rendererConfig(config)
   })
-  ipcMain.handle('dialog:choose-path', async (_event, kind: 'db' | 'eventDir' | 'attachmentDir' | 'credentials') => {
+  handle('dialog:choose-path', async (_event, kind: 'db' | 'eventDir' | 'attachmentDir' | 'credentials') => {
     if (!['db', 'eventDir', 'attachmentDir', 'credentials'].includes(kind)) throw new Error('지원하지 않는 경로 선택입니다.')
     const result = kind === 'eventDir' || kind === 'attachmentDir'
       ? await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory', 'createDirectory'] })
       : await dialog.showOpenDialog(mainWindow!, { properties: ['openFile'], filters: kind === 'db' ? [{ name: 'CoolMessenger UDB', extensions: ['udb'] }] : [{ name: 'JSON', extensions: ['json'] }] })
     return result.canceled ? '' : result.filePaths[0]
   })
-  ipcMain.handle('event:save', (_event, input: EventInput) => controller!.saveCalendarEvent(input))
-  ipcMain.handle('event:trash', (_event, path: string) => controller!.trashCalendarEvent(path))
-  ipcMain.handle('event:list-trash', () => controller!.listTrash())
-  ipcMain.handle('event:restore', (_event, path: string) => controller!.restoreCalendarEvent(path))
-  ipcMain.handle('event:delete-forever', (_event, path: string) => controller!.deleteForever(path))
-  ipcMain.handle('event:set-completed', (_event, path: string, done: boolean) => controller!.setCompleted(path, done))
-  ipcMain.handle('messenger:login', () => controller!.loginCoolMessenger())
-  ipcMain.handle('message:mark-read', (_event, key: number) => controller!.markMessageRead(key))
-  ipcMain.handle('message:send', (_event, input: SendMessageInput) => controller!.sendMessage(input))
-  ipcMain.handle('message:recall', (_event, input: RecallMessageInput) => controller!.recallMessage(input))
-  ipcMain.handle('message:content', (_event, key: number) => {
-    const snapshot = controller!.getSnapshot()
-    if (!Number.isInteger(key) || key <= 0 || !snapshot.messages.some((message) => message.key === key && message.direction === 'recv')) {
-      throw new Error('받은 메시지를 찾을 수 없습니다.')
+  handle('event:save', (_event, input: EventInput) => controller!.saveCalendarEvent(input))
+  handle('event:trash', (_event, path: string) => controller!.trashCalendarEvent(path))
+  handle('event:list-trash', () => controller!.listTrash())
+  handle('event:restore', (_event, path: string) => controller!.restoreCalendarEvent(path))
+  handle('event:delete-forever', (_event, path: string) => controller!.deleteForever(path))
+  handle('event:set-completed', (_event, path: string, done: boolean) => controller!.setCompleted(path, done))
+  handle('messenger:login', (_event, input: MessengerLoginInput) => controller!.loginCoolMessenger(input))
+  handle('messenger:logout', () => controller!.logoutCoolMessenger())
+  handle('survey:messages', () => controller!.getSurveyMessages())
+  handle('survey:create', (_event,input) => controller!.createSurvey(input))
+  handle('survey:get', (_event,key,direction) => controller!.getSurvey(key,direction))
+  handle('survey:reply', (_event,key,answers) => controller!.replySurvey(key,answers))
+  handle('survey:cancel-reply', (_event,key) => controller!.cancelSurveyReply(key))
+  handle('survey:statistics', (_event,key,direction) => controller!.surveyStatistics(key,direction))
+  handle('message:download-attachment', (_event, key: number, index: number) => controller!.downloadMessageAttachment(key, index))
+  handle('message:download-attachments', (_event, key: number, direction: MessageDirection, indices?: number[]) =>
+    controller!.downloadMessageAttachments(key, direction, indices, async () => {
+      const selection = await dialog.showOpenDialog(mainWindow!, {
+        title: '쪽지 첨부파일을 저장할 폴더 선택', buttonLabel: '여기에 저장', properties: ['openDirectory', 'createDirectory']
+      })
+      return selection.canceled ? undefined : selection.filePaths[0]
+    }))
+  handle('message:attachment-paths', (_event, key: number, direction: MessageDirection) => {
+    if (!Number.isInteger(key) || key <= 0 || !['recv', 'send'].includes(direction)) throw new Error('쪽지를 찾을 수 없습니다.')
+    return controller!.getMessageAttachmentPaths(key, direction)
+  })
+  handle('message:mark-read', (_event, key: number) => controller!.markMessageRead(key))
+  handle('message:print-preview', event => event.sender.printToPDF({ pageSize: 'A4', printBackground: true }))
+  handle('message:printers', async event => (await event.sender.getPrintersAsync()).map(printer => ({
+    name: printer.name, label: printer.displayName || printer.name
+  })))
+  handle('message:save-print-pdf', async (_event, title: string, pdf: Uint8Array) => {
+    if (!(pdf instanceof Uint8Array) || Buffer.from(pdf.subarray(0, 5)).toString() !== '%PDF-') throw new Error('저장할 인쇄 문서를 찾을 수 없습니다.')
+    const name = String(title || '받은 쪽지').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 100)
+    const result = await dialog.showSaveDialog(mainWindow!, { title: '쪽지 PDF 저장', defaultPath: `${name}.pdf`, filters: [{ name: 'PDF 문서', extensions: ['pdf'] }] })
+    if (result.canceled || !result.filePath) return false
+    await writeFile(result.filePath, pdf)
+    return true
+  })
+  handle('message:print', (event, printer: string | null) => new Promise<boolean>((resolve, reject) => {
+    if (printer !== null && (typeof printer !== 'string' || !printer.trim())) throw new Error('프린터를 선택해 주세요.')
+    event.sender.print({ silent: printer !== null, deviceName: printer ?? '', pageSize: 'A4', printBackground: true }, (success, reason) => {
+      if (success) resolve(true)
+      else if (/cancel(?:l)?ed/i.test(reason)) resolve(false)
+      else reject(new Error('인쇄하지 못했습니다. 프린터 연결과 인쇄 설정을 확인해 주세요.'))
+    })
+  }))
+  handle('composer:open', (_event, scope, request) => composers.open(scope, request))
+  handle('composer:list', (_event, scope) => composers.list(scope))
+  handle('composer:remove', (_event, scope, id) => composers.remove(scope, id))
+  handle('composer:load', event => composers.load(event.sender, original => controller!.getForwardSource(original)))
+  handle('composer:save', (event, draft) => composers.save(event.sender, draft))
+  handle('composer:close', event => composers.close(event.sender))
+  handle('composer:pin', (event, value) => {
+    const win = composers.session(event.sender).window
+    win.setAlwaysOnTop(value === true)
+    return win.isAlwaysOnTop()
+  })
+  handle('message:choose-assets', async (event, kind: 'image' | 'file') => {
+    const chosen = await chooseMessageAssets(BrowserWindow.fromWebContents(event.sender)!, kind)
+    return composers.has(event.sender) ? composers.stage(event.sender, chosen) : chosen
+  })
+  const officeId = () => controller!.getSnapshot().directory.account?.officeId
+  handle('message:emoticon-packs', () => listMessageEmoticonPacks(officeId()))
+  handle('message:emoticons', (_event, pack: string) => getMessageEmoticons(officeId(), pack))
+  handle('message:recent-emoticons', (_event, ids: string[]) => getRecentMessageEmoticons(officeId(), ids))
+  handle('message:prepare-emoticon', async (event, id: string) => {
+    const item = await prepareMessageEmoticon(officeId(), id)
+    return composers.has(event.sender) ? (await composers.stage(event.sender, [item]))[0] : item
+  })
+  handle('message:discard-assets', (_event, ids: string[]) => discardMessageAssets(ids))
+  handle('message:send', (event, input: SendMessageInput) => composers.has(event.sender)
+    ? composers.send(event.sender, input, () => controller!.sendMessage(input)) : controller!.sendMessage(input))
+  handle('message:recall', (_event, input: RecallMessageInput) => controller!.recallMessage(input))
+  handle('message:content', async (_event, key: number, direction: MessageDirection = 'recv', scope?: string) => {
+    if (!Number.isSafeInteger(key) || !key || !['recv', 'send'].includes(direction) || (key > 0 && !controller!.getLoadedMessage(key, direction) && !(composers.has(_event.sender) && composers.session(_event.sender).saved.original?.key === key && direction === 'recv'))) {
+      throw new Error('쪽지를 찾을 수 없습니다.')
     }
-    const blocks = readMessageRichContent(snapshot.config.dbPath, key)
-    const results = blocks.map((block) => {
-      if (block.type === 'text') return block
+    const { html, images } = await controller!.getMessageContent(key, direction, scope)
+    const previews = images.map((source) => {
       try {
-        const source = block.content
-        if (!source.startsWith('data:image/') || source.length > 12 * 1024 * 1024) return null
-        let image = nativeImage.createFromDataURL(source)
-        if (image.isEmpty()) return null
-        const size = image.getSize()
-        if (size.width <= 0 || size.height <= 0 || size.width > 12_000 || size.height > 12_000 || size.width * size.height > 40_000_000) return null
-        const scale = Math.min(1, 1200 / Math.max(size.width, 1), 900 / Math.max(size.height, 1))
-        if (scale < 1) image = image.resize({ width: Math.round(size.width * scale), height: Math.round(size.height * scale), quality: 'good' })
-        return { type: 'image' as const, content: image.toDataURL() }
+        return messageImagePreview(source)?.toDataURL() ?? ''
       } catch {
-        return null
+        return ''
       }
     })
-    return results.filter((block) => block !== null)
+    return { html, images: previews }
   })
-  ipcMain.handle('ai:analyze', (_event, key: number) => controller!.analyze(key))
-  ipcMain.handle('ai:dismiss-event-suggestion', (_event, key: number) => {
+  handle('ai:analyze', (_event, key: number) => controller!.analyze(key))
+  handle('ai:dismiss-event-suggestion', (_event, key: number) => {
     if (!Number.isInteger(key) || key <= 0) throw new Error('일정 후보 메시지를 찾을 수 없습니다.')
     controller!.dismissAiEventSuggestion(key)
   })
-  ipcMain.handle('google:connect', () => controller!.connectGoogle())
-  ipcMain.handle('google:sync', () => controller!.syncGoogle())
-  ipcMain.handle('overlay:show', (_event, visible: boolean) => toggleOverlay(Boolean(visible)))
-  ipcMain.handle('window:show-main', () => { mainWindow?.show(); mainWindow?.focus() })
-  ipcMain.handle('shell:open', async (_event, target: string) => {
+  handle('google:connect', () => controller!.connectGoogle())
+  handle('google:sync', () => controller!.syncGoogle())
+  handle('overlay:show', (_event, visible: boolean) => toggleOverlay(Boolean(visible)))
+  handle('window:show-main', () => showMainWindow())
+  handle('shell:open', async (_event, target: string) => {
     if (typeof target !== 'string' || target.length > 4096) throw new Error('열 수 없는 대상입니다.')
     if (/^https?:\/\//i.test(target) || /^mailto:/i.test(target)) await shell.openExternal(target)
-    else if (isAbsolute(target) && controller!.getSnapshot().messages.some((message) =>
-      message.attachments.some((attachment) => attachment.localPath && resolve(attachment.localPath) === resolve(target)))) {
+    else if (isAbsolute(target) && controller!.isKnownAttachmentPath(target)) {
       await shell.openPath(target)
     }
     else throw new Error('열 수 없는 경로입니다.')
   })
-  ipcMain.handle('shell:show-item', (_event, target: string) => {
-    const known = typeof target === 'string' && isAbsolute(target) && controller!.getSnapshot().messages.some((message) =>
-      message.attachments.some((attachment) => attachment.localPath && resolve(attachment.localPath) === resolve(target)))
+  handle('shell:show-item', (_event, target: string) => {
+    const known = typeof target === 'string' && isAbsolute(target) && controller!.isKnownAttachmentPath(target)
     if (!known) throw new Error('표시할 수 없는 경로입니다.')
     shell.showItemInFolder(target)
   })
-  ipcMain.handle('window:action', (_event, action: string) => {
+  handle('window:action', (_event, action: string) => {
     const window = BrowserWindow.fromWebContents(_event.sender)
     if (!window) return
     if (action === 'minimize') window.minimize()
     else if (action === 'maximize') window.isMaximized() ? window.unmaximize() : window.maximize()
-    else if (action === 'close') window === overlayWindow ? window.hide() : window.close()
+    else if (action === 'close') {
+      if (window === overlayWindow) toggleOverlay(false)
+      else window.close()
+    }
   })
 }
 
-if (singleInstance) app.whenReady().then(() => {
+// Retire the task registered by older Windows releases, including on its last scheduled launch.
+if (singleInstance && app.isPackaged && process.platform === 'win32') {
+  execFile(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'schtasks.exe'), ['/Delete', '/TN', 'CoolCalendar Morning Briefing', '/F'], { windowsHide: true }, () => {})
+}
+if (app.commandLine.hasSwitch('morning-briefing')) app.quit()
+else if (singleInstance) app.whenReady().then(async () => {
   controller = new AppController(
     () => mainWindow && !mainWindow.isDestroyed() ? [mainWindow] : [],
-    () => overlayWindow && !overlayWindow.isDestroyed() ? [overlayWindow] : []
+    () => [overlayWindow].filter((window): window is BrowserWindow => Boolean(window && !window.isDestroyed())),
+    !smokeTest && !schoolUiTest, showMainWindow,
+    app.isPackaged && !smokeTest ? defaultUserData : app.getPath('userData'), () => composers.sync()
   )
   if (smokeTest) {
-    const result = runSmokeTest(controller)
+    const result = await runSmokeTest(controller)
     writeSmokeResult(app.commandLine.getSwitchValue('smoke-output'), result)
     console.log(JSON.stringify(result, null, 2))
     controller.dispose()
@@ -300,11 +501,16 @@ if (singleInstance) app.whenReady().then(() => {
   }
   session.defaultSession.setPermissionCheckHandler(() => false)
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
-  mainWindow = createMainWindow(controller.getConfig())
   registerIpc()
-  createTray()
-  app.on('activate', () => { mainWindow?.show(); mainWindow?.focus() })
+  registerUpdates(() => mainWindow, handle, showMainWindow)
+  ensureMainWindow(!schoolUiTest && !app.commandLine.hasSwitch('hidden'))
+  if (!schoolUiTest) createTray()
+  app.on('activate', () => showMainWindow())
 })
 
-app.on('before-quit', () => { quitting = true; controller?.dispose() })
-app.on('window-all-closed', (event: Event) => event.preventDefault())
+app.on('before-quit', event => {
+  if (!quitting && composers.closeForQuit(() => app.quit())) { event.preventDefault(); return }
+  quitting = true
+  controller?.dispose()
+})
+app.on('window-all-closed', () => { /* Keep the tray application running. */ })

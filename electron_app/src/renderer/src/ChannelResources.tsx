@@ -1,0 +1,70 @@
+import { useEffect, useRef, useState } from 'react'
+import type { SchoolChannel, SchoolSearchResult } from '../../shared/school'
+import { MessageBody } from './CollaborationTools'
+import { Modal } from './components'
+import { schoolError, type SchoolState } from './school-hooks'
+import { WorkIcon } from './work-icons'
+import { ChannelSettings, type ChannelSettingsTab } from './ChannelSettings'
+import { ParticipantProfile } from './SchoolProfiles'
+
+export function ChannelJump({ channels, onOpen, onClose }: { channels: SchoolChannel[]; onOpen: (id: string) => void; onClose: () => void }): React.JSX.Element {
+  const [query, setQuery] = useState(''), [index, setIndex] = useState(0)
+  const matches = channels.filter(c => c.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).sort((a, b) => Number(Boolean(b.starred)) - Number(Boolean(a.starred)) || Number((b.announcements ? b.pendingAnnouncements || 0 : b.unread) > 0) - Number((a.announcements ? a.pendingAnnouncements || 0 : a.unread) > 0))
+  const selected = Math.min(index, Math.max(0, matches.length - 1))
+  function open(id: string): void { onClose(); onOpen(id) }
+  useEffect(() => { document.getElementById(`channel-jump-${selected}`)?.scrollIntoView({ block: 'nearest' }) }, [selected])
+  return <Modal title="대화방 바로 가기" subtitle="채널이나 개인 대화 이름을 입력하세요." onClose={onClose}><div className="channel-jump"><input data-autofocus role="combobox" aria-label="이동할 대화방" aria-expanded="true" aria-controls="channel-jump-results" aria-activedescendant={matches.length ? `channel-jump-${selected}` : undefined} value={query} onChange={e => { setQuery(e.target.value); setIndex(0) }} placeholder="예: 교무기획부, 김서연" onKeyDown={e => { if(e.nativeEvent.isComposing || e.keyCode===229) return; if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();setIndex(matches.length ? (selected+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length : 0)}else if(e.key==='Enter'){e.preventDefault();if(matches[selected])open(matches[selected].id)} }} /><div role="listbox" id="channel-jump-results" aria-label="대화방 목록">{matches.map((c, i) => <button type="button" role="option" tabIndex={-1} aria-selected={i===selected} id={`channel-jump-${i}`} key={c.id} onClick={() => open(c.id)}><WorkIcon name={c.announcements ? 'announcement' : c.direct ? 'chat' : c.visibility==='private' ? 'lock' : 'hash'} size={18} /><span>{c.name}</span>{c.starred && <WorkIcon name="star" size={14} />}{c.announcements ? Boolean(c.pendingAnnouncements) && <b>미확인 {c.pendingAnnouncements}</b> : c.unread>0 && <b>{c.unread>99?'99+':c.unread}</b>}</button>)}</div>{!matches.length && <p className="work-help">참여 중인 대화방을 찾을 수 없습니다. 새 채널은 ‘채널 찾아보기’에서 찾아보세요.</p>}<small>↑ ↓ 선택 · Enter 이동 · Esc 닫기</small></div></Modal>
+}
+
+export function ChannelHeader({ channel, school, onStar, onInvite, onLeave, onHide, onSearch }: {
+  channel: SchoolChannel; school: SchoolState; onStar: () => void; onInvite: () => void; onLeave: () => void; onHide: () => void; onSearch: () => void
+}): React.JSX.Element {
+  const [people, setPeople] = useState(false)
+  const [settings, setSettings] = useState<ChannelSettingsTab | null>(null)
+  const moreMenu = useRef<HTMLDivElement>(null)
+  const hasSettings = Boolean(school.data?.capabilities?.channelManagement && !channel.direct && !channel.announcements)
+  const members = school.data?.users.filter(u => school.data?.capabilities?.channelOrganization ? channel.memberIds.includes(u.id) : channel.visibility === 'school' ? u.active : channel.memberIds.includes(u.id)) || []
+  return <><header className={`channel-header unified-channel-header compact-channel-header ${channel.announcements ? 'notice-channel-header' : ''}`}>
+    <div className="channel-heading">
+      <WorkIcon name={channel.announcements ? 'announcement' : channel.direct ? 'chat' : channel.visibility === 'school' ? 'hash' : 'lock'} size={20}/>
+      <div className="channel-heading-copy"><div className="channel-title-row"><h1>{hasSettings ? <button className="channel-title-button" title="채널 정보" onClick={()=>setSettings('info')}><span>{channel.name}</span><WorkIcon name="chevronDown" size={14}/></button> : channel.name}</h1>
+        {school.data?.capabilities?.channelOrganization && <button className={`channel-favorite ${channel.starred ? 'is-starred' : ''}`} aria-label={channel.starred ? '즐겨찾기 해제' : '즐겨찾기 추가'} aria-pressed={Boolean(channel.starred)} title={channel.starred ? '즐겨찾기 해제' : '즐겨찾기 추가'} onClick={onStar} disabled={!school.online}><WorkIcon name="star" size={16}/></button>}
+        {channel.archived && <span className="channel-archived-badge">보관됨</span>}
+      </div>{channel.description && !channel.announcements && <p title={channel.description}>{channel.description}</p>}</div>
+    </div>
+    <div className="channel-header-actions">
+      {!school.online && <span className="channel-offline" role="status">연결 확인 중</span>}
+      <button className="channel-header-button" aria-label={`채널 참여자 ${members.length}명`} onClick={()=>hasSettings?setSettings('members'):setPeople(true)}><WorkIcon name="people" size={17}/><span>참여자</span><b>{members.length}</b></button>
+      {school.data?.capabilities?.collaboration && <button className="channel-header-button" aria-label="이 채널에서 검색" title="이 채널에서 검색 (Ctrl+F)" onClick={onSearch}><WorkIcon name="search" size={17}/><span>검색</span></button>}
+      <button className="channel-header-button channel-more-trigger" popoverTarget="channel-header-menu" aria-label="채널 더 보기" title="채널 더 보기"><WorkIcon name="more" size={20}/></button>
+      <div id="channel-header-menu" ref={moreMenu} popover="auto" className="channel-header-menu" aria-label="채널 더 보기">
+        {channel.direct && school.data?.capabilities?.directHiding && <button disabled={!school.online} onClick={()=>{moreMenu.current?.hidePopover();onHide()}}><WorkIcon name="close" size={16}/>내 목록에서 숨기기</button>}
+        {hasSettings && <button onClick={()=>{moreMenu.current?.hidePopover();setSettings('info')}}>채널 정보</button>}
+        {hasSettings && channel.canManage && <button onClick={()=>{moreMenu.current?.hidePopover();setSettings(channel.archived?'manage':'info')}}>채널 설정</button>}
+        <button disabled={school.loading} onClick={()=>{moreMenu.current?.hidePopover();void school.refresh()}}><WorkIcon name="refresh" size={16}/>새로고침</button>
+      </div>
+    </div>
+  </header>
+    {settings&&hasSettings&&<ChannelSettings channel={channel} school={school} initialTab={settings} onClose={()=>setSettings(null)} onInvite={onInvite} onLeave={onLeave}/>}
+    {people && <Modal title={`${channel.name} 참여자`} subtitle={`${members.length}명이 함께하는 대화입니다.`} onClose={() => setPeople(false)}><div className="channel-member-list">{members.map(u => <div key={u.id}><ParticipantProfile user={u} isSelf={u.id===school.data?.user.id} /></div>)}</div>{school.data?.capabilities?.channelOrganization && !channel.direct && !channel.announcements && <div className="work-inline-actions"><button className="button primary" disabled={!school.online} onClick={() => { setPeople(false); onInvite() }}>교직원 초대</button>{!channel.announcements && !channel.lockLeave && channel.id !== '00000000-0000-4000-8000-000000000001' && <button className="button secondary" disabled={!school.online} onClick={() => { setPeople(false); onLeave() }}>채널 나가기</button>}</div>}</Modal>}
+  </>
+}
+
+export function ChannelResources({ channel, school, kind, onOpen }: { channel: SchoolChannel; school: SchoolState; kind: 'messages' | 'files' | 'pinned'; onOpen: (rootId: string) => void }): React.JSX.Element {
+  const [query, setQuery] = useState(''), [items, setItems] = useState<SchoolSearchResult[]>([]), [more, setMore] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(''), [downloading, setDownloading] = useState('')
+  const epoch = useRef(0), active = useRef(true), pending = useRef(false)
+  const label = kind === 'files' ? '파일' : kind === 'pinned' ? '고정한 메시지' : '대화'
+  async function load(append: boolean, version: number): Promise<void> {
+    if (append && pending.current) return
+    pending.current = true; setBusy(true); setError('')
+    try {
+      const result = await window.coolcalendar.school.request<{ results: SchoolSearchResult[]; hasMore: boolean }>('search', { kind, channel: channel.id, q: query, offset: append ? items.length : 0 })
+      if (active.current && version === epoch.current) { setItems(old => append ? [...old, ...result.results] : result.results); setMore(result.hasMore) }
+    } catch (e) { if (active.current && version === epoch.current) setError(schoolError(e)) }
+    finally { if (active.current && version === epoch.current) { pending.current = false; setBusy(false) } }
+  }
+  useEffect(() => { active.current = true; const version = ++epoch.current; setBusy(true); setItems([]); setMore(false); const timer = window.setTimeout(() => void load(false, version), 200); return () => { window.clearTimeout(timer); active.current = false; epoch.current++ } }, [kind, channel.id, query])
+  async function download(item: SchoolSearchResult): Promise<void> { if (downloading) return; setDownloading(item.id); try { await window.coolcalendar.school.downloadChannel(item.id, item.body) } catch (e) { if (active.current) setError(schoolError(e)) } finally { if (active.current) setDownloading('') } }
+  return <section className="channel-resources" aria-label={`채널 ${label}`}><div className="channel-resource-search"><WorkIcon name="search" size={18} /><input autoFocus aria-label={`이 채널 ${label} 검색`} placeholder={`${channel.name}에서 ${label} 찾기`} maxLength={100} value={query} onChange={e => setQuery(e.target.value)} /></div>{error && <div className="work-alert" role="alert">{error}<button onClick={() => void load(false, epoch.current)}>다시 시도</button></div>}<div className="channel-resource-list" aria-busy={busy}>{items.map(item => <article key={item.kind + ':' + item.id} className={kind === 'files' ? 'resource-file' : ''}>{kind === 'files' && <span className="channel-file-symbol"><WorkIcon name="file" size={22} /></span>}<div><p><MessageBody body={item.body || '첨부파일 메시지'} users={school.data?.users || []} /></p><small>{school.data?.users.find(u => u.id === item.authorId)?.name} · {new Date(item.createdAt).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}{kind === 'files' && item.size !== undefined && ` · ${Math.max(1, Math.round(item.size / 1024))} KB`}</small><div className="work-inline-actions"><button className="resource-open" onClick={() => item.rootId && onOpen(item.rootId)}>{channel.announcements ? '공지에서 보기 →' : '대화에서 보기 →'}</button>{kind === 'files' && <button className="button secondary small" disabled={Boolean(downloading) || !school.online} onClick={() => void download(item)}><WorkIcon name="download" size={15} />{downloading === item.id ? '저장 중…' : '다운로드'}</button>}</div></div></article>)}{!busy && !error && !items.length && <div className="hub-quiet"><WorkIcon name={kind === 'files' ? 'file' : 'chat'} size={28} /><h3>{query ? '검색 결과가 없어요' : kind === 'files' ? '함께 나눌 파일을 올려 보세요' : kind === 'pinned' ? '다시 볼 메시지를 고정하세요' : '아직 대화가 없어요'}</h3><p>{query ? '다른 검색어로 찾아보세요.' : kind === 'files' ? (channel.announcements ? '공지와 질문·답변에 첨부한 파일이 여기에 모입니다.' : '대화와 답글에 공유한 파일이 여기에 모입니다.') : kind === 'pinned' ? '메시지 위의 더보기 메뉴에서 고정할 수 있어요.' : (channel.announcements ? '공지 탭에서 학교 소식을 등록해 보세요.' : '대화 탭에서 첫 메시지를 남겨 보세요.')}</p></div>}{busy && <p className="hub-quiet" role="status">불러오는 중…</p>}{more && <button className="channel-older" disabled={busy} onClick={() => void load(true, epoch.current)}>더 보기</button>}</div></section>
+}
+

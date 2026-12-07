@@ -1,0 +1,79 @@
+.collection-sheet { --sheet-accent:#217346; --sheet-grid:var(--line,#d9dfda); border:1px solid var(--sheet-grid); background:var(--panel,#fff); border-radius:7px; overflow:hidden; min-width:0; color:var(--text,#25332b); }
+.sheet-formula { display:flex; align-items:center; height:34px; border-bottom:1px solid var(--sheet-grid); font-size:12px; }
+.sheet-formula output { width:64px; flex-shrink:0; text-align:center; border-right:1px solid var(--sheet-grid); font-variant-numeric:tabular-nums; }
+.sheet-formula>span { color:var(--muted,#6d776f); padding:0 12px; font-style:italic; }
+.collection-sheet .sheet-formula input { background:transparent; color:inherit; border:0; border-radius:0; box-shadow:none; flex:1; min-width:0; height:32px; padding:4px 8px; font:inherit; }
+.sheet-viewport { overflow:auto; max-height:440px; min-height:80px; }
+.sheet-grid { border-collapse:separate; border-spacing:0; table-layout:fixed; width:max-content; min-width:100%; font-size:13px; cursor:cell; user-select:none; }
+.sheet-grid th,.sheet-grid td { border-right:1px solid var(--sheet-grid); border-bottom:1px solid var(--sheet-grid); box-sizing:border-box; padding:0; width:170px; min-width:170px; max-width:170px; height:30px; position:relative; }
+.sheet-grid thead th { position:sticky; top:0; z-index:3; background:var(--surface-soft,#f1f4f1); font-size:11px; font-weight:500; text-align:center; height:25px; }
+.sheet-grid .sheet-labels th { top:25px; background:var(--panel,#fff); font-size:12px; font-weight:600; height:32px; padding:5px 9px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:left; }
+.sheet-grid tr>th:first-child { position:sticky; left:0; width:40px; min-width:40px; max-width:40px; background:var(--surface-soft,#f1f4f1); text-align:center; color:var(--muted,#69716b); font-size:11px; font-weight:400; z-index:2; }
+.sheet-grid thead tr>th:first-child { z-index:4; }
+.sheet-grid td>span { display:block; padding:5px 8px; height:29px; overflow:hidden; white-space:pre; text-overflow:ellipsis; }
+.sheet-grid .sheet-selected { background:color-mix(in srgb,var(--sheet-accent) 8%,var(--panel,#fff)); }
+.sheet-grid td.sheet-active { outline:2px solid var(--sheet-accent); outline-offset:-2px; z-index:1; }
+.sheet-grid td.sheet-active::after { content:''; width:5px; height:5px; background:var(--sheet-accent); position:absolute; right:-1px; bottom:-1px; pointer-events:none; }
+.sheet-grid th.sheet-column-selected,.sheet-grid tr>th.sheet-row-selected { color:var(--sheet-accent); background:color-mix(in srgb,var(--sheet-accent) 12%,var(--panel,#fff)); font-weight:650; }
+.collection-sheet .sheet-grid input,.collection-sheet .sheet-grid select { position:absolute; inset:0; box-sizing:border-box; margin:0; width:100%; height:100%; min-width:0; padding:4px 8px; border:0; border-radius:0; background:transparent; color:inherit; font:inherit; box-shadow:none; outline:none; }
+.sheet-grid .sheet-number>span,.sheet-grid .sheet-number>input { text-align:right; font-variant-numeric:tabular-nums; }
+.collection-sheet-expanded { position:fixed; inset:24px; z-index:20000; display:flex; flex-direction:column; box-shadow:0 0 0 100vmax #0007,0 12px 60px #0003; }
+.collection-sheet-expanded .sheet-viewport { flex:1; max-height:none; }
+.sheet-column-settings { display:flex; flex-wrap:wrap; align-items:end; gap:10px; padding:10px 0; border:0; margin:0; min-width:0; }
+.sheet-column-settings label { flex:1; min-width:100px; }
+.sheet-column-settings .collection-required { display:flex; gap:6px; align-items:center; flex:0 0 auto; padding:8px; }
+.sheet-column-settings .collection-required input { width:auto; }
+@media(max-width:650px) { .collection-sheet-expanded { inset:8px; } }
+/* Keep native form defaults from inflating in-cell editors. */
+.collection-sheet .sheet-formula input,.collection-sheet .sheet-grid input,.collection-sheet .sheet-grid select { min-height:0; }
+.task-editor .collection-sheet .sheet-grid input:focus-visible,.task-editor .collection-sheet .sheet-grid select:focus-visible { outline:none; }
+.collection-sheet .sheet-formula { height:38px; font-size:13px; }
+.collection-sheet .sheet-formula input { height:36px; }
+.collection-sheet .sheet-grid { font-size:14px; }
+.collection-sheet .sheet-grid td { height:36px; }
+.collection-sheet .sheet-grid td>span { height:35px; padding:7px 9px; }
+.collection-sheet .sheet-grid .sheet-labels th { font-size:13px; height:36px; }
+.collection-sheet .sheet-grid select { appearance:auto; background-image:none; cursor:pointer; padding-right:24px; }
+.collection-sheet .sheet-grid select::picker(select) { appearance:auto; }
+.sheet-grid .sheet-example,.collection-sheet .sheet-grid input::placeholder { color:var(--muted,#777); font-weight:400; }
+/* A single editing surface with clear column roles and row actions. */
+.collection-sheet { border-radius:10px; --sheet-grid:var(--line,#e3e6e3); }
+.collection-sheet .sheet-grid .sheet-labels th { top:0; height:42px; padding:10px 12px; background:var(--surface-soft); white-space:normal; }
+.sheet-header-name { display:flex; align-items:center; gap:7px; min-width:0; }
+.sheet-header-name strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; font-size:14px; }
+.sheet-column-letter { font-size:10px; font-weight:400; color:var(--muted); }
+.sheet-header-name .sheet-required { flex-shrink:0; font-size:10px; font-weight:500; color:var(--sheet-accent); background:color-mix(in srgb,var(--sheet-accent) 9%,var(--panel)); border-radius:3px; padding:2px 4px; }
+.sheet-labels th>small { display:block; font-size:11px; color:var(--muted); margin-top:6px; font-weight:400; }
+.collection-sheet .sheet-grid th,.collection-sheet .sheet-grid td { width:auto; min-width:0; max-width:none; }
+.sheet-grid .sheet-row-number { width:42px; }
+.collection-sheet .sheet-grid tr>th:first-child { width:42px; min-width:42px; max-width:42px; }
+.collection-sheet .sheet-grid td { height:42px; }
+.collection-sheet .sheet-grid td>span { height:41px; padding:11px 12px; }
+.collection-sheet .sheet-grid input,.collection-sheet .sheet-grid select { padding:9px 12px; }
+.sheet-grid tbody th>button { border:0; background:transparent; color:inherit; width:100%; height:41px; font:inherit; cursor:pointer; }
+.sheet-grid tbody th>button:hover { background:color-mix(in srgb,var(--sheet-accent) 10%,var(--panel)); }
+.sheet-controls { display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:5px 8px; border-top:1px solid var(--line); background:var(--panel); flex-shrink:0; }
+.sheet-controls button { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:32px; padding:4px 9px; border:0; border-radius:4px; background:transparent; color:var(--text); font:inherit; font-size:12px; cursor:pointer; }
+.sheet-controls button:hover:not(:disabled),.sheet-controls button:focus-visible { background:var(--surface-soft); }
+.sheet-controls button:disabled { opacity:.4; cursor:default; }
+.sheet-controls > span { padding-inline:6px; color:var(--muted); font-size:12px; }
+.sheet-controls .sheet-expand-button { margin-inline-start:auto; color:var(--muted); }
+.sheet-edit-menu { position:fixed; inset:auto; left:anchor(left); bottom:anchor(top); position-try-fallbacks:flip-inline, flip-block; margin:0 0 4px; padding:4px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--text); box-shadow:0 4px 16px #0002; }
+.sheet-edit-menu:popover-open { display:grid; }
+.sheet-edit-menu button { justify-content:flex-start; }
+
+/* Match the builder's field boundaries without changing grid interaction. */
+.collection-sheet .sheet-grid .sheet-labels th { border-bottom:2px solid var(--line-strong,var(--sheet-grid)); }
+.collection-sheet .sheet-header-name strong { font-size:15px; font-weight:600; }
+.collection-sheet .sheet-labels th>small { font-size:12px; }
+.collection-sheet[data-editable=true] .sheet-grid td { background:var(--surface-soft,#f6f6f6); }
+.collection-sheet[data-editable=true] .sheet-grid td.sheet-selected { background:color-mix(in srgb,var(--sheet-accent) 8%,var(--panel,#fff)); }
+.collection-sheet[data-editable=true] .sheet-grid td>:is(input,select,span),
+.work-form.task-editor .collection-sheet[data-editable=true] .sheet-grid td>:is(input,select,span) {
+ position:absolute; inset:4px 6px; box-sizing:border-box; width:calc(100% - 12px); height:calc(100% - 8px); min-height:0; margin:0; padding:4px 9px;
+ border:1px solid var(--line-strong,#ccc); border-radius:4px; background:var(--panel,#fff); font-size:14px; line-height:22px; box-shadow:none;
+}
+.collection-sheet[data-editable=true] .sheet-grid td>select,
+.work-form.task-editor .collection-sheet[data-editable=true] .sheet-grid td>select { padding-right:24px; }
+.collection-sheet[data-editable=true] .sheet-grid td.sheet-active>:is(input,select,span) { border-color:var(--sheet-accent); }
+.collection-sheet[data-editable=false] .sheet-grid td>span { border:0; }

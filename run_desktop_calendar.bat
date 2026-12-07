@@ -1,21 +1,30 @@
 @echo off
 setlocal
-set "BASE=%~dp0"
-set "APP=%BASE%electron_app"
-set "BUILT=%APP%\release\win-unpacked\CoolCalendar.exe"
-
-if exist "%BUILT%" (
-    start "" "%BUILT%"
+chcp 65001 >nul
+if /i "%~1"=="--help" (
+    echo run_desktop_calendar.bat - Start the existing 교무.zip release client.
     exit /b 0
 )
-
-if not exist "%APP%\node_modules" (
-    pushd "%APP%"
-    call npm install
-    if errorlevel 1 exit /b 1
-    popd
+set "APP=%~dp0electron_app"
+where node >nul 2>&1
+if errorlevel 1 (
+    echo Node.js is required to read the current release version.
+    exit /b 1
 )
-
-pushd "%APP%"
-call npm run dev
+set "APP_VERSION="
+pushd "%APP%" || exit /b 1
+for /f "delims=" %%V in ('node -p "require('./package.json').version"') do set "APP_VERSION=%%V"
 popd
+if not defined APP_VERSION (
+    echo Could not read the client version from electron_app\package.json.
+    exit /b 1
+)
+set "BUILT=%APP%\release\current\%APP_VERSION%\win-unpacked\교무.zip.exe"
+if not exist "%BUILT%" set "BUILT=%APP%\release\current\%APP_VERSION%\win-unpacked\CoolCalendar.exe"
+if not exist "%BUILT%" (
+    echo Release client not found: "%BUILT%"
+    echo To run the source, use run_desktop_dev.bat.
+    exit /b 1
+)
+start "" "%BUILT%"
+exit /b %errorlevel%

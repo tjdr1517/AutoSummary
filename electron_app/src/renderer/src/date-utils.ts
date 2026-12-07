@@ -1,4 +1,4 @@
-import type { CalendarEvent, Message } from '../../shared/types'
+import type { CalendarEvent, EventInput, Message } from '../../shared/types'
 
 export const todayIso = (): string => new Date().toLocaleDateString('sv-SE')
 
@@ -62,8 +62,18 @@ export function calendarDays(month: string): string[] {
 export function occursOn(event: CalendarEvent, date: string): boolean {
   if (date < event.date) return false
   if (!event.endDate || event.endDate <= event.date) return date === event.date
-  const visibleEnd = event.allDay ? addDays(event.endDate, -1) : event.endDate
+  const visibleEnd = eventEndDate(event)
   return date <= visibleEnd
+}
+
+// ICS uses an exclusive end for all-day events; people enter and read the last day.
+export function eventEndDate(event: Pick<CalendarEvent, 'date' | 'endDate' | 'allDay'>): string {
+  if (!event.endDate || event.endDate <= event.date) return event.date
+  return event.allDay ? addDays(event.endDate, -1) : event.endDate
+}
+
+export function eventInputForSave(form: EventInput): EventInput {
+  return { ...form, endDate: form.allDay ? addDays(form.endDate || form.date, 1) : form.endDate }
 }
 
 export function eventTime(event: CalendarEvent): string {

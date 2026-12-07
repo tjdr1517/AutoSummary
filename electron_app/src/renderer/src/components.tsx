@@ -1,7 +1,24 @@
+import type { DraftContext, MessageDraft } from '../../shared/message-drafts'
+import { localScheduleMinute, scheduleDelay, scheduleWindow } from '../../shared/message-schedule'
+import { AppUpdates } from './AppUpdates'
+import { NotificationAppearance, NotificationToneField } from './NotificationAppearance'
+import type { SchoolAlertPreferences } from './school-notifications'
+import { TimePicker } from './TimePicker'
+import { DatePicker } from './DatePicker'
+import { confirmAction } from './confirmation'
+import { WorkIcon } from './work-icons'
+import { MessageRichEditor } from './MessageRichEditor'
+import { FormattedMessageBody } from './FormattedMessageBody'
+import { messageImageIds } from '../../shared/message-rich'
+import { forwardedEditorHtml } from './message-forward'
+import type { RichNode } from '../../shared/school'
+import type { MessageComposeAsset } from '../../shared/types'
+import './message-compose.css'
+import { recipientGroups, toggleRecipients } from './message-recipients'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { AppConfig, CalendarEvent, EventInput, Message, MessageAnalysis, MessengerContact, MessengerDirectory, SendMessageResult, TrashedEvent } from '../../shared/types'
-import { calendarDays, eventTime, guessMessageDate, guessMessageTime, monthStart, monthTitle, occursOn, shortDate, todayIso } from './date-utils'
+import type { AppConfig, CalendarEvent, ConfigSecret, EventInput, Message, MessageAnalysis, MessengerContact, MessengerDirectory, RendererConfig, SendMessageResult, TrashedEvent } from '../../shared/types'
+import { calendarDays, eventEndDate, eventInputForSave, eventTime, guessMessageDate, guessMessageTime, monthStart, monthTitle, occursOn, shortDate, todayIso } from './date-utils'
 
 function userErrorMessage(reason: unknown): string {
   const message = reason instanceof Error ? reason.message : String(reason)
@@ -79,14 +96,14 @@ function updateModalIsolation(): void {
 
 export function WindowControls({ overlay = false }: { overlay?: boolean }): React.JSX.Element {
   return <div className="window-controls no-drag">
-    <button title="최소화" aria-label="창 최소화" onClick={() => window.coolcalendar.windowAction('minimize')}>—</button>
-    {!overlay && <button title="최대화 또는 이전 크기로 복원" aria-label="창 최대화 또는 복원" onClick={() => window.coolcalendar.windowAction('maximize')}>□</button>}
-    <button className="window-close" title="닫기" aria-label="창 닫기" onClick={() => window.coolcalendar.windowAction('close')}>×</button>
+    <button type="button" className="window-minimize" title="최소화" aria-label="창 최소화" onClick={() => window.coolcalendar.windowAction('minimize')}>{overlay && '—'}</button>
+    {!overlay && <button type="button" className="window-maximize" title="최대화 또는 이전 크기로 복원" aria-label="창 최대화 또는 복원" onClick={() => window.coolcalendar.windowAction('maximize')} />}
+    <button type="button" className="window-close" title="닫기" aria-label="창 닫기" onClick={() => window.coolcalendar.windowAction('close')}>{overlay && '×'}</button>
   </div>
 }
 
-export function Modal({ title, subtitle, children, onClose, size = 'medium' }: {
-  title: string; subtitle?: string; children: ReactNode; onClose: () => void; size?: 'small' | 'medium' | 'large'
+export function Modal({ title, subtitle, headerActions, children, onClose, size = 'medium' }: {
+  title: string; subtitle?: string; headerActions?: ReactNode; children: ReactNode; onClose: () => void; size?: 'small' | 'medium' | 'large'
 }): React.JSX.Element {
   const titleId = useId()
   const subtitleId = useId()
@@ -113,10 +130,17 @@ export function Modal({ title, subtitle, children, onClose, size = 'medium' }: {
     const isTopModal = (): boolean => activeModals.at(-1) === entry
     const keydown = (event: KeyboardEvent): void => {
       if (!isTopModal()) return
+      if (event.target instanceof Element && event.target.closest('[data-date-picker-popup], [data-time-picker-popup]')) return
+      // Let the native picker handle Escape and Tab before the enclosing dialog.
+      if (dialog.querySelector('select:open') || (event.key === 'Escape' && event.target instanceof Element && event.target.closest('select'))) return
+      if (event.key === 'Escape' && dialog.querySelector(':popover-open:not([popover="manual"])')) return
+      if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('[data-handles-escape="true"]')) return
       if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault()
         event.stopPropagation()
-        onCloseRef.current()
+        const manualPopover = dialog.querySelector<HTMLElement>('[popover="manual"]:popover-open')
+        if (manualPopover) manualPopover.hidePopover()
+        else onCloseRef.current()
         return
       }
       if (event.key !== 'Tab') return
@@ -164,7 +188,8 @@ export function Modal({ title, subtitle, children, onClose, size = 'medium' }: {
   }, [])
 
   return createPortal(<div ref={backdropRef} className="modal-backdrop" onMouseDown={(event) => {
-    if (event.target === event.currentTarget && activeModals.at(-1)?.backdrop === event.currentTarget) onCloseRef.current()
+    if (event.target === event.currentTarget && activeModals.at(-1)?.backdrop === event.currentTarget
+      && !dialogRef.current?.querySelector('[popover="manual"]:popover-open')) onCloseRef.current()
   }}>
     <section
       ref={dialogRef}
@@ -177,6 +202,7 @@ export function Modal({ title, subtitle, children, onClose, size = 'medium' }: {
     >
       <header className="modal-head">
         <div><h2 id={titleId}>{title}</h2>{subtitle && <p id={subtitleId}>{subtitle}</p>}</div>
+        {headerActions}
         <button className="icon-button" onClick={onClose} aria-label="닫기">×</button>
       </header>
       {children}
@@ -184,10 +210,11 @@ export function Modal({ title, subtitle, children, onClose, size = 'medium' }: {
   </div>, document.body)
 }
 
-export function CalendarBoard({ month, selectedDate, events, onSelectDate, onEditEvent, onPrev, onNext, compact = false, onMessageDrop }: {
+export function CalendarBoard({ month, selectedDate, events, onSelectDate, onEditEvent, onPrev, onNext, compact = false, onMessageDrop, onShowDay }: {
   month: string; selectedDate: string; events: CalendarEvent[]; onSelectDate: (date: string) => void
   onEditEvent: (event: CalendarEvent) => void; onPrev: () => void; onNext: () => void; compact?: boolean
   onMessageDrop?: (date: string, messageKey: number) => void
+  onShowDay?: (date: string) => void
 }): React.JSX.Element {
   const days = useMemo(() => calendarDays(month), [month])
   const currentMonth = monthStart(month).slice(0, 7)
@@ -198,6 +225,16 @@ export function CalendarBoard({ month, selectedDate, events, onSelectDate, onEdi
   const [focusedDate, setFocusedDate] = useState(defaultFocusDate)
   const [focusVisibleDate, setFocusVisibleDate] = useState<string | null>(null)
   const dayRefs = useRef(new Map<string, HTMLDivElement>())
+  const [eventRows, setEventRows] = useState(1)
+  useLayoutEffect(() => {
+    const cell = dayRefs.current.values().next().value as HTMLDivElement | undefined
+    if (!cell) return
+    const observer = new ResizeObserver(() => {
+      setEventRows(Math.max(0, Math.min(compact ? 2 : 3, Math.floor((cell.clientHeight - 34) / 24))))
+    })
+    observer.observe(cell)
+    return () => observer.disconnect()
+  }, [month, compact])
   const dateFormatter = useMemo(() => new Intl.DateTimeFormat('ko-KR', {
     year: 'numeric', month: 'long', day: 'numeric', weekday: 'long'
   }), [])
@@ -232,7 +269,7 @@ export function CalendarBoard({ month, selectedDate, events, onSelectDate, onEdi
           const index = rowIndex * 7 + columnIndex
           const dayEvents = events.filter((event) => occursOn(event, date))
           const isOther = date.slice(0, 7) !== currentMonth
-          const visibleEventCount = compact ? 2 : 3
+          const visibleEventCount = eventRows
           const dateLabel = `${dateFormatter.format(new Date(`${date}T12:00:00`))}, ${dayEvents.length > 0 ? `일정 ${dayEvents.length}개` : '일정 없음'}`
           return <div
             key={date}
@@ -275,6 +312,7 @@ export function CalendarBoard({ month, selectedDate, events, onSelectDate, onEdi
             }}
           >
             <span className={`day-number ${columnIndex === 0 ? 'sunday' : ''} ${columnIndex === 6 ? 'saturday' : ''}`}>{Number(date.slice(-2))}</span>
+            {dayEvents.length > visibleEventCount && <button type="button" className="more-events" tabIndex={date===rovingDate?0:-1} aria-label={`추가 일정 ${dayEvents.length - visibleEventCount}개 모두 보기`} title="선택한 날짜의 모든 일정 보기" onClick={e=>{e.stopPropagation();setFocusedDate(date);(onShowDay || onSelectDate)(date)}}>+{dayEvents.length - visibleEventCount}</button>}
             <div className="day-events">
               {dayEvents.slice(0, visibleEventCount).map((calendarEvent) => <button
                 type="button"
@@ -284,15 +322,14 @@ export function CalendarBoard({ month, selectedDate, events, onSelectDate, onEdi
                 aria-label={`${eventTime(calendarEvent)} ${calendarEvent.title} 일정 편집`}
                 aria-haspopup="dialog"
                 title={`${eventTime(calendarEvent)} ${calendarEvent.title} · 편집`}
-                style={{ width: '100%', borderTop: 0, borderRight: 0, borderBottom: 0, outlineOffset: '-2px', textAlign: 'left', font: 'inherit', cursor: 'pointer' }}
+                style={{ width: '100%', borderTop: 0, borderRight: 0, borderBottom: 0, outlineOffset: '-2px', textAlign: 'left', cursor: 'pointer' }}
                 onClick={(mouseEvent) => {
                   mouseEvent.stopPropagation()
                   setFocusedDate(date)
                   onSelectDate(date)
                   onEditEvent(calendarEvent)
                 }}
-              >{!compact && <b>{eventTime(calendarEvent)}</b>} {calendarEvent.title}</button>)}
-              {dayEvents.length > visibleEventCount && <span className="more-events" aria-label={`추가 일정 ${dayEvents.length - visibleEventCount}개`}>+{dayEvents.length - visibleEventCount}</span>}
+              ><span className="event-chip-title">{calendarEvent.filePath.startsWith('school-task:') ? calendarEvent.title.replace(/^\[업무\]\s*/, '') : calendarEvent.title}</span>{!calendarEvent.allDay && <b>{eventTime(calendarEvent)}</b>}</button>)}
             </div>
           </div>
         })}
@@ -351,9 +388,9 @@ export function EventEditor({ event, date, message, suggestion, onClose, onSaved
     description: event?.description || (message && suggestion ? suggestionDescription(message, suggestion) : ''),
     allDay: event?.allDay ?? suggestion?.allDay ?? !guessedTime,
     timeText: event ? (event.allDay ? '' : event.timeText) : suggestion?.allDay ? '' : guessedTime,
-    endDate: event?.endDate || '',
+    endDate: event?.endDate ? eventEndDate(event) : '',
     endTimeText: event?.endTimeText || '',
-    messageKey: event?.sourceMessageKey || message?.key,
+    messageKey: event?.sourceMessageKey || (message?.archiveScope ? undefined : message?.key),
     messageDbId: event?.sourceMessageDbId
   })
   const [saving, setSaving] = useState(false)
@@ -365,7 +402,7 @@ export function EventEditor({ event, date, message, suggestion, onClose, onSaved
     if (form.endDate && form.endDate < form.date) { setError('종료 날짜는 시작 날짜보다 빠를 수 없습니다.'); return }
     if (!form.allDay && form.endDate === form.date && form.endTimeText && form.timeText && form.endTimeText <= form.timeText) { setError('종료 시간은 시작 시간보다 늦어야 합니다.'); return }
     setSaving(true)
-    try { onSaved(await window.coolcalendar.saveEvent(form)); onClose() }
+    try { onSaved(await window.coolcalendar.saveEvent(eventInputForSave(form))); onClose() }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { setSaving(false) }
   }
@@ -373,13 +410,13 @@ export function EventEditor({ event, date, message, suggestion, onClose, onSaved
     <form className="form-stack" onSubmit={(formEvent) => void submit(formEvent)}>
       <label><span>제목</span><input autoFocus data-autofocus required aria-invalid={Boolean(error && !form.title.trim())} aria-describedby={error ? errorId : undefined} value={form.title} onChange={(e) => { set('title', e.target.value); if (error) setError('') }} placeholder="일정 제목" /></label>
       <div className="form-row">
-        <label><span>날짜 {dateWasGuessed && <small className="field-hint">메시지에서 추정</small>}</span><input type="date" required value={form.date} onChange={(e) => { set('date', e.target.value); if (error) setError('') }} /></label>
+        <label><span>날짜 {dateWasGuessed && <small className="field-hint">메시지에서 추정</small>}</span><DatePicker label="일정 날짜" required value={form.date} onChange={value => { setForm(previous=>({...previous,date:value,endDate:previous.endDate===previous.date?value:previous.endDate})); if (error) setError('') }} /></label>
         <label className="switch-label"><span>종일</span><button type="button" role="switch" aria-checked={form.allDay} aria-label="종일 일정" className={`switch ${form.allDay ? 'on' : ''}`} onClick={() => set('allDay', !form.allDay)}><i aria-hidden="true" /></button></label>
-        {!form.allDay && <label><span>시작 시간</span><input type="time" value={form.timeText} onChange={(e) => set('timeText', e.target.value)} required /></label>}
+        {!form.allDay && <label><span>시작 시간</span><TimePicker label="시작 시간" value={form.timeText} onChange={value => set('timeText', value)} required /></label>}
       </div>
-      <details className="end-options"><summary>종료 시각 설정</summary><div className="form-row">
-        <label><span>종료 날짜</span><input type="date" value={form.endDate || ''} onChange={(e) => set('endDate', e.target.value)} /></label>
-        {!form.allDay && <label><span>종료 시간</span><input type="time" value={form.endTimeText || ''} onChange={(e) => set('endTimeText', e.target.value)} /></label>}
+      <details className="end-options"><summary>{form.allDay ? '여러 날에 걸친 일정' : '종료 시각 설정'}</summary><div className="form-row">
+        <label><span>{form.allDay ? '마지막 날짜 (이 날까지 포함)' : '종료 날짜'}</span><DatePicker label={form.allDay ? '마지막 날짜' : '종료 날짜'} min={form.date} value={form.endDate || ''} onChange={value => set('endDate', value)} /></label>
+        {!form.allDay && <label><span>종료 시간</span><TimePicker label="종료 시간" value={form.endTimeText || ''} onChange={value => set('endTimeText', value)} /></label>}
       </div></details>
       <label><span>메모</span><textarea rows={8} value={form.description} onChange={(e) => set('description', e.target.value)} placeholder={message ? '비워 두면 원본 메시지가 자동으로 들어갑니다.' : '일정에 필요한 내용을 적어 주세요.'} /></label>
       {error && <p id={errorId} className="form-error" role="alert">{error}</p>}
@@ -388,36 +425,68 @@ export function EventEditor({ event, date, message, suggestion, onClose, onSaved
   </Modal>
 }
 
-export function SettingsModal({ config, onClose, onSaved, notify }: {
-  config: AppConfig; onClose: () => void; onSaved: (config: AppConfig) => void; notify: (message: string, kind?: 'success' | 'error') => void
+export function SettingsModal({ config, mailboxLocked, schoolAlerts, onSaveSchoolAlerts, onClose, onSaved, notify }: {
+  mailboxLocked?: boolean
+  schoolAlerts?: SchoolAlertPreferences; onSaveSchoolAlerts: (preferences: SchoolAlertPreferences) => void
+  config: RendererConfig; onClose: () => void; onSaved: (config: RendererConfig) => void; notify: (message: string, kind?: 'success' | 'error') => void
 }): React.JSX.Element {
-  const [tab, setTab] = useState<'appearance' | 'general' | 'ai' | 'google' | 'overlay'>('appearance')
+  const [tab, setTab] = useState<'appearance' | 'general' | 'notifications' | 'labs'>('appearance')
   const [draft, setDraft] = useState(config)
+  const [schoolDraft, setSchoolDraft] = useState(schoolAlerts)
+  const [secretEdits, setSecretEdits] = useState<Partial<Record<ConfigSecret, string>>>({})
   const [saving, setSaving] = useState(false)
-  const themeCommitted = useRef(false)
+  const appearanceCommitted = useRef(false)
   const settingsPanelId = useId()
-  const settingsTabs = [['appearance', '화면'], ['general', '일반'], ['ai', '메시지 정리'], ['google', 'Google Calendar'], ['overlay', '오버레이']] as const
+  const settingsTabs = [['appearance', '화면'], ['general', '일반'], ['notifications', '알림'], ['labs', '실험실']] as const
   const patch = <K extends keyof AppConfig>(key: K, value: AppConfig[K]): void => setDraft((current) => ({ ...current, [key]: value }))
   const selectTheme = (theme: AppConfig['uiTheme']): void => {
     patch('uiTheme', theme)
     document.documentElement.dataset.theme = theme
   }
+  const selectDensity = (density: AppConfig['messageDensity']): void => {
+    patch('messageDensity', density)
+    document.documentElement.dataset.density = density
+  }
   useEffect(() => () => {
-    if (!themeCommitted.current) document.documentElement.dataset.theme = config.uiTheme
-  }, [config.uiTheme])
+    if (!appearanceCommitted.current) {
+      document.documentElement.dataset.theme = config.uiTheme
+      document.documentElement.dataset.density = config.messageDensity
+    }
+  }, [config.uiTheme, config.messageDensity])
   const choose = async (kind: 'db' | 'eventDir' | 'attachmentDir' | 'credentials', key: 'dbPath' | 'eventDir' | 'attachmentSaveDir' | 'googleCredentialsPath'): Promise<void> => {
     const path = await window.coolcalendar.choosePath(kind)
     if (path) patch(key, path)
   }
+  function changeSecret(key: ConfigSecret, value: string | undefined): void {
+    setSecretEdits(current => {
+      const next = { ...current }
+      if (value === undefined) delete next[key]
+      else next[key] = value
+      return next
+    })
+  }
+  const saveDraft = async (): Promise<RendererConfig> => {
+    const { openaiApiKey: _key, googleOauthClientSecret: _secret, ...settings } = draft
+    const saved = await window.coolcalendar.saveConfig({ ...settings, ...secretEdits })
+    setSecretEdits({})
+    return saved
+  }
+  const secretField = (key: ConfigSecret, label: string, stored: boolean, placeholder?: string): React.JSX.Element => {
+    const removing = secretEdits[key] === ''
+    return <>
+      <label><span>{label}</span><input type="password" autoComplete="off" value={secretEdits[key] ?? ''} onChange={(event) => changeSecret(key, event.target.value || undefined)} placeholder={removing ? '저장 시 삭제' : stored ? '저장됨 · 교체하려면 입력' : placeholder} /></label>
+      {stored && <button type="button" className="button secondary small align-start" onClick={() => changeSecret(key, removing ? undefined : '')}>{removing ? '삭제 취소' : `저장된 ${label} 삭제`}</button>}
+    </>
+  }
   const save = async (): Promise<void> => {
     setSaving(true)
-    try { const value = await window.coolcalendar.saveConfig(draft); themeCommitted.current = true; document.documentElement.dataset.theme = value.uiTheme; onSaved(value); notify('설정을 저장했습니다.', 'success'); onClose() }
+    try { const value = await saveDraft(); if (schoolDraft) onSaveSchoolAlerts(schoolDraft); appearanceCommitted.current = true; document.documentElement.dataset.theme = value.uiTheme; document.documentElement.dataset.density = value.messageDensity; onSaved(value); notify('설정을 저장했습니다.', 'success'); onClose() }
     catch (reason) { notify(reason instanceof Error ? reason.message : String(reason), 'error') }
     finally { setSaving(false) }
   }
   const connect = async (): Promise<void> => {
     try {
-      const saved = await window.coolcalendar.saveConfig(draft)
+      const saved = await saveDraft()
       onSaved(saved)
       await window.coolcalendar.connectGoogle()
       notify('Google Calendar 연결이 완료되었습니다.', 'success')
@@ -453,7 +522,7 @@ export function SettingsModal({ config, onClose, onSaved, notify }: {
             </div>
             <div className="form-row typography-controls">
               <label><span>글꼴</span><select value={draft.uiFontFamily} onChange={(e) => patch('uiFontFamily', e.target.value as AppConfig['uiFontFamily'])}>
-                <option value="coolcalendar">CoolCalendar Sans</option>
+                <option value="coolcalendar">교무.zip 기본 글꼴</option>
                 <option value="malgun">맑은 고딕</option>
                 <option value="system">Windows 시스템 글꼴</option>
               </select></label>
@@ -464,42 +533,73 @@ export function SettingsModal({ config, onClose, onSaved, notify }: {
               <span>가나다라마바사 · ABC 123</span>
             </div>
           </section>
+          <section className="density-settings">
+            <div><h3>메시지 목록 간격</h3><p className="setting-help">내용을 편하게 읽거나 한 화면에 더 많이 표시할 수 있습니다.</p></div>
+            <div className="density-options" role="group" aria-label="메시지 목록 간격">
+              <button className={draft.messageDensity === 'comfortable' ? 'active' : ''} aria-pressed={draft.messageDensity === 'comfortable'} onClick={() => selectDensity('comfortable')}><b>편안하게</b><small>본문 두 줄</small></button>
+              <button className={draft.messageDensity === 'compact' ? 'active' : ''} aria-pressed={draft.messageDensity === 'compact'} onClick={() => selectDensity('compact')}><b>간결하게</b><small>본문 한 줄</small></button>
+            </div>
+          </section>
           <div className="appearance-note"><b>절제된 화면</b><span>중성 색상과 얇은 구분선을 사용해 콘텐츠에 집중하도록 구성했습니다.</span></div>
         </>}
+        {tab === 'notifications' && <>
+          <NotificationAppearance style={draft} onChange={changes => setDraft(current => ({ ...current, ...changes }))} />
+          <ToggleRow label="내용 미리보기" description="알림에 보낸 사람, 제목 또는 메시지 내용을 표시합니다." value={draft.notificationPreview} onChange={value => patch('notificationPreview', value)} />
+          <ToggleRow label="알림 소리" description="쪽지와 학교 소식을 받으면 선택한 알림음을 재생합니다." value={draft.notificationSound} onChange={value => patch('notificationSound', value)} />
+          <NotificationToneField style={draft} onChange={tone => patch('notificationTone', tone)} />
+          <div className="settings-section-divider" />
+          <h3>알림 받기</h3>
+          <ToggleRow label="쿨메신저 쪽지 알림" description="새 쪽지가 도착하면 PC에 알립니다. 알림을 누르면 받은 쪽지함이 열립니다." value={draft.memoNotifications} onChange={value => patch('memoNotifications', value)} />
+          {schoolDraft && <ToggleRow label="학교 활동 알림" description="이 학교 계정의 업무, 대화, 공지를 PC 알림으로 받습니다." value={schoolDraft.enabled} onChange={enabled => setSchoolDraft({ ...schoolDraft, enabled })} />}
+          {schoolDraft?.enabled && <>
+            <ToggleRow label="업무 배정과 변경" description="새 업무 배정, 업무 답글, 상태 변경과 마감 알림을 받습니다." value={schoolDraft.tasks} onChange={tasks => setSchoolDraft({ ...schoolDraft, tasks })} />
+            <ToggleRow label="대화와 멘션" description="개인·그룹 대화, 참여 채널의 새 메시지, 멘션과 구독한 답글을 받습니다." value={schoolDraft.chats} onChange={chats => setSchoolDraft({ ...schoolDraft, chats })} />
+            <ToggleRow label="학교 공지" description="내게 공개된 새 공지가 올라오면 알림을 받습니다." value={schoolDraft.announcements} onChange={announcements => setSchoolDraft({ ...schoolDraft, announcements })} />
+          </>}
+        </>}
         {tab === 'general' && <>
+          <AppUpdates />
+          <div className="settings-section-divider" />
           <h3>데이터 연결</h3><p className="setting-help">기존 CoolMessenger 데이터와 ICS 일정 폴더를 그대로 사용합니다.</p>
-          <PathField label="CoolMessenger UDB" value={draft.dbPath} onChoose={() => void choose('db', 'dbPath')} />
+          {!mailboxLocked && <PathField label="CoolMessenger UDB" value={draft.dbPath} onChoose={() => void choose('db', 'dbPath')} />}
           <PathField label="일정 폴더" value={draft.eventDir} onChoose={() => void choose('eventDir', 'eventDir')} />
           <div className="settings-section-divider" />
-          <h3>첨부파일</h3><p className="setting-help">새로 받은 메시지의 첨부파일을 지정한 폴더에 자동으로 저장합니다.</p>
-          <ToggleRow label="첨부파일 자동 저장" description="같은 메시지의 같은 파일은 한 번만 저장하며 기존 파일을 덮어쓰지 않습니다." value={draft.autoSaveAttachments} onChange={(value) => patch('autoSaveAttachments', value)} />
-          {draft.autoSaveAttachments && <PathField label="첨부파일 저장 폴더" value={draft.attachmentSaveDir} onChoose={() => void choose('attachmentDir', 'attachmentSaveDir')} />}
+          <h3>쪽지 첨부파일</h3><p className="setting-help">자동 다운로드를 꺼 두어도 받은 쪽지에서 첨부파일을 하나씩 또는 한꺼번에 받을 수 있습니다.</p>
+          <ToggleRow label="받은 쪽지 첨부파일 자동 다운로드" description="새 쪽지가 도착하면 첨부파일을 지정한 폴더에 한 번만 저장합니다." value={draft.autoSaveAttachments} onChange={(value) => patch('autoSaveAttachments', value)} />
+          {draft.autoSaveAttachments && <PathField label="쪽지 첨부파일 저장 폴더" value={draft.attachmentSaveDir} onChoose={() => void choose('attachmentDir', 'attachmentSaveDir')} />}
           <div className="settings-section-divider" />
-          <div className="form-row"><label><span>새로고침 주기(초)</span><input type="number" min={3} max={3600} value={draft.refreshSeconds} onChange={(e) => patch('refreshSeconds', Number(e.target.value))} /></label><label><span>불러올 메시지</span><input type="number" min={20} max={2000} value={draft.recentLimit} onChange={(e) => patch('recentLimit', Number(e.target.value))} /></label></div>
-          <ToggleRow label="Windows 시작 시 자동 실행" description="로그인하면 CoolCalendar를 백그라운드에서 시작합니다." value={draft.launchAtLogin} onChange={(value) => patch('launchAtLogin', value)} />
+          <label><span>새로고침 주기(초)</span><input type="number" min={3} max={3600} value={draft.refreshSeconds} onChange={(e) => patch('refreshSeconds', Number(e.target.value))} /></label>
+          <ToggleRow label="Windows 시작 시 자동 실행" description="로그인하면 교무.zip을 백그라운드에서 시작합니다." value={draft.launchAtLogin} onChange={(value) => patch('launchAtLogin', value)} />
         </>}
-        {tab === 'ai' && <>
-          <h3>메시지 정리</h3><p className="setting-help">메시지 내용을 짧게 정리하고 날짜가 있는 항목을 일정 후보로 표시합니다.</p>
-          <label><span>OpenAI API 키</span><input type="password" value={draft.openaiApiKey} onChange={(e) => patch('openaiApiKey', e.target.value)} placeholder="환경 변수 OPENAI_API_KEY도 사용할 수 있습니다." /></label>
+        {tab === 'labs' && <>
+          <h3>실험실</h3><p className="setting-help">아직 시험 중인 기능입니다. 사용할 기능을 켜고 설정을 저장하세요.</p>
+          <section className="lab-feature">
+            <ToggleRow label="메시지 정리" description="쪽지에서 핵심 내용과 일정 후보를 확인합니다." value={draft.messageAnalysisEnabled} onChange={value => patch('messageAnalysisEnabled', value)} />
+            {draft.messageAnalysisEnabled && <div className="lab-options">
+          {secretField('openaiApiKey', 'OpenAI API 키', config.hasOpenaiApiKey, '환경 변수 OPENAI_API_KEY도 사용할 수 있습니다.')}
           <label><span>모델</span><input value={draft.openaiModel} onChange={(e) => patch('openaiModel', e.target.value)} /></label>
-          <ToggleRow label="새 메시지 자동 정리" description="새로 받은 메시지를 백그라운드에서 정리합니다." value={draft.aiAutoEnabled} onChange={(value) => patch('aiAutoEnabled', value)} />
+          <ToggleRow label="새 메시지 자동 정리" description="켜 둔 동안 도착한 메시지를 처리하며, 앱을 다시 열면 이어서 정리합니다." value={draft.aiAutoEnabled} onChange={(value) => patch('aiAutoEnabled', value)} />
           <ToggleRow label="일정 후보 알림" description="등록할 수 있는 일정 후보가 있으면 저장 전에 확인 창을 엽니다." value={draft.aiEventSuggestionPopup} onChange={(value) => patch('aiEventSuggestionPopup', value)} />
-        </>}
-        {tab === 'google' && <>
-          <h3>Google Calendar 동기화</h3><p className="setting-help">로컬 ICS와 Google Calendar를 변경된 항목만 동기화합니다.</p>
-          <ToggleRow label="Google Calendar 사용" description="일정 생성·수정·삭제 후 자동으로 동기화합니다." value={draft.googleCalendarEnabled} onChange={(value) => patch('googleCalendarEnabled', value)} />
+            </div>}
+          </section>
+          <section className="lab-feature">
+            <ToggleRow label="Google Calendar" description="학교 일정 폴더의 일정을 Google Calendar와 동기화합니다." value={draft.googleCalendarEnabled} onChange={value => patch('googleCalendarEnabled', value)} />
+            {draft.googleCalendarEnabled && <div className="lab-options">
           <label><span>OAuth Client ID</span><input value={draft.googleOauthClientId} onChange={(e) => patch('googleOauthClientId', e.target.value)} /></label>
-          <label><span>OAuth Client Secret</span><input type="password" value={draft.googleOauthClientSecret} onChange={(e) => patch('googleOauthClientSecret', e.target.value)} /></label>
+          {secretField('googleOauthClientSecret', 'OAuth Client Secret', config.hasGoogleOauthClientSecret)}
           <PathField label="또는 credentials.json" value={draft.googleCredentialsPath} onChoose={() => void choose('credentials', 'googleCredentialsPath')} />
           <div className="form-row"><label><span>캘린더 ID</span><input value={draft.googleCalendarId} onChange={(e) => patch('googleCalendarId', e.target.value)} /></label><label><span>시간대</span><input value={draft.googleTimezone} onChange={(e) => patch('googleTimezone', e.target.value)} /></label></div>
           <button className="button secondary align-start" onClick={() => void connect()}>브라우저에서 Google 연결</button>
-        </>}
-        {tab === 'overlay' && <>
-          <h3>바탕화면 캘린더</h3><p className="setting-help">작업 표시줄 뒤쪽에 유지되는 월간 캘린더의 모양을 조정합니다.</p>
+            </div>}
+          </section>
+          <section className="lab-feature">
+            <ToggleRow label="바탕화면 오버레이" description="상단에 바탕화면 버튼을 표시해 월간 캘린더를 열 수 있습니다." value={draft.overlayEnabled} onChange={value => patch('overlayEnabled', value)} />
+            {draft.overlayEnabled && <div className="lab-options">
           <label><span>테마</span><select value={draft.overlayTheme} onChange={(e) => patch('overlayTheme', e.target.value as AppConfig['overlayTheme'])}><option value="black">블랙</option><option value="navy">네이비</option><option value="glass">글래스</option></select></label>
           <RangeField label="불투명도" value={draft.overlayOpacity} min={20} max={100} unit="%" onChange={(value) => patch('overlayOpacity', value)} />
           <RangeField label="글자 크기" value={draft.overlayFontScale} min={75} max={150} unit="%" onChange={(value) => patch('overlayFontScale', value)} />
-          <button className="button secondary align-start" onClick={() => void window.coolcalendar.showOverlay(true)}>바탕화면에서 미리 보기</button>
+            </div>}
+          </section>
         </>}
       </div>
     </div>
@@ -572,86 +672,380 @@ export function DirectoryModal({ directory, onClose, onMessage }: { directory: M
   </Modal>
 }
 
-export function ComposeMessageModal({ directory, initialRecipientKey, onClose, onSent }: {
+export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey, original, workspace, onClose, onSent }: {
   directory: MessengerDirectory
+  mailboxId: string
   initialRecipientKey?: number
+  original?: Message
+  workspace?: DraftContext
   onClose: () => void
   onSent: (result: SendMessageResult) => void
 }): React.JSX.Element {
+  const initial = workspace?.draft
+  const forwarding = workspace?.forward === true
+  const forwardContent = workspace?.forwardContent
+  const reply = forwarding ? undefined : original
+  const restored = useMemo(() => {
+    if (!initial && original && forwardContent) return forwardedEditorHtml(original, forwardContent)
+    const byId = new Map(workspace?.assets.map(asset => [asset.id, asset]))
+    function hydrate(node: RichNode): RichNode {
+      if (node.type === 'image' || node.type === 'emoticon') return { ...node, attrs: { ...node.attrs, src: byId.get(String(node.attrs?.fileId))?.dataUrl } }
+      return node.content ? { ...node, content: node.content.map(hydrate) } : node
+    }
+    return initial ? hydrate(initial.richBody) : undefined
+  }, [initial, original, forwardContent, workspace?.assets])
+  const [pinned, setPinned] = useState(Boolean(workspace?.pinned))
+  const [saveStatus, setSaveStatus] = useState(initial ? '임시저장됨' : '')
   const [query, setQuery] = useState('')
-  const [selectedKey, setSelectedKey] = useState<number | null>(() => directory.contacts.some((contact) => contact.key === initialRecipientKey) ? initialRecipientKey! : null)
-  const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
-  const [sending, setSending] = useState(false)
-  const [error, setError] = useState('')
-  const [clientSendId] = useState(() => crypto.randomUUID())
-  const normalized = query.trim().toLocaleLowerCase('ko')
-  const selected = useMemo(() => selectedKey === null
-    ? []
-    : directory.contacts.filter((contact): contact is MessengerContact => contact.key === selectedKey), [directory.contacts, selectedKey])
-  const contacts = useMemo(() => directory.contacts
-    .filter((contact) => !normalized || `${contact.name} ${contact.displayName} ${contact.role} ${contact.extension}`.toLocaleLowerCase('ko').includes(normalized))
-    .sort((left, right) => {
-      const selectedOrder = Number(right.key === selectedKey) - Number(left.key === selectedKey)
-      return selectedOrder || left.name.localeCompare(right.name, 'ko')
-    }), [directory.contacts, normalized, selectedKey])
+  const [selectedKeys, setSelectedKeys] = useState<number[]>(() => initial?.recipientKeys ?? (directory.contacts.some((contact) => contact.key === initialRecipientKey) ? [initialRecipientKey!] : []))
+  const [title, setTitle] = useState(() => {
+    if (initial) return initial.title
+    if (!original) return ''
+    if (forwarding) return (/^fwd?:/i.test(original.title) ? original.title : `FW: ${original.title || '(제목 없음)'}`).slice(0, 200)
+    return /^re:/i.test(original.title) ? original.title : `Re: ${original.title || '(제목 없음)'}`
+  })
+  const [includeOriginal, setIncludeOriginal] = useState(initial?.includeOriginal ?? true)
+  const [scheduled, setScheduled] = useState(initial?.scheduled ?? false)
+  const [reservation, setReservation] = useState(initial?.reservation ?? '')
+  const bounds = scheduleWindow()
+  const [reservationDate, reservationTime] = reservation.split('T')
+  const [originalText, setOriginalText] = useState<string | null>(null)
+  const [body, setBody] = useState(initial?.body ?? '')
+  const [richBody, setRichBody] = useState<RichNode>(initial?.richBody ?? { type: 'doc', content: [{ type: 'paragraph' }] })
+  const [files, setFiles] = useState<MessageComposeAsset[]>(() => workspace?.assets.filter(item => initial ? initial.attachmentIds.includes(item.id) : forwardContent && !item.dataUrl) || [])
+  const [picking, setPicking] = useState(false)
+  const [peopleOpen, setPeopleOpen] = useState(() => !(initialRecipientKey || initial?.recipientKeys.length) && !window.matchMedia('(max-width: 700px)').matches)
+  const [allChips, setAllChips] = useState(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const directoryToggle = useRef<HTMLButtonElement>(null)
+  const peoplePanelId = useId()
+  const focusPeopleControl = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusPeopleControl.current) return
+    focusPeopleControl.current = false
+    ;(peopleOpen ? searchRef.current : directoryToggle.current)?.focus()
+  }, [peopleOpen])
+  function showPeople(open: boolean): void {
+    focusPeopleControl.current = true
+    setPeopleOpen(open)
+  }
+  const assets = useRef<string[]>([])
+  const mounted = useRef(true)
+  const sendingRef = useRef(false)
+  const dirtyRef = useRef(false)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [sendFailed, setSendFailed] = useState(Boolean(workspace?.uncertain))
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; if (!workspace) void window.coolcalendar.discardMessageAssets(assets.current).catch(() => undefined) } }, [])
+  const inlineImages = messageImageIds(richBody).length
+  const hasContent = Boolean(body.trim() || inlineImages || files.length)
+  const quoting = Boolean(reply && includeOriginal)
+  const quote = reply && includeOriginal ? [
+    '원문 쪽지', `보낸 사람: ${reply.peer || '알 수 없음'}`,
+    ...(reply.whenText ? [reply.whenText] : []),
+    `제목: ${reply.title || '(제목 없음)'}`, '', originalText ?? reply.body
+  ].join('\n').trimEnd() : ''
+  const replyBody = body.trim() || (inlineImages ? '[사진]' : files.length ? '[첨부파일]' : '')
+  const sendBody = quoting ? `${replyBody}\n\n─────\n${quote}` : replyBody
+  const tooLong = body.length > 20_000 || sendBody.length > 20_000
+  dirtyRef.current = hasContent || Boolean(title.trim())
+  const draft = useMemo<MessageDraft>(() => ({ recipientKeys: selectedKeys, title, body, richBody, attachmentIds: files.map(file => file.id), scheduled, reservation, includeOriginal }),
+    [selectedKeys, title, body, richBody, files, scheduled, reservation, includeOriginal])
+  const lastSaved = useRef<MessageDraft | undefined>(initial ? draft : undefined)
+  const firstDraft = useRef(draft)
+  const latest = useRef(draft)
+  latest.current = draft
+  const worthSaving = Boolean(initial || draft !== firstDraft.current)
+  const closing = useRef(false)
+  const closePending = useRef(false)
+  async function saveDraft(value: MessageDraft, force = false): Promise<void> {
+    if (!workspace || sendFailed || (!force && (lastSaved.current === value || (!worthSaving && !lastSaved.current)))) return
+    setSaveStatus('저장 중…')
+    try {
+      await window.coolcalendar.drafts.save(value)
+      lastSaved.current = value
+      if (mounted.current && latest.current === value) setSaveStatus('임시저장됨')
+    } catch (reason) {
+      if (mounted.current) setSaveStatus('저장 실패')
+      throw reason
+    }
+  }
+  useEffect(() => {
+    if (!workspace || closing.current || sendingRef.current || sendFailed || draft === lastSaved.current || (!worthSaving && !lastSaved.current)) return
+    setSaveStatus('저장 중…')
+    const timer = setTimeout(() => { if (!closing.current && !sendingRef.current) void saveDraft(draft).catch(reason => setError(userErrorMessage(reason))) }, 400)
+    return () => clearTimeout(timer)
+  }, [draft, workspace, sendFailed])
+  async function closeDraft(): Promise<void> {
+    if (closing.current) return
+    if (sendingRef.current || picking) { closePending.current = true; return }
+    closing.current = true
+    try { await saveDraft(latest.current); await window.coolcalendar.drafts.close() }
+    catch (reason) { closing.current = false; setError(userErrorMessage(reason)) }
+  }
+  const requestClose = (): void => {
+    if (workspace) { void closeDraft(); return }
+    if (sendingRef.current || picking) return
+    if (dirtyRef.current) setDiscardOpen(true); else onClose()
+  }
+  const handleClose = useRef(requestClose)
+  handleClose.current = requestClose
+  useLayoutEffect(() => workspace ? window.coolcalendar.on('composer-close-request', () => handleClose.current()) : undefined, [workspace])
+  async function chooseAssets(kind: 'image' | 'file' | { emoticon: string }): Promise<MessageComposeAsset[]> {
+    if (picking || sendingRef.current) return []
+    setPicking(true); setError('')
+    try {
+      const chosen = typeof kind === 'object' ? [await window.coolcalendar.prepareMessageEmoticon(kind.emoticon)] : await window.coolcalendar.chooseMessageAssets(kind)
+      if (!mounted.current) { if (!workspace) await window.coolcalendar.discardMessageAssets(chosen.map(file => file.id)); return [] }
+      assets.current.push(...chosen.map(file => file.id))
+      if (kind === 'file') setFiles(current => [...current, ...chosen])
+      return chosen
+    } catch (reason) { setError(userErrorMessage(reason)); return [] }
+    finally { if (mounted.current) setPicking(false) }
+  }
+  function removeFile(file: MessageComposeAsset): void {
+    setFiles(current => current.filter(item => item.id !== file.id))
+    assets.current = assets.current.filter(id => id !== file.id)
+    if (!workspace) void window.coolcalendar.discardMessageAssets([file.id]).catch(() => undefined)
+  }
 
-  const toggle = (key: number): void => {
-    setSelectedKey((current) => current === key ? null : key)
+  const [sending, setSending] = useState(false)
+  useEffect(() => {
+    if (!picking && !sending && closePending.current) { closePending.current = false; handleClose.current() }
+  }, [picking, sending])
+  const [error, setError] = useState(workspace?.uncertain ? '발송 결과 확인이 필요한 초안입니다. 보낸 쪽지에서 전송 여부를 확인해 주세요.' : '')
+  const [clientSendId] = useState(() => workspace?.id || crypto.randomUUID())
+  const { contacts, groups } = useMemo(() => recipientGroups(directory, query), [directory, query])
+  const available = useMemo(() => contacts.filter(contact => selectedKeys.includes(contact.key)), [contacts, selectedKeys])
+  const missing = selectedKeys.filter(key => !available.some(contact => contact.key === key))
+  const selected = [...available, ...missing.map(key => ({ key, name: `미확인 수신자 ${key}` }))]
+  const locked = sending || sendFailed
+  const searching = Boolean(query.trim())
+  const visibleKeys = useMemo(() => [...new Set(groups.flatMap(group => group.visible.map(person => person.key)))], [groups])
+  const shownContacts = allChips ? selected : selected.slice(0, 3)
+  const toggleMany = (keys: number[]): void => {
+    setSelectedKeys(current => toggleRecipients(current, keys))
     setError('')
+  }
+  const toggle = (key: number): void => toggleMany([key])
+  function contactButton(contact: MessengerContact): React.JSX.Element {
+    const checked = selectedKeys.includes(contact.key)
+    const detail = [contact.role || (contact.displayName !== contact.name ? contact.displayName : ''), contact.extension].filter(Boolean).join(' · ')
+    return <button type="button" disabled={locked} aria-pressed={checked} aria-label={[contact.name, detail, presenceLabel(contact.status)].filter(Boolean).join(', ')} className={`compose-contact ${checked ? 'selected' : ''}`} key={contact.key} onClick={() => toggle(contact.key)}>
+      <span className="compose-check" aria-hidden="true">{checked && <WorkIcon name="check" size={12} />}</span>
+      <b>{contact.name}</b>
+      {detail && <small title={detail}>{detail}</small>}
+      <span className={`presence-dot ${contact.status}`} title={presenceLabel(contact.status)} />
+    </button>
   }
 
   const send = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
-    if (sending) return
-    if (selectedKey === null) { setError('받는 사람을 선택해 주세요.'); return }
-    if (!body.trim()) { setError('메시지 내용을 입력해 주세요.'); return }
+    if (sendingRef.current || picking || sendFailed) return
+    if (missing.length) { setError('주소록에서 확인할 수 없는 받는 사람을 제거한 뒤 보내 주세요.'); return }
+    if (selected.length === 0) { setError('받는 사람을 선택해 주세요.'); return }
+    if (!hasContent) { setError('내용을 입력하거나 사진·파일을 첨부해 주세요.'); return }
+    if (quoting && originalText === null) return
+    if (tooLong) { setError('본문은 원문을 포함해 20,000자까지 보낼 수 있습니다.'); return }
+    let scheduledFor: string | undefined
+    if (scheduled) {
+      try {
+        scheduleDelay(reservation)
+        scheduledFor = new Date(reservation).toISOString()
+      } catch (reason) { setError(userErrorMessage(reason)); return }
+    }
+    sendingRef.current = true
     setSending(true)
     setError('')
     try {
+      if (workspace) await saveDraft(draft, true)
       const result = await window.coolcalendar.sendMessage({
-        recipientKeys: [selectedKey],
-        title: title.trim() || body.trim().split(/\r?\n/, 1)[0].slice(0, 80),
-        body: body.trim(),
+        recipientKeys: selected.map((contact) => contact.key),
+        title: title.trim() || body.trim().split(/\r?\n/, 1)[0].slice(0, 80) || (inlineImages ? '사진을 보냈습니다' : '파일을 보냈습니다'),
+        body: sendBody,
+        richBody: quoting ? { ...richBody, content: [
+          ...(richBody.content || []),
+          ...(!body.trim() && !inlineImages ? [{ type: 'paragraph', content: [{ type: 'text', text: replyBody }] }] : []),
+          { type: 'replyQuote', text: quote }
+        ] } : richBody,
+        ...(scheduledFor && { scheduledFor }),
+        attachmentIds: files.map(file => file.id),
         clientSendId
       })
+      if (workspace) closing.current = true
       onSent(result)
     } catch (reason) {
-      setError(userErrorMessage(reason))
+      const message = userErrorMessage(reason)
+      const uncertain = message.includes('발송 결과 확인 필요:')
+      setSendFailed(uncertain)
+      setError(message + (uncertain ? ' 보낸 쪽지에서 전송 여부를 확인해 주세요.' : ''))
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
 
-  return <Modal title="새 쪽지" subtitle="쿨메신저 주소록에서 받는 사람 한 명을 선택하세요" onClose={sending ? () => undefined : onClose} size="large">
-    <form className="compose-layout" onSubmit={(event) => void send(event)}>
-      <aside className="compose-recipients">
-        <label className="directory-search"><span>⌕</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="이름이나 부서 검색" /></label>
+  return <Modal title={forwarding ? '쪽지 전달' : reply ? '쪽지 답장' : '새 쪽지'} subtitle={!workspace && reply ? `${reply.peer || '보낸 사람'}님의 쪽지에 답장합니다.` : undefined} onClose={requestClose} size="large" headerActions={workspace && <div className="draft-window-tools">
+    <span role="status">{saveStatus}</span>
+    <button type="button" aria-label="상단 고정" aria-pressed={pinned} className="button secondary small draft-pin" onClick={() => void window.coolcalendar.drafts.pin(!pinned).then(setPinned).catch(reason => setError(userErrorMessage(reason)))}>
+      <WorkIcon name="pin" size={14}/>{pinned ? '상단 고정 중' : '상단 고정'}
+    </button>
+  </div>}>
+    <form className={`compose-layout compose-modern ${peopleOpen ? 'people-open' : 'people-closed'}`} onSubmit={(event) => void send(event)}>
+      <aside id={peoplePanelId} className="compose-recipients" hidden={!peopleOpen} aria-label="주소록">
+        <div className="compose-people-heading"><b><WorkIcon name="people" size={16} />주소록</b><button type="button" aria-label="주소록 접기" onClick={() => showPeople(false)}>완료</button></div>
+        <label className="directory-search"><WorkIcon name="search" size={15} /><input ref={searchRef} data-autofocus={peopleOpen || undefined} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          if (!sending && searching && visibleKeys.length === 1 && !selectedKeys.includes(visibleKeys[0])) toggle(visibleKeys[0])
+        }} placeholder="이름·부서 검색" aria-label="받는 사람 검색" /></label>
+        <div className="compose-bulk-actions">
+          <RecipientCheckbox label={`${searching ? '검색 결과 선택' : '전체 선택'} (${visibleKeys.length}명)`} keys={visibleKeys} selectedKeys={selectedKeys} disabled={locked} onToggle={toggleMany} />
+          {selected.length > 0 && <button type="button" disabled={locked} onClick={() => { setSelectedKeys([]); setError('') }}>전체 해제</button>}
+        </div>
         <div className="compose-contact-list">
-          {contacts.map((contact) => <button type="button" aria-pressed={selectedKey === contact.key} aria-label={`${contact.name}, ${[contact.role, contact.extension].filter(Boolean).join(' · ') || contact.displayName}, ${presenceLabel(contact.status)}`} className={`compose-contact ${selectedKey === contact.key ? 'selected' : ''}`} key={contact.key} onClick={() => toggle(contact.key)}>
-            <span className={`presence-dot ${contact.status}`} aria-hidden="true" />
-            <span className="compose-check" aria-hidden="true">{selectedKey === contact.key ? '✓' : ''}</span>
-            <span><b>{contact.name}</b><small>{[contact.role, contact.extension].filter(Boolean).join(' · ') || contact.displayName}</small></span>
-          </button>)}
-          {contacts.length === 0 && <p className="compose-no-result">검색 결과가 없습니다.</p>}
+          {groups.map(group => <div className="compose-group" key={group.id}>
+            <RecipientCheckbox label={`${group.name} ${searching && group.visible.length !== group.contacts.length ? '검색 결과 선택' : '전체 선택'}`} keys={group.visible.map(contact => contact.key)} selectedKeys={selectedKeys} disabled={locked} onToggle={toggleMany} compact />
+            <details open={Boolean(query.trim()) || groups.length < 5}>
+              <summary><span className="directory-chevron"><WorkIcon name="chevronRight" size={14}/></span><b>{group.name}</b><small>{group.visible.length}명</small></summary>
+              <div className="compose-group-members">{group.visible.map(contactButton)}</div>
+            </details>
+          </div>)}
+          {groups.length === 0 && <p className="compose-no-result">검색 결과가 없습니다.</p>}
         </div>
       </aside>
+      {peopleOpen && <AddressBookDivider panelId={peoplePanelId}/>}
       <section className="compose-editor">
         <div className="compose-selected">
-          <span>받는 사람</span>
-          <div>{selected.length === 0 ? <small>왼쪽 주소록에서 한 명을 선택하세요.</small> : selected.map((contact) => <button type="button" key={contact.key} aria-label={`${contact.name} 받는 사람에서 제거`} onClick={() => toggle(contact.key)}>{contact.name}<i aria-hidden="true">×</i></button>)}</div>
+          <span className="compose-field-label">받는 사람</span>
+          <div className="compose-recipient-chips">
+            {selected.length === 0 && <small>선택한 사람 없음</small>}
+            {shownContacts.map(contact => <button type="button" disabled={locked} key={contact.key} aria-label={`${contact.name} 받는 사람에서 제거`} onClick={() => toggle(contact.key)}>{contact.name}<WorkIcon name="close" size={11}/></button>)}
+            {selected.length > 3 && <button type="button" className="compose-more-recipients" aria-expanded={allChips} onClick={() => setAllChips(open => !open)}>{allChips ? '접기' : `외 ${selected.length - 3}명`}</button>}
+          </div>
+          <button type="button" className="compose-people-toggle" ref={directoryToggle} aria-controls={peoplePanelId} aria-expanded={peopleOpen} onClick={() => showPeople(!peopleOpen)}><WorkIcon name="people" size={15}/>주소록</button>
         </div>
-        <label><span>제목</span><input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} placeholder="비워 두면 본문의 첫 줄을 사용합니다." /></label>
-        <label className="compose-body"><span>내용 <small>{body.length.toLocaleString('ko-KR')} / 20,000자</small></span><textarea value={body} maxLength={20_000} aria-invalid={Boolean(error && !body.trim())} onChange={(event) => { setBody(event.target.value); if (error) setError('') }} placeholder="메시지를 입력하세요." /></label>
-        {error && <p className="form-error compose-error">{error}</p>}
+        <label className="compose-title-field"><span className="compose-field-label">제목</span><input disabled={locked} value={title} maxLength={200} onChange={event => setTitle(event.target.value)} onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          event.currentTarget.form?.querySelector<HTMLElement>('.message-rich-content [contenteditable=true]')?.focus()
+        }} placeholder="제목 입력 (선택)" title="제목을 비워두면 본문의 첫 줄을 사용합니다." /></label>
+        <div className="compose-body">
+          <MessageRichEditor initialContent={restored} focusBody={Boolean(initialRecipientKey || initial?.recipientKeys.length)} onFile={() => void chooseAssets('file')} mailboxId={mailboxId} disabled={locked || picking} onChange={(text, doc) => { setBody(text); setRichBody(doc); if (!sendFailed) setError('') }} onImage={() => chooseAssets('image')} onEmoticon={id => chooseAssets({ emoticon: id })} />
+          <div className="compose-body-status"><span>{quoting ? (tooLong ? '원문 포함을 해제하거나 답장을 줄여 주세요.' : '원문 포함') : inlineImages ? `본문 이미지 ${inlineImages}개` : ''}</span><span className={tooLong ? 'over-limit' : ''}>{(quoting ? sendBody.length : body.length).toLocaleString('ko-KR')} / 20,000</span></div>
+        </div>
+        {reply && <section className="compose-original" aria-label="원문 쪽지">
+          <header>
+            <b>원문 쪽지</b>
+            <label className="compose-original-option">
+              <input type="checkbox" checked={includeOriginal} disabled={locked} onChange={event => setIncludeOriginal(event.target.checked)} />
+              <span>원문 텍스트 포함</span>
+            </label>
+          </header>
+          <div className="compose-original-scroll">
+            <strong>{reply.title || '(제목 없음)'}</strong>
+            <p>{[reply.peer, reply.whenText].filter(Boolean).join(' · ')}</p>
+            <FormattedMessageBody message={reply} onTextReady={setOriginalText}/>
+          </div>
+        </section>}
+        {files.length > 0 && <section className="compose-attachments" aria-label="첨부파일">
+          <div className="compose-attachment-heading"><b>첨부파일 {files.length}개</b><span>{messageFileSize(files.reduce((sum, file) => sum + file.size, 0))}</span></div>
+          <ul>{files.map(file => <li key={file.id}><WorkIcon name="file" size={16}/><span className="compose-file-name" title={file.name}>{file.name}</span><small>{messageFileSize(file.size)}</small><button type="button" aria-label={`${file.name} 첨부 취소`} disabled={locked} onClick={() => removeFile(file)}><WorkIcon name="close" size={14}/></button></li>)}</ul>
+        </section>}
+        {!!workspace?.forwardMissingFiles?.length && <p className="compose-draft-notice compose-forward-missing" role="status">첨부할 수 없는 원본 파일 {workspace.forwardMissingFiles.length}개 · {workspace.forwardMissingFiles.join(', ')}</p>}
+        {picking && <p className="compose-preparing" role="status">파일 준비 중…</p>}
       </section>
       <footer className="modal-actions compose-actions">
-        <span>{selected.length > 0 ? `${selected[0].name}님에게 보냅니다.` : '현재 한 명에게만 보낼 수 있습니다.'}</span>
-        <button type="button" className="button secondary" disabled={sending} onClick={onClose}>취소</button>
-        <button type="submit" className="button primary" disabled={sending || selected.length === 0 || !body.trim()}>{sending ? <><i className="spinner" /> 보내는 중…</> : '보내기'}</button>
+        {workspace && !error && (!directory.connected || missing.length > 0) && <p className="compose-draft-notice">{!directory.connected ? '쪽지 연결을 기다리고 있습니다. 초안은 이 PC에 저장됩니다.' : '주소록에서 확인할 수 없는 받는 사람이 있습니다. 수신자를 확인해 주세요.'}</p>}
+        {error && <p className="form-error compose-error" role="alert">{error}</p>}
+        <div className="compose-reservation">
+          <label className="compose-schedule-label"><input type="checkbox" checked={scheduled} disabled={locked} onChange={event => {
+            setScheduled(event.target.checked)
+            if (event.target.checked && !reservation) setReservation(localScheduleMinute(Date.now() + 10 * 60_000))
+            setError('')
+          }} /><WorkIcon name="clock" size={15}/>예약 발송</label>
+          {scheduled && <>
+            <DatePicker label="예약 발송 날짜" required disabled={locked} value={reservationDate}
+              min={localScheduleMinute(Math.ceil(bounds.earliest / 60_000) * 60_000).slice(0, 10)} max={localScheduleMinute(bounds.latest).slice(0, 10)}
+              onChange={date => setReservation(`${date}T${reservationTime || '09:00'}`)} />
+            <TimePicker label="예약 발송 시간" required disabled={locked} value={reservationTime || ''}
+              onChange={time => setReservation(`${reservationDate || localScheduleMinute(bounds.earliest).slice(0, 10)}T${time}`)} />
+          </>}
+        </div>
+        {workspace && <button type="button" className="button secondary" disabled={sending || picking || sendFailed} onClick={() => void saveDraft(draft, true).catch(reason => setError(userErrorMessage(reason)))}>임시저장</button>}
+        <button type="button" className="button secondary" disabled={sending || picking} onClick={requestClose}>닫기</button>
+        <button type="submit" className="button primary" disabled={sending || picking || sendFailed || (workspace && !directory.connected) || missing.length > 0 || selected.length === 0 || !hasContent || tooLong || (quoting && originalText === null)}>{sending ? <><i className="spinner" /> {scheduled ? '예약 중…' : '전송 중…'}</> : <><WorkIcon name={scheduled ? 'clock' : 'send'} size={15}/>{scheduled ? '예약하기' : '쪽지 보내기'}</>}</button>
       </footer>
     </form>
+    {discardOpen && <div className="compose-discard" role="alert"><div><b>작성 중인 쪽지를 닫을까요?</b><span>내용과 첨부파일 선택이 사라집니다.</span></div><button type="button" className="button secondary" onClick={() => setDiscardOpen(false)}>계속 작성</button><button type="button" className="button danger" onClick={onClose}>닫기</button></div>}
   </Modal>
+}
+
+function messageFileSize(bytes: number): string { return bytes < 1024 ? `${bytes}B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB` }
+
+function AddressBookDivider({ panelId }: { panelId: string }): React.JSX.Element {
+  const ref = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ x: number; width: number } | null>(null)
+  const minimum = 180
+  const storageKey = 'coolcalendar:compose-address-book-width'
+  const [preferred, setPreferred] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem(storageKey))
+      return Number.isFinite(saved) && saved >= minimum ? saved : null
+    } catch { return null }
+  })
+  const [maximum, setMaximum] = useState(480)
+  const [defaultWidth, setDefaultWidth] = useState(250)
+  const width = Math.min(preferred ?? defaultWidth, maximum)
+  useLayoutEffect(() => {
+    const form = ref.current!.parentElement!
+    const measure = (): void => {
+      setMaximum(Math.max(minimum, Math.min(480, form.clientWidth - 360)))
+      setDefaultWidth(window.innerWidth <= 800 ? 218 : 250)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(form)
+    return () => observer.disconnect()
+  }, [])
+  useLayoutEffect(() => {
+    const form = ref.current!.parentElement!
+    form.style.setProperty('--address-book-width', `${width}px`)
+    return () => { form.style.removeProperty('--address-book-width') }
+  }, [width])
+  function change(value: number): void {
+    const next = Math.round(Math.max(minimum, Math.min(maximum, value)))
+    setPreferred(next)
+    try { localStorage.setItem(storageKey, String(next)) } catch { /* Storage is optional. */ }
+  }
+  return <div ref={ref} className="compose-divider" role="separator" aria-controls={panelId}
+    aria-label="주소록 너비" aria-orientation="vertical" aria-valuemin={minimum} aria-valuemax={maximum}
+    aria-valuenow={width} tabIndex={0} title="드래그하거나 좌우 방향키로 주소록 너비 조절"
+    onPointerDown={event => {
+      if (event.button !== 0 || !event.isPrimary) return
+      event.preventDefault()
+      event.currentTarget.focus()
+      event.currentTarget.setPointerCapture(event.pointerId)
+      drag.current = { x: event.clientX, width }
+    }}
+    onPointerMove={event => {
+      if (drag.current && event.currentTarget.hasPointerCapture(event.pointerId)) change(drag.current.width + event.clientX - drag.current.x)
+    }}
+    onLostPointerCapture={() => { drag.current = null }}
+    onKeyDown={event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      event.preventDefault()
+      change(event.key === 'Home' ? minimum : event.key === 'End' ? maximum : width + (event.key === 'ArrowRight' ? 16 : -16))
+    }}/>
+}
+
+function RecipientCheckbox({ label, keys, selectedKeys, disabled, compact, onToggle }: {
+  label: string; keys: number[]; selectedKeys: number[]; disabled: boolean; compact?: boolean; onToggle: (keys: number[]) => void
+}): React.JSX.Element {
+  const count = keys.filter(key => selectedKeys.includes(key)).length
+  return <label className={`compose-bulk-check ${compact ? 'compact' : ''}`} title={label}>
+    <input type="checkbox" aria-label={label} checked={keys.length > 0 && count === keys.length} ref={input => { if (input) input.indeterminate = count > 0 && count < keys.length }} disabled={disabled || keys.length === 0} onChange={() => onToggle(keys)} />
+    {!compact && <span>{label}</span>}
+  </label>
 }
 
 function presenceLabel(status: 'online' | 'away' | 'offline' | 'unknown'): string {
@@ -669,7 +1063,7 @@ export function TrashModal({ onClose, onChanged, notify }: { onClose: () => void
     try { await window.coolcalendar.restoreEvent(path); load(); onChanged(); notify('일정을 복원했습니다.', 'success') } catch (error) { notify(String(error), 'error') }
   }
   const remove = async (path: string): Promise<void> => {
-    if (!confirm('이 일정은 복구할 수 없습니다. 완전히 삭제할까요?')) return
+    if (!await confirmAction({ title: '일정을 영구 삭제할까요?', description: '삭제한 일정은 복원할 수 없습니다.', confirmLabel: '영구 삭제', destructive: true })) return
     try { await window.coolcalendar.deleteForever(path); load(); notify('일정을 완전히 삭제했습니다.', 'success') } catch (error) { notify(String(error), 'error') }
   }
   return <Modal title="휴지통" subtitle={`${items.length}개의 삭제된 일정`} onClose={onClose}>

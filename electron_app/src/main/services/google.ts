@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { shell } from 'electron'
+import { CodeChallengeMethod } from 'google-auth-library'
+import { readGoogleTokens, writeGoogleTokens } from './google-tokens'
+import { authorizeLoopback } from './oauth-loopback'
 import type { calendar_v3 } from 'googleapis'
 import type { AppConfig, CalendarEvent, EventInput, GoogleSyncResult } from '../../shared/types'
 import { dataPath } from './config'
-import { buildEventText, eventUid, eventUidFromText, loadEvents, moveEventToTrash, parseIcsFile } from './events'
+import { buildEventText, eventUid, eventUidFromText, loadEvents, loadEventsWithUids, moveEventToTrash, parseIcsFile, readEventWithUid } from './events'
 
 interface SyncConflict {
   artifactPath: string
@@ -38,6 +41,7 @@ interface PendingInsert {
 interface SyncState {
   fingerprints: Record<string, string>
   etags: Record<string, string>
+  remoteEventTypes: Record<string, string>
   tokens: Record<string, string>
   tombstones: Record<string, string>
   deletedUids: Record<string, string>
@@ -141,6 +145,7 @@ function loadLegacyState(): SyncState {
   return {
     fingerprints: stringRecord(raw.fingerprints),
     etags: stringRecord(raw.etags),
+    remoteEventTypes: stringRecord(raw.remoteEventTypes),
     tokens: stringRecord(raw.tokens),
     tombstones: stringRecord(raw.tombstones),
     deletedUids: stringRecord(raw.deletedUids),
@@ -161,6 +166,7 @@ function normalizedStore(raw: Partial<SyncStore>): SyncStore | undefined {
       state: {
         fingerprints: stringRecord(raw.state.fingerprints),
         etags: stringRecord(raw.state.etags),
+        remoteEventTypes: stringRecord(raw.state.remoteEventTypes),
         tokens: stringRecord(raw.state.tokens),
         tombstones: stringRecord(raw.state.tombstones),
         deletedUids: stringRecord(raw.state.deletedUids),
@@ -213,11 +219,11 @@ function updateEveryTargetStore(mutator: (store: SyncStore) => void): void {
 }
 
 function emptySyncState(): SyncState {
-  return { fingerprints: {}, etags: {}, tokens: {}, tombstones: {}, deletedUids: {}, deleteGuards: {}, uids: {}, pendingInserts: {}, conflicts: {} }
+  return { fingerprints: {}, etags: {}, remoteEventTypes: {}, tokens: {}, tombstones: {}, deletedUids: {}, deleteGuards: {}, uids: {}, pendingInserts: {}, conflicts: {} }
 }
 
 function tokenSubject(config: AppConfig): string {
-  const token = readJson<Record<string, unknown>>(config.googleTokenPath, {})
+  const token = readGoogleTokens(config.googleTokenPath)
   const idToken = String(token.id_token || '')
   if (idToken) {
     try {
@@ -254,7 +260,7 @@ function provenPriorSyncTargets(config: AppConfig): Set<string> {
   const clientId = resolvedOauthClientId(config)
   const currentSubject = tokenSubject(config)
   const subjects = new Set([currentSubject])
-  const token = readJson<Record<string, unknown>>(config.googleTokenPath, {})
+  const token = readGoogleTokens(config.googleTokenPath)
   const refreshToken = String(token.refresh_token || '')
   // If the same token file now contains both an OpenID subject and its retained
   // refresh token, the former refresh-hash bucket is provably the same account.
@@ -343,7 +349,7 @@ async function createOauthClient(config: AppConfig, redirectUri = 'http://127.0.
   const { clientId, clientSecret } = oauthClientConfig(config)
   const client = new google.auth.OAuth2(clientId, clientSecret, redirectUri)
   if (config.googleTokenPath && existsSync(config.googleTokenPath)) {
-    const token = readJson<Record<string, unknown>>(config.googleTokenPath, {})
+    const token = readGoogleTokens(config.googleTokenPath)
     client.setCredentials({
       access_token: String(token.access_token ?? token.token ?? '') || undefined,
       refresh_token: String(token.refresh_token ?? '') || undefined,
@@ -355,54 +361,34 @@ async function createOauthClient(config: AppConfig, redirectUri = 'http://127.0.
     })
   }
   client.on('tokens', (tokens) => {
-    const previous = readJson<Record<string, unknown>>(config.googleTokenPath, {})
-    writeJson(config.googleTokenPath, { ...previous, ...tokens })
+    const previous = readGoogleTokens(config.googleTokenPath)
+    writeGoogleTokens(config.googleTokenPath, { ...previous, ...Object.fromEntries(Object.entries(tokens).filter(([, value]) => value != null)) })
   })
   return client
 }
 
+let connectingGoogle = false
 export async function connectGoogle(config: AppConfig): Promise<void> {
-  await new Promise<void>((resolvePromise, reject) => {
-    const server = createServer(async (request, response) => {
-      try {
-        const url = new URL(request.url || '/', `http://${request.headers.host}`)
-        const code = url.searchParams.get('code')
-        if (!code) throw new Error(url.searchParams.get('error') || '인증 코드가 없습니다.')
-        const redirectUri = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-        const client = await createOauthClient(config, redirectUri)
-        const { tokens } = await client.getToken(code)
-        writeJson(config.googleTokenPath, tokens)
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-        response.end('<h2>CoolCalendar 연결이 완료되었습니다.</h2><p>이 창을 닫아도 됩니다.</p>')
-        server.close()
-        resolvePromise()
-      } catch (error) {
-        response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
-        response.end(error instanceof Error ? error.message : String(error))
-        server.close()
-        reject(error)
-      }
+  if (connectingGoogle) throw new Error('Google 연결이 이미 진행 중입니다.')
+  connectingGoogle = true
+  try {
+    // A new authorization must not load or merge another account's old token.
+    const { google } = await loadGoogleApis()
+    const { clientId, clientSecret } = oauthClientConfig(config)
+    const tokens = await authorizeLoopback({
+      authorize: async (redirectUri, state, challenge) => new google.auth.OAuth2(clientId, clientSecret, redirectUri).generateAuthUrl({
+        access_type: 'offline', prompt: 'consent', state,
+        code_challenge: challenge, code_challenge_method: CodeChallengeMethod.S256,
+        scope: ['openid', 'https://www.googleapis.com/auth/calendar.events']
+      }),
+      exchange: async (redirectUri, code, codeVerifier) => {
+        const client = new google.auth.OAuth2(clientId, clientSecret, redirectUri)
+        return (await client.getToken({ code, codeVerifier, redirect_uri: redirectUri })).tokens
+      },
+      openUrl: url => shell.openExternal(url)
     })
-    server.listen(0, '127.0.0.1', async () => {
-      try {
-        const redirectUri = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-        const client = await createOauthClient(config, redirectUri)
-        const url = client.generateAuthUrl({
-          access_type: 'offline',
-          prompt: 'consent',
-          scope: ['openid', 'https://www.googleapis.com/auth/calendar.events']
-        })
-        await shell.openExternal(url)
-      } catch (error) {
-        server.close()
-        reject(error)
-      }
-    })
-    server.setTimeout(180_000, () => {
-      server.close()
-      reject(new Error('Google 인증 시간이 초과되었습니다.'))
-    })
-  })
+    writeGoogleTokens(config.googleTokenPath, { ...tokens })
+  } finally { connectingGoogle = false }
 }
 
 async function calendar(config: AppConfig): Promise<calendar_v3.Calendar> {
@@ -471,6 +457,14 @@ function addMinutes(date: string, time: string, minutes: number): { date: string
 function errorCode(error: unknown): number {
   const candidate = error as { code?: number | string; response?: { status?: number } }
   return Number(candidate.code ?? candidate.response?.status)
+}
+
+function normalizedGoogleEventType(eventType: string | null | undefined): string {
+  return String(eventType || 'default')
+}
+
+export function googleEventSupportsBidirectionalSync(eventType: string | null | undefined): boolean {
+  return normalizedGoogleEventType(eventType) === 'default'
 }
 
 function mappedPathForId(store: SyncStore, eventId: string): string {
@@ -606,13 +600,43 @@ function safeSyncUid(value: string): string {
   return `cc-${createHash('sha256').update(candidate || randomUUID()).digest('hex').slice(0, 32)}@coolcalendar-sync`
 }
 
-function ensureLocalUid(event: CalendarEvent): string {
+class LocalUidIndex {
+  readonly rawByPath = new Map<string, string>()
+  readonly pathsByUid = new Map<string, Set<string>>()
+
+  constructor(records: Awaited<ReturnType<typeof loadEventsWithUids>>) {
+    for (const { event, uid } of records) this.set(event.filePath, uid)
+  }
+
+  set(path: string, rawUid: string | undefined): void {
+    const previous = this.rawByPath.get(path)
+    if (previous === rawUid) return
+    if (previous) {
+      const uid = safeSyncUid(previous)
+      const paths = this.pathsByUid.get(uid)
+      paths?.delete(path)
+      if (paths?.size === 0) this.pathsByUid.delete(uid)
+    }
+    if (rawUid === undefined) {
+      this.rawByPath.delete(path)
+      return
+    }
+    this.rawByPath.set(path, rawUid)
+    if (!rawUid) return
+    const uid = safeSyncUid(rawUid)
+    const paths = this.pathsByUid.get(uid) ?? new Set<string>()
+    paths.add(path)
+    this.pathsByUid.set(uid, paths)
+  }
+}
+
+function ensureLocalUid(filePath: string, rawUid: string, local: LocalUidIndex): string {
+  local.set(filePath, rawUid)
   const snapshot = loadStore()
-  const stored = snapshot.state.uids[event.filePath]
-  const rawUid = syncFileUid(event.filePath)
+  const stored = snapshot.state.uids[filePath]
   const ownedPending = Object.entries(snapshot.state.pendingInserts).find(([pendingUid, pending]) => {
-    if (pending.path) return pending.path === event.filePath
-    return snapshot.state.uids[event.filePath] === pendingUid
+    if (pending.path) return pending.path === filePath
+    return stored === pendingUid
   })
   if (ownedPending) {
     // Finish/adopt the old idempotent insert before changing its UID marker.
@@ -620,32 +644,31 @@ function ensureLocalUid(event: CalendarEvent): string {
     // queued sync can safely patch the remote marker to the externally edited UID.
     return safeSyncUid(ownedPending[0])
   }
-  let current = safeSyncUid(rawUid || stored)
-  const duplicatePaths = loadEvents(dirname(event.filePath))
-    .filter((candidate) => {
-      const candidateUid = syncFileUid(candidate.filePath)
-      return Boolean(candidateUid) && safeSyncUid(candidateUid) === current
-    })
-    .map((candidate) => candidate.filePath)
+  let current = safeSyncUid(rawUid || stored || '')
+  const duplicatePaths = [...(local.pathsByUid.get(current) ?? [])]
+  if (!duplicatePaths.includes(filePath)) duplicatePaths.push(filePath)
   if (duplicatePaths.length > 1) {
     const canonical = duplicatePaths.sort((left, right) => {
       const mappedDifference = Number(Boolean(snapshot.map[right])) - Number(Boolean(snapshot.map[left]))
       const originalOwnerDifference = Number(snapshot.state.uids[right] === current) - Number(snapshot.state.uids[left] === current)
       return mappedDifference || originalOwnerDifference || resolve(left).localeCompare(resolve(right), 'en-US')
     })[0]
-    if (canonical !== event.filePath) {
+    if (canonical !== filePath) {
       const storedCandidate = stored && stored !== rawUid ? safeSyncUid(stored) : ''
-      const storedOwner = storedCandidate && loadEvents(dirname(event.filePath)).find((candidate) => {
-        if (candidate.filePath === event.filePath) return false
-        const candidateUid = syncFileUid(candidate.filePath) || snapshot.state.uids[candidate.filePath]
+      const storedOwner = storedCandidate && [...local.rawByPath].some(([path, candidateRawUid]) => {
+        if (path === filePath) return false
+        const candidateUid = candidateRawUid || snapshot.state.uids[path]
         return Boolean(candidateUid) && safeSyncUid(candidateUid) === storedCandidate
       })
       current = storedCandidate && !storedOwner ? storedCandidate : `${randomUUID()}@coolcalendar-sync`
     }
   }
-  if (rawUid !== current) rewriteEventUidAtomic(event.filePath, rawUid, current)
+  if (rawUid !== current) {
+    rewriteEventUidAtomic(filePath, rawUid, current)
+    local.set(filePath, current)
+  }
   if (stored !== current) {
-    updateStore((store) => { store.state.uids[event.filePath] = current })
+    updateStore((store) => { store.state.uids[filePath] = current })
   }
   return current
 }
@@ -702,18 +725,28 @@ function moveConflictPath(store: SyncStore, oldPath: string, newPath: string): v
   }
 }
 
-function assignMapping(store: SyncStore, path: string, eventId: string, baseFingerprint: string, uid: string, etag = ''): void {
+function assignMapping(
+  store: SyncStore,
+  path: string,
+  eventId: string,
+  baseFingerprint: string,
+  uid: string,
+  etag = '',
+  eventType = 'default'
+): void {
   for (const [otherPath, id] of Object.entries(store.map)) {
     if (otherPath === path || id !== eventId) continue
     delete store.map[otherPath]
     delete store.state.fingerprints[otherPath]
     delete store.state.etags[otherPath]
+    delete store.state.remoteEventTypes[otherPath]
     delete store.state.uids[otherPath]
     moveConflictPath(store, otherPath, path)
   }
   store.map[path] = eventId
   store.state.fingerprints[path] = baseFingerprint
   if (etag) store.state.etags[path] = etag
+  store.state.remoteEventTypes[path] = normalizedGoogleEventType(eventType)
   store.state.uids[path] = uid
   delete store.state.pendingInserts[uid]
   for (const [trashPath, id] of Object.entries(store.state.tombstones)) {
@@ -724,7 +757,7 @@ function assignMapping(store: SyncStore, path: string, eventId: string, baseFing
   }
 }
 
-function linkMapping(path: string, eventId: string, uid: string): void {
+function linkMapping(path: string, eventId: string, uid: string, eventType = 'default'): void {
   updateStore((store) => {
     for (const [otherPath, id] of Object.entries(store.map)) {
       if (otherPath === path || id !== eventId) continue
@@ -735,26 +768,37 @@ function linkMapping(path: string, eventId: string, uid: string): void {
       if (!store.state.etags[path] && store.state.etags[otherPath]) store.state.etags[path] = store.state.etags[otherPath]
       delete store.state.fingerprints[otherPath]
       delete store.state.etags[otherPath]
+      delete store.state.remoteEventTypes[otherPath]
       delete store.state.uids[otherPath]
       moveConflictPath(store, otherPath, path)
     }
     store.map[path] = eventId
+    store.state.remoteEventTypes[path] = normalizedGoogleEventType(eventType)
     store.state.uids[path] = uid
     delete store.state.pendingInserts[uid]
   })
 }
 
-function checkpointMapping(path: string, eventId: string, baseFingerprint: string, uid: string, etag = ''): void {
-  updateStore((store) => assignMapping(store, path, eventId, baseFingerprint, uid, etag))
+function checkpointMapping(path: string, eventId: string, baseFingerprint: string, uid: string, etag = '', eventType = 'default'): void {
+  updateStore((store) => assignMapping(store, path, eventId, baseFingerprint, uid, etag, eventType))
 }
 
-function checkpointRemoteWrite(eventDir: string, fallbackPath: string, eventId: string, baseFingerprint: string, uid: string, etag = ''): void {
+function checkpointRemoteWrite(
+  eventDir: string,
+  fallbackPath: string,
+  eventId: string,
+  baseFingerprint: string,
+  uid: string,
+  etag = '',
+  eventType = 'default'
+): void {
   const diskPath = existsSync(fallbackPath) ? fallbackPath : findLocalPathByUid(eventDir, uid)
   updateStore((store) => {
     const tombstonePath = Object.entries(store.state.tombstones).find(([, id]) => id === eventId)?.[0]
     if (tombstonePath) {
       store.state.fingerprints[tombstonePath] = baseFingerprint
       if (etag) store.state.etags[tombstonePath] = etag
+      store.state.remoteEventTypes[tombstonePath] = normalizedGoogleEventType(eventType)
       store.state.uids[tombstonePath] = uid
       delete store.state.pendingInserts[uid]
       return
@@ -769,12 +813,16 @@ function checkpointRemoteWrite(eventDir: string, fallbackPath: string, eventId: 
       delete store.state.deletedUids[path]
       store.state.fingerprints[path] = baseFingerprint
       if (etag) store.state.etags[path] = etag
+      store.state.remoteEventTypes[path] = normalizedGoogleEventType(eventType)
       store.state.uids[path] = uid
       delete store.state.pendingInserts[uid]
-      if (mappedPath) delete store.map[mappedPath]
+      if (mappedPath) {
+        delete store.map[mappedPath]
+        if (mappedPath !== path) delete store.state.remoteEventTypes[mappedPath]
+      }
       return
     }
-    assignMapping(store, path, eventId, baseFingerprint, uid, etag)
+    assignMapping(store, path, eventId, baseFingerprint, uid, etag, eventType)
   })
 }
 
@@ -939,6 +987,7 @@ function checkpointRemoteDeletion(path: string, eventId: string): void {
       delete store.state.tombstones[path]
       delete store.state.fingerprints[path]
       delete store.state.etags[path]
+      delete store.state.remoteEventTypes[path]
       delete store.state.uids[path]
       delete store.state.conflicts[path]
       return
@@ -950,8 +999,21 @@ function checkpointRemoteDeletion(path: string, eventId: string): void {
       delete store.map[restoredPath]
       delete store.state.fingerprints[restoredPath]
       delete store.state.etags[restoredPath]
+      delete store.state.remoteEventTypes[restoredPath]
       delete store.state.conflicts[restoredPath]
     }
+  })
+}
+
+function detachReadOnlyTombstone(path: string, eventId: string): void {
+  updateStore((store) => {
+    if (store.state.tombstones[path] !== eventId) return
+    delete store.state.tombstones[path]
+    delete store.state.fingerprints[path]
+    delete store.state.etags[path]
+    delete store.state.remoteEventTypes[path]
+    delete store.state.uids[path]
+    delete store.state.conflicts[path]
   })
 }
 
@@ -961,6 +1023,10 @@ async function flushTombstones(api: calendar_v3.Calendar, config: AppConfig, con
     const remote = await fetchRemoteById(api, config, id)
     if (loadStore().state.tombstones[path] !== id) continue
     if (remote) {
+      if (!googleEventSupportsBidirectionalSync(remote.eventType)) {
+        detachReadOnlyTombstone(path, id)
+        continue
+      }
       const remoteValue = remoteFingerprint(remote, config.googleTimezone || 'Asia/Seoul')
       const currentStore = loadStore()
       const base = currentStore.state.fingerprints[path]
@@ -1004,7 +1070,7 @@ async function flushUidTombstones(api: calendar_v3.Calendar, config: AppConfig, 
       continue
     }
     let matches = await findRemotesByUid(api, config, uid)
-    let pending = loadStore().state.pendingInserts[uid]
+    let pending: PendingInsert | undefined = loadStore().state.pendingInserts[uid]
     if (pending) {
       const byId = await fetchRemoteById(api, config, pending.eventId)
       if (byId && remoteMarker(byId) !== uid) {
@@ -1070,6 +1136,7 @@ async function flushUidTombstones(api: calendar_v3.Calendar, config: AppConfig, 
         delete store.state.deletedUids[path]
         delete store.state.fingerprints[path]
         delete store.state.etags[path]
+        delete store.state.remoteEventTypes[path]
         delete store.state.uids[path]
         delete store.state.pendingInserts[uid]
         return
@@ -1079,6 +1146,7 @@ async function flushUidTombstones(api: calendar_v3.Calendar, config: AppConfig, 
       if (restoredPath) {
         delete store.state.fingerprints[restoredPath]
         delete store.state.etags[restoredPath]
+        delete store.state.remoteEventTypes[restoredPath]
         if (pending && removedIds.has(pending.eventId)) delete store.state.pendingInserts[uid]
       }
     })
@@ -1145,6 +1213,7 @@ function handleRemoteDeletion(eventDir: string, path: string, item: calendar_v3.
       delete store.map[path]
       delete store.state.fingerprints[path]
       delete store.state.etags[path]
+      delete store.state.remoteEventTypes[path]
       delete store.state.uids[path]
     })
     return 0
@@ -1164,6 +1233,7 @@ function handleRemoteDeletion(eventDir: string, path: string, item: calendar_v3.
     delete latest.map[path]
     delete latest.state.fingerprints[path]
     delete latest.state.etags[path]
+    delete latest.state.remoteEventTypes[path]
     delete latest.state.uids[path]
     if (uid) latest.state.uids[trashed] = uid
     const conflict = latest.state.conflicts[path]
@@ -1182,7 +1252,7 @@ function reconcileRemoteItem(eventDir: string, path: string, item: calendar_v3.S
   if (!local) {
     const target = pathInsideEventDir(path, eventDir) ? path : availableRemotePath(eventDir, input)
     const written = writeEventAtomic(target, input, uid)
-    checkpointMapping(target, String(item.id), fingerprint(written), uid, item.etag || '')
+    checkpointMapping(target, String(item.id), fingerprint(written), uid, item.etag || '', normalizedGoogleEventType(item.eventType))
     return 1
   }
   const store = loadStore()
@@ -1190,13 +1260,13 @@ function reconcileRemoteItem(eventDir: string, path: string, item: calendar_v3.S
   const base = store.state.fingerprints[path]
   const effectiveRemoteValue = remoteValue || fingerprint(calendarEventFromInput(input))
   if (localValue === effectiveRemoteValue) {
-    checkpointMapping(path, String(item.id), localValue, uid, item.etag || '')
+    checkpointMapping(path, String(item.id), localValue, uid, item.etag || '', normalizedGoogleEventType(item.eventType))
     markConflictResolved(path, localValue, effectiveRemoteValue)
     return 0
   }
   if (base && localValue === base && effectiveRemoteValue !== base) {
     const written = writeEventAtomic(path, input, uid)
-    checkpointMapping(path, String(item.id), fingerprint(written), uid, item.etag || '')
+    checkpointMapping(path, String(item.id), fingerprint(written), uid, item.etag || '', normalizedGoogleEventType(item.eventType))
     markConflictResolved(path, fingerprint(written), effectiveRemoteValue)
     return 1
   }
@@ -1230,7 +1300,7 @@ async function importAndReconcileRemote(
     let path = mappedLocalPath(eventDir, item)
     if (path && !store.map[path]) {
       const pending = store.state.pendingInserts[itemUid]
-      linkMapping(path, item.id, itemUid)
+      linkMapping(path, item.id, itemUid, normalizedGoogleEventType(item.eventType))
       if (pending) updateStore((latest) => { latest.state.fingerprints[path] = pending.fingerprint })
     }
     if (item.status === 'cancelled') {
@@ -1243,7 +1313,7 @@ async function importAndReconcileRemote(
       path = availableRemotePath(eventDir, input)
       const uid = remoteUid(item)
       const written = writeEventAtomic(path, input, uid)
-      checkpointMapping(path, item.id, fingerprint(written), uid, item.etag || '')
+      checkpointMapping(path, item.id, fingerprint(written), uid, item.etag || '', normalizedGoogleEventType(item.eventType))
       imported += 1
       continue
     }
@@ -1299,7 +1369,7 @@ async function insertOrAdopt(
     addRemoteToIndex(index, existing)
     const current = parseIcsFile(event.filePath)
     if (!current) return { imported: 0, pushed: 0 }
-    linkMapping(current.filePath, existing.id, uid)
+    linkMapping(current.filePath, existing.id, uid, normalizedGoogleEventType(existing.eventType))
     if (pending) updateStore((store) => { store.state.fingerprints[current.filePath] = pending.fingerprint })
     const input = googleItemToInput(existing, config.googleTimezone || 'Asia/Seoul')
     if (!input) return { imported: 0, pushed: 0 }
@@ -1347,7 +1417,7 @@ async function insertOrAdopt(
       clearPendingInsert(uid)
       return { imported: 0, pushed: 0 }
     }
-    checkpointRemoteWrite(eventDir, insertEvent.filePath, existing.id, localValue, uid, existing.etag || '')
+    checkpointRemoteWrite(eventDir, insertEvent.filePath, existing.id, localValue, uid, existing.etag || '', normalizedGoogleEventType(existing.eventType))
     return { imported: 0, pushed: 0 }
   }
   if (!result.id) {
@@ -1361,14 +1431,48 @@ async function insertOrAdopt(
     existing = index.byUid.get(uid) || await findRemoteByUid(api, config, uid)
     if (!existing?.id) return { imported: 0, pushed: 0 }
     addRemoteToIndex(index, existing)
-    linkMapping(insertEvent.filePath, existing.id, uid)
+    linkMapping(insertEvent.filePath, existing.id, uid, normalizedGoogleEventType(existing.eventType))
     if (pending) updateStore((store) => { store.state.fingerprints[insertEvent.filePath] = pending.fingerprint })
     const input = googleItemToInput(existing, config.googleTimezone || 'Asia/Seoul')
     return { imported: input ? reconcileRemoteItem(eventDir, insertEvent.filePath, existing, input, conflicts) : 0, pushed: 0 }
   }
   addRemoteToIndex(index, result)
-  checkpointRemoteWrite(eventDir, insertEvent.filePath, result.id, localValue, uid, result.etag || '')
+  checkpointRemoteWrite(eventDir, insertEvent.filePath, result.id!, localValue, uid, result.etag || '', normalizedGoogleEventType(result.eventType))
   return { imported: 0, pushed: 1 }
+}
+
+function reconcileReadOnlyRemoteForPush(
+  eventDir: string,
+  current: CalendarEvent,
+  item: calendar_v3.Schema$Event,
+  timezone: string,
+  conflicts: Set<string>
+): SyncDelta {
+  if (!item.id) return { imported: 0, pushed: 0 }
+  const input = googleItemToInput(item, timezone)
+  if (!input) {
+    conflicts.add(item.id)
+    return { imported: 0, pushed: 0 }
+  }
+  const localValue = fingerprint(current)
+  const remoteValue = fingerprint(calendarEventFromInput(input))
+  const uid = remoteUid(item)
+  const eventType = normalizedGoogleEventType(item.eventType)
+  if (localValue === remoteValue) {
+    checkpointMapping(current.filePath, item.id, localValue, uid, item.etag || '', eventType)
+    markConflictResolved(current.filePath, localValue, remoteValue)
+    return { imported: 0, pushed: 0 }
+  }
+  const base = loadStore().state.fingerprints[current.filePath]
+  if (base && localValue === base && remoteValue !== base) {
+    const written = writeEventAtomic(current.filePath, input, uid)
+    checkpointMapping(current.filePath, item.id, fingerprint(written), uid, item.etag || '', eventType)
+    markConflictResolved(current.filePath, fingerprint(written), remoteValue)
+    return { imported: 1, pushed: 0 }
+  }
+  recordConflict(eventDir, current, item, input, localValue, remoteValue)
+  conflicts.add(item.id)
+  return { imported: 0, pushed: 0 }
 }
 
 async function resolveUpdateRace(
@@ -1392,6 +1496,9 @@ async function resolveUpdateRace(
     return { imported: 0, pushed: 0 }
   }
   addRemoteToIndex(index, latest)
+  if (!googleEventSupportsBidirectionalSync(latest.eventType)) {
+    return reconcileReadOnlyRemoteForPush(eventDir, current, latest, config.googleTimezone || 'Asia/Seoul', conflicts)
+  }
   const input = googleItemToInput(latest, config.googleTimezone || 'Asia/Seoul')
   if (!input) {
     conflicts.add(latest.id)
@@ -1434,6 +1541,12 @@ async function updateRemote(
   expectedRemote?: calendar_v3.Schema$Event,
   attempts = 0
 ): Promise<SyncDelta> {
+  if (expectedRemote && !googleEventSupportsBidirectionalSync(expectedRemote.eventType)) {
+    const current = parseIcsFile(event.filePath)
+    return current
+      ? reconcileReadOnlyRemoteForPush(eventDir, current, expectedRemote, config.googleTimezone || 'Asia/Seoul', conflicts)
+      : { imported: 0, pushed: 0 }
+  }
   if (!expectedRemote?.etag) {
     const latest = await fetchRemoteById(api, config, eventId)
     return resolveUpdateRace(api, config, eventDir, event, eventId, uid, index, conflicts, latest, attempts)
@@ -1474,9 +1587,16 @@ async function pushLocal(
 ): Promise<SyncDelta> {
   let imported = 0
   let pushed = 0
-  for (const seed of loadEvents(eventDir)) {
-    const event = parseIcsFile(seed.filePath)
-    if (!event) continue
+  // Rescan once after remote imports, which may have created or moved files.
+  const local = new LocalUidIndex(await loadEventsWithUids(eventDir))
+  for (const filePath of local.rawByPath.keys()) {
+    const currentFile = await readEventWithUid(filePath)
+    if (!currentFile) {
+      local.set(filePath, undefined)
+      continue
+    }
+    const { event, uid: rawUid } = currentFile
+    local.set(filePath, rawUid)
     let store = loadStore()
     const artifacts = conflictArtifactPaths(store)
     if (artifacts.has(event.filePath)) {
@@ -1489,7 +1609,7 @@ async function pushLocal(
       conflicts.add(conflict.eventId)
       continue
     }
-    const uid = ensureLocalUid(event)
+    const uid = ensureLocalUid(filePath, rawUid, local)
     store = loadStore()
     let eventId = store.map[event.filePath]
     let remote = eventId ? index.byId.get(eventId) : index.byUid.get(uid)
@@ -1518,6 +1638,17 @@ async function pushLocal(
         imported += handleRemoteDeletion(eventDir, current.filePath, remote, conflicts)
         continue
       }
+      if (!googleEventSupportsBidirectionalSync(remote.eventType)) {
+        const delta = reconcileReadOnlyRemoteForPush(
+          eventDir,
+          current,
+          remote,
+          config.googleTimezone || 'Asia/Seoul',
+          conflicts
+        )
+        imported += delta.imported
+        continue
+      }
       const input = googleItemToInput(remote, config.googleTimezone || 'Asia/Seoul')
       if (!input) continue
       store = loadStore()
@@ -1530,7 +1661,7 @@ async function pushLocal(
           pushed += delta.pushed
           continue
         }
-        checkpointMapping(current.filePath, eventId, localValue, uid, remote.etag || '')
+        checkpointMapping(current.filePath, eventId, localValue, uid, remote.etag || '', normalizedGoogleEventType(remote.eventType))
         markConflictResolved(current.filePath, localValue, remoteValue)
         continue
       }
@@ -1548,7 +1679,7 @@ async function pushLocal(
       }
       if (!localChanged && remoteChanged) {
         const written = writeEventAtomic(current.filePath, input, remoteUid(remote))
-        checkpointMapping(current.filePath, eventId, fingerprint(written), remoteUid(remote), remote.etag || '')
+        checkpointMapping(current.filePath, eventId, fingerprint(written), remoteUid(remote), remote.etag || '', normalizedGoogleEventType(remote.eventType))
         continue
       }
       if (localChanged) {
@@ -1576,13 +1707,19 @@ async function pushLocal(
 
 export async function syncGoogle(config: AppConfig, eventDir: string): Promise<GoogleSyncResult> {
   if (!config.googleCalendarEnabled) throw new Error('Google Calendar 동기화를 먼저 활성화해 주세요.')
-  mkdirSync(eventDir, { recursive: true })
+  await mkdir(eventDir, { recursive: true })
   const api = await calendar(config)
   // Persist a combined v2 store before the first remote side effect. This also migrates legacy map/state files.
   prepareSyncStore(config)
   // Persist missing/unsafe/duplicate local UIDs before remote discovery so a
   // target switch cannot import or insert against an obsolete sidecar identity.
-  for (const event of loadEvents(eventDir)) ensureLocalUid(event)
+  const local = new LocalUidIndex(await loadEventsWithUids(eventDir))
+  for (const filePath of local.rawByPath.keys()) {
+    // The calendar may have changed while the folder scan was waiting on disk.
+    const currentFile = await readEventWithUid(filePath)
+    if (currentFile) ensureLocalUid(filePath, currentFile.uid, local)
+    else local.set(filePath, undefined)
+  }
   const conflicts = new Set<string>()
   const deleted = await flushTombstones(api, config, conflicts) + await flushUidTombstones(api, config, conflicts)
   const remoteItems = await listRemoteEvents(api, config)
@@ -1599,6 +1736,7 @@ export function moveSyncMapping(oldPath: string, newPath: string): void {
     if (store.map[oldPath]) { store.map[newPath] = store.map[oldPath]; delete store.map[oldPath] }
     if (store.state.fingerprints[oldPath]) { store.state.fingerprints[newPath] = store.state.fingerprints[oldPath]; delete store.state.fingerprints[oldPath] }
     if (store.state.etags[oldPath]) { store.state.etags[newPath] = store.state.etags[oldPath]; delete store.state.etags[oldPath] }
+    if (store.state.remoteEventTypes[oldPath]) { store.state.remoteEventTypes[newPath] = store.state.remoteEventTypes[oldPath]; delete store.state.remoteEventTypes[oldPath] }
     if (store.state.uids[oldPath]) { store.state.uids[newPath] = store.state.uids[oldPath]; delete store.state.uids[oldPath] }
     if (store.state.deletedUids[oldPath]) { store.state.deletedUids[newPath] = store.state.deletedUids[oldPath]; delete store.state.deletedUids[oldPath] }
     if (store.state.deleteGuards[oldPath]) { store.state.deleteGuards[newPath] = store.state.deleteGuards[oldPath]; delete store.state.deleteGuards[oldPath] }
@@ -1621,6 +1759,31 @@ export function moveSyncMappingToTrash(oldPath: string, trashPath: string): void
   const rawDiskUid = syncFileUid(trashPath)
   const diskUid = rawDiskUid ? safeSyncUid(rawDiskUid) : ''
   updateEveryTargetStore((store) => {
+    const eventType = store.state.remoteEventTypes[oldPath]
+    if (eventType && !googleEventSupportsBidirectionalSync(eventType)) {
+      delete store.map[oldPath]
+      delete store.map[trashPath]
+      delete store.state.tombstones[oldPath]
+      delete store.state.tombstones[trashPath]
+      delete store.state.fingerprints[oldPath]
+      delete store.state.fingerprints[trashPath]
+      delete store.state.etags[oldPath]
+      delete store.state.etags[trashPath]
+      delete store.state.remoteEventTypes[oldPath]
+      delete store.state.remoteEventTypes[trashPath]
+      delete store.state.uids[oldPath]
+      delete store.state.uids[trashPath]
+      delete store.state.deletedUids[oldPath]
+      delete store.state.deletedUids[trashPath]
+      delete store.state.deleteGuards[oldPath]
+      delete store.state.deleteGuards[trashPath]
+      delete store.state.conflicts[oldPath]
+      delete store.state.conflicts[trashPath]
+      for (const [path, conflict] of Object.entries(store.state.conflicts)) {
+        if (conflict.artifactPath === oldPath && path !== oldPath) delete store.state.conflicts[path]
+      }
+      return
+    }
     const storedUid = store.state.uids[oldPath]
     const uid = diskUid || (storedUid ? safeSyncUid(storedUid) : '')
     const importedId = uid.endsWith('@google.calendar') ? uid.slice(0, -'@google.calendar'.length) : ''
@@ -1633,6 +1796,7 @@ export function moveSyncMappingToTrash(oldPath: string, trashPath: string): void
     }
     if (store.state.fingerprints[oldPath]) store.state.fingerprints[trashPath] = store.state.fingerprints[oldPath]
     if (store.state.etags[oldPath]) store.state.etags[trashPath] = store.state.etags[oldPath]
+    if (eventType) store.state.remoteEventTypes[trashPath] = eventType
     if (uid) store.state.uids[trashPath] = uid
     if (store.state.deleteGuards[oldPath]) {
       store.state.deleteGuards[trashPath] = store.state.deleteGuards[oldPath]
@@ -1644,6 +1808,7 @@ export function moveSyncMappingToTrash(oldPath: string, trashPath: string): void
     delete store.map[oldPath]
     delete store.state.fingerprints[oldPath]
     delete store.state.etags[oldPath]
+    delete store.state.remoteEventTypes[oldPath]
     delete store.state.uids[oldPath]
     if (store.state.conflicts[oldPath]) {
       const conflict = store.state.conflicts[oldPath]
@@ -1669,6 +1834,7 @@ export function restoreSyncMapping(trashPath: string, restoredPath: string): voi
     delete store.map[restoredPath]
     delete store.state.fingerprints[restoredPath]
     delete store.state.etags[restoredPath]
+    delete store.state.remoteEventTypes[restoredPath]
     if (uid) store.state.uids[restoredPath] = uid
     for (const pending of Object.values(store.state.pendingInserts)) {
       if (pending.path === trashPath) pending.path = restoredPath
@@ -1679,6 +1845,7 @@ export function restoreSyncMapping(trashPath: string, restoredPath: string): voi
     delete store.state.deleteGuards[restoredPath]
     delete store.state.fingerprints[trashPath]
     delete store.state.etags[trashPath]
+    delete store.state.remoteEventTypes[trashPath]
     delete store.state.uids[trashPath]
     if (store.state.conflicts[trashPath]) {
       const conflict = store.state.conflicts[trashPath]

@@ -1,0 +1,107 @@
+/* Survey authoring follows the same quiet surfaces and controls as messages. */
+.modal:has(> .survey-composer-v2) { width:min(1100px,100%); height:min(840px,calc(100dvh - 48px)); }
+.survey-composer-v2 .survey-compose-scroll { padding:0; overflow:clip; }
+.survey-composer-v2 .survey-compose-fields { height:100%; display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:0; overflow:clip; }
+.survey-compose-main { min-width:0; min-height:0; overflow:auto; padding:24px; scrollbar-gutter:stable; overscroll-behavior:contain; }
+.survey-compose-settings { min-width:0; min-height:0; overflow:auto; padding:6px 20px 20px; border-left:1px solid var(--line); background:var(--surface-soft); overscroll-behavior:contain; }
+.survey-compose-intro > label { display:block; font-size:12px; font-weight:600; margin-bottom:8px; }
+.survey-compose-intro > label > span { margin-left:5px; color:var(--muted); font-size:11px; font-weight:400; }
+.survey-composer-v2 .survey-compose-intro > input { width:100%; font-size:21px; font-weight:650; line-height:1.5; padding:10px 0; border:0; border-bottom:1px solid var(--line); border-radius:0; background:transparent; }
+.survey-description-label { margin-top:18px; }
+.survey-compose-intro textarea { width:100%; line-height:1.6; }
+.survey-question-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:24px 0 12px; }
+.survey-question-heading h3 { margin:0; font-size:14px; }
+.survey-question-heading h3 span { color:var(--muted); font-size:12px; margin-left:5px; font-weight:400; }
+.survey-question-heading > span { color:var(--muted); font-size:11px; }
+.survey-composer-v2 .survey-compose-question { padding:16px; gap:12px; border-radius:10px; margin-bottom:14px; background:var(--surface); }
+.survey-composer-v2 .survey-compose-question > header { justify-content:initial; flex-wrap:wrap; gap:10px; }
+.survey-question-number { font-size:12px; font-weight:650; white-space:nowrap; }
+.survey-composer-v2 select { max-width:100%; border:1px solid var(--line); border-radius:6px; padding:8px 26px 8px 10px; color:var(--text); background-color:var(--surface); font:inherit; font-size:12px; }
+.survey-question-tools { margin-left:auto; display:flex; gap:2px; }
+.survey-question-tools button,.survey-option-remove { display:grid; place-items:center; min-width:28px; min-height:28px; padding:3px 5px; border:0; background:transparent; color:var(--muted); font:inherit; font-size:12px; border-radius:5px; cursor:pointer; }
+.survey-question-tools button:disabled,.survey-option-remove:disabled { opacity:.3; cursor:default; }
+.survey-composer-v2 .survey-q-title { width:100%; font-size:15px; font-weight:550; padding:10px 11px; }
+.survey-option-list { display:grid; gap:8px; }
+.survey-composer-v2 .survey-compose-option { gap:8px; }
+.survey-option-marker { flex-shrink:0; display:inline-block; width:14px; height:14px; border:1px solid var(--muted); border-radius:50%; opacity:.65; }
+.survey-option-marker.multiple { border-radius:3px; }
+.survey-free-text-badge { flex-shrink:0; font-size:10px; color:var(--muted); background:var(--surface-soft); border-radius:4px; padding:3px 5px; }
+.survey-option-actions { display:flex; flex-wrap:wrap; gap:12px; padding-left:22px; }
+.survey-option-actions button { padding:4px 0; border:0; background:transparent; color:var(--muted); font:inherit; font-size:12px; cursor:pointer; }
+.survey-option-actions button:disabled { opacity:.35; cursor:default; }
+.survey-text-answer-preview { display:flex; align-items:center; gap:8px; min-height:76px; padding:12px; background:var(--surface-soft); border:1px dashed var(--line); border-radius:6px; color:var(--muted); font-size:12px; line-height:1.6; }
+.survey-text-answer-preview svg { flex-shrink:0; }
+.survey-selection-limits { border-top:1px solid var(--line); padding-top:10px; font-size:12px; }
+.survey-selection-limits summary { cursor:pointer; }
+.survey-selection-limits summary span { margin-left:6px; color:var(--muted); font-size:11px; }
+.survey-selection-limits > div { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding-top:10px; }
+.survey-selection-limits label { display:flex; align-items:center; gap:6px; }
+.survey-selection-limits input { width:60px; }
+.survey-selection-limits > div > span { color:var(--muted); font-size:11px; }
+.survey-add-question { display:flex; align-items:center; justify-content:center; gap:6px; width:100%; min-height:42px; border:1px dashed var(--line); border-radius:8px; background:transparent; font:inherit; font-size:13px; color:var(--text); cursor:pointer; }
+.survey-setting-section { padding:18px 0; border-bottom:1px solid var(--line); }
+.survey-setting-section:last-child { border-bottom:0; }
+.survey-setting-section h3 { display:flex; align-items:center; gap:7px; margin:0 0 12px; font-size:13px; }
+.survey-setting-section h3 > span { margin-left:auto; font-size:12px; color:var(--muted); font-weight:400; }
+.survey-setting-hint { font-size:11px; color:var(--muted); line-height:1.7; margin:10px 0 0; }
+.survey-selected-people { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:10px; max-height:90px; overflow:auto; }
+.survey-selected-people button { max-width:100%; display:flex; align-items:center; gap:5px; border:1px solid var(--line); border-radius:5px; background:var(--surface); padding:4px 6px; font:inherit; font-size:11px; color:var(--text); cursor:pointer; }
+.survey-selected-people button > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.survey-selected-people svg { flex-shrink:0; }
+.survey-composer-v2 .survey-recipients { padding:0; border-radius:7px; background:var(--surface); font-size:12px; }
+.survey-composer-v2 .survey-recipients > summary { display:flex; justify-content:space-between; align-items:center; list-style:none; padding:10px; font-weight:500; }
+.survey-recipients > summary::-webkit-details-marker { display:none; }
+.survey-recipients[open] > summary svg { transform:rotate(180deg); }
+.survey-composer-v2 .survey-recipients > input { width:calc(100% - 16px); margin:0 8px 8px; font-size:12px; }
+.survey-composer-v2 .survey-recipient-groups { max-height:240px; padding:0 8px 8px; }
+.survey-composer-v2 .survey-group-check { display:flex; align-items:center; gap:7px; padding:7px 0; font-size:12px; }
+.survey-group-check > span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.survey-group-check small { font-size:10px; color:var(--muted); white-space:nowrap; }
+.survey-recipient-group { border-top:1px solid var(--line); padding-top:4px; }
+.survey-recipient-group > .survey-group-check { font-weight:600; }
+.survey-composer-v2 .survey-recipient-person { display:flex; align-items:flex-start; gap:7px; padding:6px 0 6px 10px; font-size:12px; line-height:1.4; }
+.survey-composer-v2 input[type=checkbox] { flex-shrink:0; }
+.survey-deadline-controls { display:flex; flex-wrap:wrap; gap:8px; }
+.survey-setting-label { display:grid; gap:7px; font-size:11px; margin-top:14px; }
+.survey-setting-label select { width:100%; }
+.survey-send-summary { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-right:auto; font-size:12px; color:var(--muted); }
+.survey-send-summary b { font-weight:600; color:var(--text); }
+.survey-send-summary i { font-style:normal; padding:0 4px; }
+.survey-send-summary small { flex-basis:100%; color:var(--error-text); font-size:11px; }
+.survey-composer-v2 :is(button,input,select,textarea,summary):focus-visible { outline:2px solid var(--text); outline-offset:2px; }
+.modal:has(> .survey-compose-preview) { width:min(760px,100%); height:min(760px,calc(100dvh - 48px)); overflow:clip; }
+.modal:has(> .survey-compose-preview) > .modal-head { flex-shrink:0; }
+.survey-compose-preview { display:flex; flex-direction:column; flex:1; min-height:0; }
+.survey-preview-scroll { flex:1; min-height:0; overflow:auto; padding:24px; }
+.survey-preview-scroll > h2 { margin:0 0 12px; font-size:22px; overflow-wrap:anywhere; }
+.survey-preview-meta { font-size:12px; color:var(--muted); line-height:1.7; }
+.survey-preview-question { margin-top:20px; padding:16px; border:1px solid var(--line); border-radius:8px; }
+.survey-preview-question h3 { font-size:14px; margin:0 0 6px; overflow-wrap:anywhere; }
+.survey-preview-question small { color:var(--muted); font-size:11px; }
+.survey-preview-question p { display:flex; gap:8px; align-items:center; font-size:13px; overflow-wrap:anywhere; }
+.survey-preview-question .survey-text-answer-preview { margin-top:12px; }
+.survey-compose-preview > footer { display:flex; align-items:center; gap:12px; flex-shrink:0; justify-content:space-between; padding:12px 20px; border-top:1px solid var(--line); }
+.survey-compose-preview > footer span { font-size:12px; color:var(--muted); }
+@media (hover:hover) and (pointer:fine) {
+ .survey-question-tools button:not(:disabled):hover,.survey-option-remove:not(:disabled):hover { color:var(--text); background:var(--surface-soft); }
+ .survey-option-actions button:not(:disabled):hover { color:var(--text); }
+ .survey-add-question:not(:disabled):hover { background:var(--surface-soft); }
+}
+@media (max-width:800px) {
+ .survey-composer-v2 .survey-compose-scroll { overflow:auto; }
+ .survey-composer-v2 .survey-compose-fields { height:auto; display:block; overflow:visible; }
+ .survey-compose-main { overflow:visible; padding:18px; }
+ .survey-compose-settings { overflow:visible; padding:0 18px 12px; border-left:0; border-top:1px solid var(--line); }
+ .survey-send-summary { flex-basis:100%; }
+ .survey-composer-v2 .survey-compose-question > header { gap:7px; }
+ .survey-question-tools { gap:0; }
+ .survey-composer-v2 .survey-compose-question > header select { padding-right:18px; }
+}
+@media (max-width:540px), (max-height:500px) {
+ .modal:has(> .survey-composer-v2),.modal:has(> .survey-compose-preview) { height:calc(100dvh - 24px); max-height:calc(100dvh - 24px); }
+ .modal-backdrop:has(> .modal > .survey-compose-preview) { padding:12px; }
+ .survey-preview-scroll { padding:16px; }
+ .survey-question-heading > span { display:none; }
+ .survey-composer-v2 .survey-compose-intro > input { font-size:19px; }
+ .survey-composer-v2 .survey-compose-question { padding:12px; }
+}

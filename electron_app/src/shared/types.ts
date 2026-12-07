@@ -1,4 +1,12 @@
+import type { SurveyAnswer, SurveyView, SurveyStatistics, SurveyDraft, SurveyCreated } from './survey'
+import type { NotificationExample, NotificationStyle } from './notification-style'
 export type MessageDirection = 'recv' | 'send'
+
+export interface MessageDownloadResult {
+  folder: string
+  saved: number
+  failures: { index: number; reason: string }[]
+}
 
 export interface MessageAttachment {
   name: string
@@ -8,9 +16,9 @@ export interface MessageAttachment {
   kind: 'image' | 'file'
 }
 
-export interface MessageContentBlock {
-  type: 'text' | 'image'
-  content: string
+export interface MessageRichContent {
+  html: string
+  images: string[]
 }
 
 export interface MessageReceipt {
@@ -20,21 +28,76 @@ export interface MessageReceipt {
   receivedAt: string
 }
 
+export interface MessageRecipient {
+  memberKey?: number
+  name: string
+}
+
 export interface Message {
+  archiveRef?: string
+  archiveScope?: string
+  archivedBody?: { key: number; scope: string }
   key: number
+  inOfficialInbox?: boolean
   memoId: number
+  surveyId?: number
   direction: MessageDirection
   unread: boolean
   recalled: boolean
   peer: string
+  senderKey?: number
   title: string
   whenText: string
+  scheduledFor?: string
   body: string
   filePath: string
   fileSessionId: string
   attachments: MessageAttachment[]
   linkUrl: string
   receipts: MessageReceipt[]
+  recipients?: MessageRecipient[]
+  ccRecipients?: MessageRecipient[]
+}
+
+export type MessageReadFilter = 'inbox' | 'unread' | 'read' | 'sent'
+export type MessageListFilter = 'all' | 'schedule' | 'analyzed' | 'attachment'
+
+export interface MessageCounts {
+  unread: number
+  read: number
+  sent: number
+}
+
+export interface MessagePageRequest {
+  archive?: { scope: string; id: string }
+  readFilter: MessageReadFilter
+  messageFilter: MessageListFilter
+  query: string
+  beforeKey?: number
+  limit?: number
+}
+
+export const IMPORTANT_ARCHIVE = 'important'
+export function messageArchiveScope(dbId: string, connection?: { authenticated: boolean; serverUrl: string; username: string } | null): string {
+  if (!dbId || !connection?.authenticated) return dbId
+  return JSON.stringify([dbId, connection.serverUrl, connection.username.trim().toLowerCase()])
+}
+export interface MessageArchiveFolder {
+  id: string
+  name: string
+  items: { key: number; direction: MessageDirection; sequence: number; ref?: string }[]
+}
+export interface MessageArchiveSelection {
+  folderIds: string[]
+  previous?: string[]
+  newFolderName?: string
+}
+
+export interface MessagePage {
+  messages: Message[]
+  counts: MessageCounts
+  hasMore: boolean
+  nextBeforeKey?: number
 }
 
 export interface CalendarEvent {
@@ -85,11 +148,40 @@ export interface WindowBounds {
   height: number
 }
 
-export interface AppConfig {
+export const WORK_LINK_DESCRIPTION_LIMIT = 500
+
+export interface WorkLinkInput {
+  id?: string
+  title: string
+  url: string
+  description?: string
+  icon?: import('./work-links').WorkLinkIcon
+  color?: import('./work-links').WorkLinkColor
+}
+
+export interface WorkLink extends WorkLinkInput {
+  id: string
+  ownerId: string
+  ownerName: string
+  version: number
+}
+
+export interface WorkLinksCollection {
+  links: WorkLink[]
+  revision: number
+  layout: import('./work-links').WorkLinksLayout
+}
+
+export type WorkLinkChange =
+  | (WorkLinkInput & { action: 'create'; requestId: string })
+  | (WorkLinkInput & { action: 'edit'; id: string; version: number })
+  | { action: 'remove'; id: string; version: number }
+  | { action: 'arrange'; layout: WorkLinksCollection['layout']; revision: number; moves: {id:string; before:string | null}[] }
+
+export interface AppConfig extends NotificationStyle {
   dbPath: string
   eventDir: string
   refreshSeconds: number
-  recentLimit: number
   autoSaveAttachments: boolean
   attachmentSaveDir: string
   attachmentAutoSaveLastMessageKey: number
@@ -99,7 +191,12 @@ export interface AppConfig {
   uiTheme: 'light' | 'dark'
   uiFontFamily: 'coolcalendar' | 'malgun' | 'system'
   uiFontScale: number
+  messageDensity: 'comfortable' | 'compact'
+  memoNotifications: boolean
   mainBounds?: WindowBounds
+  mainMaximized?: boolean
+  overlayEnabled: boolean
+  messageAnalysisEnabled: boolean
   overlayBounds?: WindowBounds
   overlayTheme: 'navy' | 'black' | 'glass'
   overlayOpacity: number
@@ -109,6 +206,7 @@ export interface AppConfig {
   aiAutoEnabled: boolean
   aiEventSuggestionPopup: boolean
   aiLastProcessedMessageKey: number
+  aiProcessingCursors: Record<string, number>
   googleCalendarEnabled: boolean
   googleCalendarId: string
   googleCredentialsPath: string
@@ -136,7 +234,24 @@ export interface MessengerGroup {
   memberKeys: number[]
 }
 
+export interface MessengerAccount {
+  host: string
+  officeId: string
+}
+
+export interface MessengerLoginInput extends MessengerAccount {
+  rememberPassword?: boolean
+  useSavedPassword?: boolean
+  password: string
+  remember: boolean
+}
+
 export interface MessengerDirectory {
+  hasSavedPassword?: boolean
+  account?: MessengerAccount
+  accountActive?: boolean
+  mailboxLocked?: boolean
+  currentUserKey?: number
   connected: boolean
   syncing: boolean
   groups: MessengerGroup[]
@@ -146,8 +261,9 @@ export interface MessengerDirectory {
 }
 
 export interface AppSnapshot {
-  config: AppConfig
+  config: RendererConfig
   messages: Message[]
+  messageCounts?: MessageCounts
   events: CalendarEvent[]
   analyses: Record<number, MessageAnalysis>
   aiEventSuggestions: AiEventSuggestion[]
@@ -157,9 +273,18 @@ export interface AppSnapshot {
 }
 
 export interface OverlaySnapshot {
-  config: AppConfig
+  config: RendererConfig
   events: CalendarEvent[]
   eventError?: string
+}
+
+export type ConfigSecret = 'openaiApiKey' | 'googleOauthClientSecret'
+
+export interface RendererConfig extends AppConfig {
+  openaiApiKey: ''
+  googleOauthClientSecret: ''
+  hasOpenaiApiKey: boolean
+  hasGoogleOauthClientSecret: boolean
 }
 
 export interface EventInput {
@@ -187,7 +312,14 @@ export interface MarkReadResult {
   alreadyRead: boolean
 }
 
+export interface MessageComposeAsset { id: string; name: string; size: number; dataUrl?: string }
+export interface MessageEmoticonPack { id: string; label: string; cover: string }
+export interface MessageEmoticon { id: string; label: string; dataUrl: string }
+
 export interface SendMessageInput {
+  scheduledFor?: string
+  richBody?: import('./school').RichNode
+  attachmentIds?: string[]
   recipientKeys: number[]
   title: string
   body: string
@@ -195,6 +327,7 @@ export interface SendMessageInput {
 }
 
 export interface SendMessageResult {
+  scheduledFor?: string
   sent: boolean
   memoId: number
   recipientCount: number
@@ -213,13 +346,40 @@ export interface RecallMessageResult {
   recalledAt: string
 }
 
-export type AppEventName = 'data-changed' | 'directory-changed' | 'calendar-changed' | 'sync-status' | 'overlay-visibility'
+export type AppEventName = 'composer-changed' | 'composer-close-request' | 'composer-directory' | 'composer-sent' | 'data-changed' | 'directory-changed' | 'calendar-changed' | 'sync-status' | 'overlay-visibility' | 'open-inbox' | 'attachment-paths-changed' | 'mail-archives-changed'
+
+export interface AppUpdateState {
+  phase: 'development' | 'unconfigured' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'installing' | 'error'
+  installed: string
+  version?: string
+  message?: string
+}
 
 export interface CoolCalendarApi {
+  drafts: import('./message-drafts').MessageDraftApi
+  testNotification: (kind: NotificationExample, style: NotificationStyle) => Promise<void>
+  updateNotificationTest: (kind: NotificationExample | null, style?: NotificationStyle) => Promise<void>
+  updates: {
+    status(): Promise<AppUpdateState>
+    check(): Promise<void>
+    install(): Promise<void>
+    onChange(callback: (state: AppUpdateState) => void): () => void
+  }
+  school: import('./school').SchoolApi
+  workLinks: {
+    localLinks: () => Promise<WorkLinkInput[]>
+    getCollection: (scope:string) => Promise<WorkLinksCollection>
+    change: (scope:string, change:WorkLinkChange) => Promise<WorkLinksCollection>
+  }
   getSnapshot: () => Promise<AppSnapshot>
   getOverlaySnapshot: () => Promise<OverlaySnapshot>
   refresh: () => Promise<AppSnapshot>
-  saveConfig: (patch: Partial<AppConfig>) => Promise<AppConfig>
+  getMessagePage: (request: MessagePageRequest) => Promise<MessagePage>
+  getMessageArchives: (scope: string) => Promise<MessageArchiveFolder[]>
+  getArchivedMailboxes: () => Promise<{id:string; label:string}[]>
+  saveMessageArchives: (scope: string, key: number, direction: MessageDirection, selection: MessageArchiveSelection) => Promise<MessageArchiveFolder[]>
+  getSurveyMessages: () => Promise<Message[]>
+  saveConfig: (patch: Partial<AppConfig>) => Promise<RendererConfig>
   choosePath: (kind: 'db' | 'eventDir' | 'attachmentDir' | 'credentials') => Promise<string>
   saveEvent: (input: EventInput) => Promise<CalendarEvent>
   trashEvent: (filePath: string) => Promise<boolean>
@@ -227,8 +387,18 @@ export interface CoolCalendarApi {
   restoreEvent: (filePath: string) => Promise<CalendarEvent | null>
   deleteForever: (filePath: string) => Promise<boolean>
   setCompleted: (filePath: string, completed: boolean) => Promise<void>
-  loginCoolMessenger: () => Promise<void>
+  loginCoolMessenger: (input: MessengerLoginInput) => Promise<void>
+  logoutCoolMessenger: () => Promise<void>
+  downloadMessageAttachment: (messageKey: number, index: number) => Promise<string>
+  downloadMessageAttachments: (messageKey: number, direction: MessageDirection, indices?: number[]) => Promise<MessageDownloadResult | null>
+  getMessageAttachmentPaths: (messageKey: number, direction: MessageDirection) => Promise<string[]>
   markMessageRead: (messageKey: number) => Promise<MarkReadResult>
+  chooseMessageAssets: (kind: 'image' | 'file') => Promise<MessageComposeAsset[]>
+  listMessageEmoticonPacks: () => Promise<MessageEmoticonPack[]>
+  getMessageEmoticons: (pack: string) => Promise<MessageEmoticon[]>
+  getRecentMessageEmoticons: (ids: string[]) => Promise<MessageEmoticon[]>
+  prepareMessageEmoticon: (id: string) => Promise<MessageComposeAsset>
+  discardMessageAssets: (ids: string[]) => Promise<void>
   sendMessage: (input: SendMessageInput) => Promise<SendMessageResult>
   recallMessage: (input: RecallMessageInput) => Promise<RecallMessageResult>
   analyzeMessage: (messageKey: number) => Promise<MessageAnalysis>
@@ -239,7 +409,16 @@ export interface CoolCalendarApi {
   showMain: () => Promise<void>
   openExternal: (target: string) => Promise<void>
   showItemInFolder: (target: string) => Promise<void>
-  getMessageContent: (messageKey: number) => Promise<MessageContentBlock[]>
+  createSurvey: (input:SurveyDraft) => Promise<SurveyCreated>
+  getSurvey: (messageKey:number,direction:MessageDirection) => Promise<SurveyView>
+  replySurvey: (messageKey:number,answers:SurveyAnswer[]) => Promise<SurveyView>
+  cancelSurveyReply: (messageKey:number) => Promise<SurveyView>
+  surveyStatistics: (messageKey:number,direction:MessageDirection) => Promise<SurveyStatistics>
+  getMessageContent: (messageKey: number, direction?: MessageDirection, archiveScope?: string) => Promise<MessageRichContent>
+  previewReceivedMessage: () => Promise<Uint8Array>
+  listMessagePrinters: () => Promise<{ name: string; label: string }[]>
+  printReceivedMessage: (printer: string | null) => Promise<boolean>
+  saveMessagePrintPdf: (title: string, pdf: Uint8Array) => Promise<boolean>
   setUiZoom: (scale: number) => void
   windowAction: (action: 'minimize' | 'maximize' | 'close') => Promise<void>
   on: (event: AppEventName, callback: (payload: unknown) => void) => () => void

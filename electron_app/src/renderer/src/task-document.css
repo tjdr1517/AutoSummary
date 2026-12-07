@@ -1,0 +1,49 @@
+.document-picker,.document-detail { display:grid; gap:10px; align-items:start; justify-items:start; padding:16px; border:1px solid var(--line); border-radius:8px }
+.document-picker h4,.document-detail h3 { margin:0; font-size:14px }
+.document-picker small,.document-detail>span { color:var(--muted); font-size:12px }
+.document-choices,.document-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+.document-filename { border:0; background:transparent; color:var(--accent); cursor:pointer; text-align:left; padding:0 }
+.document-open p,.document-actions p,.document-picker p[role=alert] { color:#ab382d; margin:0; font-size:13px }
+.modal:has(>.task-document-editor) { width:min(1240px,100%); height:calc(100dvh - 48px); max-height:calc(100dvh - 48px) }
+.task-document-editor { flex:1; min-height:0; min-width:0; overflow:auto; position:relative; background:#eef0f2; color:#283237; color-scheme:light }
+.task-document-editor>p { padding:16px }
+.document-actions { flex-shrink:0; padding:10px 18px; justify-content:flex-end; border-top:1px solid var(--line) }
+.document-state { margin-right:auto; font-size:12px; color:var(--muted) }
+.document-state:empty { display:none }
+.document-name input[aria-invalid=true] { border-color:#ab382d }
+.document-picker .document-filename { display:flex; align-items:center; gap:8px; width:100%; min-width:0; padding:9px 12px; background:var(--panel); border:1px solid var(--line); border-radius:6px }
+.document-filename svg,.document-filename span { flex:none }
+.document-filename strong { flex:1; overflow-wrap:anywhere; color:var(--text); font-weight:600 }
+.document-actions p { flex:1 }
+.document-name { margin-right:auto; display:flex; align-items:center; gap:5px; font-size:12px }
+.document-name input { width:clamp(100px,18vw,220px); padding:5px; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:4px }
+.task-editor .task-editor-kind:has(input[name=task-kind]) { display:grid; grid-template-columns:repeat(auto-fit,minmax(108px,1fr)) }
+.word-document-frame { display:block; width:100%; height:100%; border:0; background:#fff }
+.word-editor-opening { position:absolute; inset:0; display:grid; place-items:center; background:#fff }
+.word-editor-opening .spinner { box-sizing:border-box; width:24px; height:24px; border:2px solid #dbe2ea; border-top-color:#526883 }
+.hangul-document { height:100%; display:flex; flex-direction:column; color:#263245; font-family:"Malgun Gothic",sans-serif; font-size:13px }
+.hangul-toolbar,.hangul-pages,.hangul-tools { display:flex; align-items:center; gap:4px }
+.hangul-toolbar { flex-wrap:wrap; flex-shrink:0; padding:7px 12px; border-bottom:1px solid #d4dae1; background:#fff }
+.hangul-tools { padding-right:8px; margin-right:4px; border-right:1px solid #dce1e7 }
+.hangul-tools:last-child { border:0 }
+.hangul-toolbar button,.hangul-toolbar select,.hangul-pages button { width:auto; min-width:30px; height:30px; min-height:0; padding:3px 7px; border:1px solid transparent; background:#fff; color:#263245; border-radius:4px; font:inherit; cursor:pointer }
+.hangul-toolbar select { padding-right:6px; border-color:#cbd2db }
+.hangul-toolbar button:hover,.hangul-pages button:hover { background:#f0f3f6 }
+.hangul-toolbar button[aria-pressed=true],.hangul-toolbar button[aria-expanded=true] { background:#e3edfc; color:#193e77; border-color:#bbceed }
+.hangul-toolbar button:disabled,.hangul-pages button:disabled { opacity:.35; cursor:default }
+.hangul-toolbar .hangul-bold { font-weight:750 }.hangul-toolbar .hangul-italic { font-family:Georgia,serif;font-style:italic }.hangul-toolbar .hangul-underline { text-decoration:underline }
+.hangul-color { display:grid; justify-items:center; font-weight:650; line-height:1; cursor:pointer }
+.hangul-color input { width:20px; height:9px; padding:0; border:0; cursor:pointer }
+.hangul-color input::-webkit-color-swatch-wrapper { padding:1px }
+.hangul-table-options input { width:3.7em; color:#263245; background:#fff; border:1px solid #cbd2db; border-radius:3px; padding:3px }
+.hangul-paper-area { flex:1; min-height:0; overflow:auto; padding:22px; background:#e9ecf0 }
+.hangul-paper { position:relative; width:min(794px,100%); margin:0 auto; background:#fff; box-shadow:0 1px 5px #26364c35 }
+.hangul-paper.editable { cursor:text; touch-action:none; user-select:none }
+.hangul-paper img { display:block; width:100%; height:auto; pointer-events:none }
+.hangul-selection,.hangul-caret,.hangul-typing,.hangul-preedit { position:absolute; pointer-events:none }
+.hangul-selection { background:#4488da55 }
+.hangul-caret { background:#214c82 }
+.hangul-typing { margin:0; padding:0; opacity:0; resize:none; overflow:hidden; border:0; min-height:0; min-width:0 }
+.hangul-preedit { background:white; border-bottom:1px solid #214c82; line-height:1; white-space:pre }
+.hangul-pages { justify-content:center; border-top:1px solid #d4dae1; background:#fff; font-size:12px; font-variant-numeric:tabular-nums }
+.hangul-pages button { font-size:20px }

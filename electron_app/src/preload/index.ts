@@ -2,9 +2,58 @@ import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { AppConfig, AppEventName, CoolCalendarApi, EventInput } from '../shared/types'
 
 const api: CoolCalendarApi = {
+  drafts: {
+    open: (scope, request) => ipcRenderer.invoke('composer:open', scope, request),
+    list: scope => ipcRenderer.invoke('composer:list', scope),
+    remove: (scope, id) => ipcRenderer.invoke('composer:remove', scope, id),
+    load: () => ipcRenderer.invoke('composer:load'),
+    save: draft => ipcRenderer.invoke('composer:save', draft),
+    close: () => ipcRenderer.invoke('composer:close'),
+    pin: value => ipcRenderer.invoke('composer:pin', value)
+  },
+  testNotification: (kind, style) => ipcRenderer.invoke('notification:test', kind, style),
+  updateNotificationTest: (kind, style) => ipcRenderer.invoke('notification:test-update', kind, style),
+  updates: {
+    status: () => ipcRenderer.invoke('updates:status'),
+    check: () => ipcRenderer.invoke('updates:check'),
+    install: () => ipcRenderer.invoke('updates:install'),
+    onChange: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, state: import('../shared/types').AppUpdateState): void => callback(state)
+      ipcRenderer.on('updates:changed', listener)
+      return () => ipcRenderer.removeListener('updates:changed', listener)
+    }
+  },
+  school: {
+    onChanged: (callback) => { const listener = (_event: Electron.IpcRendererEvent, live: boolean): void => callback(live); ipcRenderer.on('school:changed', listener); return () => ipcRenderer.removeListener('school:changed', listener) },
+    onAnnouncement: (callback) => { const listener=(_event:Electron.IpcRendererEvent,id:string):void=>callback(id);ipcRenderer.on('school:announcement',listener);return()=>ipcRenderer.removeListener('school:announcement',listener) },
+    onNotification: (callback) => { const listener=(_event:Electron.IpcRendererEvent,target:import('../shared/school').SchoolNotificationTarget):void=>callback(target);ipcRenderer.on('school:notification',listener);return()=>ipcRenderer.removeListener('school:notification',listener) },
+    connection: () => ipcRenderer.invoke('school:connection'),
+    discover: () => ipcRenderer.invoke('school:discover'),
+    login: (input) => ipcRenderer.invoke('school:login', input),
+    logout: () => ipcRenderer.invoke('school:logout'),
+    request: (action, input) => ipcRenderer.invoke('school:request', action, input),
+    uploadNoticeImage: (channelId) => ipcRenderer.invoke('school:upload-notice-image', channelId),
+    noticeImage: (fileId) => ipcRenderer.invoke('school:notice-image', fileId),
+    uploadChannel: (channelId) => ipcRenderer.invoke('school:upload-channel', channelId),
+    downloadChannel: (fileId, name) => ipcRenderer.invoke('school:download-channel', fileId, name),
+    upload: (taskId, conversationId) => ipcRenderer.invoke('school:upload', taskId, conversationId),
+    chooseTaskFiles: (limit) => ipcRenderer.invoke('school:choose-task-files', limit),
+    sendTaskFile: (id, taskId, conversationId) => ipcRenderer.invoke('school:send-task-file', id, taskId, conversationId),
+    discardTaskFiles: (ids) => ipcRenderer.invoke('school:discard-task-files', ids),
+    download: (fileId, name) => ipcRenderer.invoke('school:download', fileId, name)
+  },
+  workLinks: {
+    localLinks: () => ipcRenderer.invoke('work-links:local'),
+    getCollection: scope => ipcRenderer.invoke('work-links:collection',scope),
+    change: (scope,change) => ipcRenderer.invoke('work-links:change',scope,change)
+  },
   getSnapshot: () => ipcRenderer.invoke('app:get-snapshot'),
   getOverlaySnapshot: () => ipcRenderer.invoke('app:get-overlay-snapshot'),
   refresh: () => ipcRenderer.invoke('app:refresh'),
+  getMessagePage: (request) => ipcRenderer.invoke('message:page', request),
+  getMessageArchives: scope => ipcRenderer.invoke('message:archives', scope),
+  getArchivedMailboxes: () => ipcRenderer.invoke('message:archived-mailboxes'),
+  saveMessageArchives: (scope, key, direction, selection) => ipcRenderer.invoke('message:archive-save', scope, key, direction, selection),
   saveConfig: (patch: Partial<AppConfig>) => ipcRenderer.invoke('config:save', patch),
   choosePath: (kind) => ipcRenderer.invoke('dialog:choose-path', kind),
   saveEvent: (input: EventInput) => ipcRenderer.invoke('event:save', input),
@@ -13,8 +62,18 @@ const api: CoolCalendarApi = {
   restoreEvent: (filePath) => ipcRenderer.invoke('event:restore', filePath),
   deleteForever: (filePath) => ipcRenderer.invoke('event:delete-forever', filePath),
   setCompleted: (filePath, completed) => ipcRenderer.invoke('event:set-completed', filePath, completed),
-  loginCoolMessenger: () => ipcRenderer.invoke('messenger:login'),
+  loginCoolMessenger: (input) => ipcRenderer.invoke('messenger:login', input),
+  logoutCoolMessenger: () => ipcRenderer.invoke('messenger:logout'),
+  downloadMessageAttachment: (key, index) => ipcRenderer.invoke('message:download-attachment', key, index),
+  downloadMessageAttachments: (key, direction, indices) => ipcRenderer.invoke('message:download-attachments', key, direction, indices),
+  getMessageAttachmentPaths: (key, direction) => ipcRenderer.invoke('message:attachment-paths', key, direction),
   markMessageRead: (messageKey) => ipcRenderer.invoke('message:mark-read', messageKey),
+  chooseMessageAssets: (kind) => ipcRenderer.invoke('message:choose-assets', kind),
+  listMessageEmoticonPacks: () => ipcRenderer.invoke('message:emoticon-packs'),
+  getMessageEmoticons: pack => ipcRenderer.invoke('message:emoticons', pack),
+  getRecentMessageEmoticons: ids => ipcRenderer.invoke('message:recent-emoticons', ids),
+  prepareMessageEmoticon: id => ipcRenderer.invoke('message:prepare-emoticon', id),
+  discardMessageAssets: (ids) => ipcRenderer.invoke('message:discard-assets', ids),
   sendMessage: (input) => ipcRenderer.invoke('message:send', input),
   recallMessage: (input) => ipcRenderer.invoke('message:recall', input),
   analyzeMessage: (messageKey) => ipcRenderer.invoke('ai:analyze', messageKey),
@@ -25,7 +84,17 @@ const api: CoolCalendarApi = {
   showMain: () => ipcRenderer.invoke('window:show-main'),
   openExternal: (target) => ipcRenderer.invoke('shell:open', target),
   showItemInFolder: (target) => ipcRenderer.invoke('shell:show-item', target),
-  getMessageContent: (messageKey) => ipcRenderer.invoke('message:content', messageKey),
+  getSurveyMessages: () => ipcRenderer.invoke('survey:messages'),
+  createSurvey: input => ipcRenderer.invoke('survey:create',input),
+  getSurvey: (key,direction) => ipcRenderer.invoke('survey:get',key,direction),
+  replySurvey: (key,answers) => ipcRenderer.invoke('survey:reply',key,answers),
+  cancelSurveyReply: key => ipcRenderer.invoke('survey:cancel-reply',key),
+  surveyStatistics: (key,direction) => ipcRenderer.invoke('survey:statistics',key,direction),
+  getMessageContent: (messageKey, direction, scope) => ipcRenderer.invoke('message:content', messageKey, direction, scope),
+  previewReceivedMessage: () => ipcRenderer.invoke('message:print-preview'),
+  listMessagePrinters: () => ipcRenderer.invoke('message:printers'),
+  printReceivedMessage: printer => ipcRenderer.invoke('message:print', printer),
+  saveMessagePrintPdf: (title, pdf) => ipcRenderer.invoke('message:save-print-pdf', title, pdf),
   setUiZoom: (scale) => webFrame.setZoomFactor(Math.min(1.35, Math.max(0.9, scale))),
   windowAction: (action) => ipcRenderer.invoke('window:action', action),
   on: (event: AppEventName, callback: (payload: unknown) => void) => {

@@ -1,0 +1,56 @@
+.default-channel-options {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.default-channel-options legend { padding: 0; margin-bottom: 8px; font-weight: 650; }
+.default-channel-rows {
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.default-channel-options .default-channel-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  margin: 0;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+.default-channel-row + .default-channel-row { border-top: 1px solid var(--line); }
+.default-channel-row strong { display: block; font-size: 14px; color: var(--text); }
+.default-channel-row small { display: block; margin-top: 3px; font-size: 12px; font-weight: 400; line-height: 1.5; color: var(--muted); }
+.default-channel-row:has(input:enabled):hover { background: color-mix(in srgb, var(--accent) 4%, var(--surface)); }
+.default-channel-row input { position: absolute; opacity: 0; }
+.default-channel-switch {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 36px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--muted);
+  border-radius: 12px;
+  background: var(--muted);
+}
+.default-channel-switch::after {
+  content: '';
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+}
+.default-channel-row input:checked + .default-channel-switch { background: var(--accent); border-color: var(--accent); }
+.default-channel-row input:checked + .default-channel-switch::after { transform: translateX(14px); }
+.default-channel-row input:focus-visible + .default-channel-switch { outline: 2px solid var(--accent); outline-offset: 3px; }
+.default-channel-options .default-channel-row:has(input:disabled) { cursor: default; }
+.default-channel-row:has(input:disabled) strong { color: var(--muted); }
+.default-channel-row input:disabled + .default-channel-switch { opacity: .45; }
+@media (forced-colors: active) {
+  .default-channel-row input { position: static; opacity: 1; }
+  .default-channel-switch { display: none; }
+}

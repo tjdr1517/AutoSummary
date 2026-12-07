@@ -1,0 +1,13 @@
+.time-picker-preview { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.time-picker-period { display:flex; gap:4px; padding:3px; background:var(--surface-soft); border-radius:8px; margin-top:12px; }
+.time-picker-period button { flex:1; }
+.time-picker-label { display:flex; justify-content:space-between; margin:12px 0 5px; font-size:12px; color:var(--muted); }
+.time-picker-label span { font-size:10px; }
+.time-picker-options { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:4px; }
+.time-picker-options button { font-variant-numeric:tabular-nums; }
+.time-picker-popover button[aria-pressed="true"] { background:var(--text); color:var(--surface); font-weight:600; }
+.time-picker-footer { display:flex; justify-content:flex-end; gap:6px; border-top:1px solid var(--line); margin-top:14px; padding-top:10px; }
+.time-picker-footer button { padding:4px 10px; font-size:12px; }
+.time-picker-footer button:first-child:not(:nth-last-child(2)) { margin-right:auto; }
+.time-picker-footer .time-picker-apply { background:var(--text); color:var(--surface); }
+@media(hover:hover) { .time-picker-popover button[aria-pressed="true"]:hover,.time-picker-popover .time-picker-apply:hover { background:var(--text); color:var(--surface); opacity:.85; } }

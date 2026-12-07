@@ -1,0 +1,3 @@
+/* Message, file, header and composer styling is shared with individual task conversations. */
+.task-broadcast-board { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
+.task-broadcast-board > .work-detail { flex:1; min-height:0; }

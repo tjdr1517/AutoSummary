@@ -1,0 +1,57 @@
+.message-attachments { container-type: inline-size; padding: 14px 0 4px; }
+.message-file-group { position: relative; }
+.message-file-download-all {
+  position: absolute; inset-inline-end: 0; inset-block-start: 0; display: inline-flex; align-items: center; gap: 5px;
+  min-height: 30px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.message-file-download-all:disabled { color: var(--muted); cursor: default; }
+.message-download-result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; color: var(--muted-bright); font-size: 12px; }
+.message-download-result button { border: 0; padding: 2px 0; background: transparent; color: var(--hub-purple, var(--accent)); font: inherit; text-decoration: underline; cursor: pointer; }
+.message-file-list > summary {
+  display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 30px; padding: 4px 0;
+  color: var(--text); font-size: 13px; font-weight: 650; cursor: pointer; list-style: none;
+}
+.message-file-list > summary::-webkit-details-marker { display: none; }
+.message-file-list > summary span { color: var(--muted-bright); font-weight: 500; }
+.message-file-list > summary svg { color: var(--muted); transform: rotate(-90deg); }
+.message-file-list[open] > summary svg { transform: none; }
+.message-file-list ul {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px 10px; margin: 7px 0 0; padding: 0; list-style: none;
+}
+.message-file-list li { min-width: 0; display: flex; flex-direction: column; }
+@container (min-width: 720px) {
+  .message-file-list ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.attachment-file {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr) 18px; align-items: center; gap: 10px;
+  flex: 1; width: 100%; min-height: 56px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--surface); text-align: start; cursor: pointer;
+}
+.attachment-file:disabled { cursor: default; }
+.attachment-file:focus-visible { outline-offset: 1px; }
+.message-file-type {
+  --file-ink: var(--muted-bright);
+  display: grid; place-items: center; width: 34px; height: 36px; border-radius: 7px;
+  color: var(--file-ink); background: color-mix(in srgb, var(--file-ink) 10%, var(--surface));
+}
+.message-file-type[data-color="document"] { --file-ink: var(--accent); }
+.message-file-type[data-color="sheet"] { --file-ink: var(--success); }
+.message-file-type[data-color="pdf"] { --file-ink: var(--danger); }
+.message-file-type[data-color="slides"] { --file-ink: var(--amber); }
+.message-file-type[data-color="image"] { --file-ink: var(--violet); }
+.message-file-copy { min-width: 0; display: grid; gap: 2px; }
+.message-file-name { font-size: 13px; font-weight: 600; line-height: 1.45; word-break: keep-all; overflow-wrap: anywhere; white-space: normal; }
+.message-file-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 5px; font-size: 11px; line-height: 1.45; color: var(--muted-bright); }
+.message-file-meta > span + span::before { content: '·'; margin-right: 5px; color: var(--muted); }
+.attachment-file:enabled .message-file-status { color: var(--hub-purple, var(--accent)); }
+.message-file-action { display: grid; place-items: center; color: var(--muted); }
+.message-attachment-link { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; border: 0; background: transparent; color: var(--hub-purple, var(--accent)); padding: 6px 0; cursor: pointer; }
+.message-file-group + .message-attachment-link { margin-top: 6px; }
+.message-file-error { margin: 4px 0 0; padding-inline: 4px; color: var(--error-text); font-size: 12px; overflow-wrap: anywhere; }
+@media (hover: hover) {
+  .message-file-download-all:enabled:hover { border-color: var(--line-strong); background: var(--surface-soft); }
+  .attachment-file:enabled:hover { border-color: var(--line-strong); background: var(--surface-soft); }
+  .attachment-file:enabled:hover .message-file-action { color: var(--text); }
+  .message-attachment-link:hover { text-decoration: underline; }
+}

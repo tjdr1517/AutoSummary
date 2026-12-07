@@ -1,0 +1,18 @@
+.assignment-menu { position: relative; display: inline-flex; }
+.assignment-options {
+  position: fixed; inset: auto; top: anchor(bottom); right: anchor(right); position-try-fallbacks: flip-block;
+  margin: 3px 0; padding: 4px; min-width: 150px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel); color: var(--text); box-shadow: var(--shadow);
+}
+.assignment-options > button { display: flex; justify-content: start; align-items: center; gap: 6px; width: 100%; padding: 7px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--text); cursor: pointer; text-align: left; font: inherit; }
+.assignment-options > button:hover { background: var(--surface-soft); }
+.task-board-entry > .assignment-menu { position: absolute; right: 6px; bottom: 6px; }
+.correction-link { position: relative; padding: 5px 0; border: 0; background: transparent; color: var(--hub-purple); font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+.correction-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.task-correction-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; flex: none; padding: 0 22px 4px; }
+.task-correction-strip > span { max-width: 100%; overflow-wrap: anywhere; color: var(--muted-bright); font-size: 13px; }
+.correction-form { display: grid; gap: 16px; }
+.correction-form label { display: grid; gap: 6px; font-weight: 600; }
+.correction-form :is(select,textarea) { min-width: 0; width: 100%; padding: 8px 10px; font: inherit; font-weight: 400; color: var(--text); border: 1px solid var(--line-strong); background-color: var(--panel); border-radius: 6px; }
+.correction-form p { margin: 0; line-height: 1.6; color: var(--muted-bright); }
+.correction-summary { display: grid; gap: 4px; padding: 12px; border-radius: 6px; background: var(--surface-soft); overflow-wrap: anywhere; }

@@ -1,0 +1,18 @@
+.task-pending-files { display: grid; gap: 6px; padding: 8px 0; max-height: 160px; overflow: auto; }
+.task-pending-files > div { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); }
+.task-pending-files > div > span { flex: 1; min-width: 0; }
+.task-pending-files b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.task-pending-files small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.task-pending-files button { display: grid; place-items: center; width: 28px; height: 28px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.task-attachment-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.task-attachment-picker small { color: var(--muted); font-size: 12px; }
+.task-reply-toolbar .task-send-button { display: inline-flex; align-items: center; gap: 6px; width: auto; min-width: 36px; padding: 7px 11px; }
+.task-my-submission-status { display: flex; flex-direction: column; gap: 5px; padding: 12px 14px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
+.task-my-submission-status span { color: var(--muted); font-size: 12px; }
+.task-composer-feedback { margin: 0 0 8px; font-size: 13px; line-height: 1.5; color: var(--text); }
+.task-composer-feedback[role=alert] { color: var(--danger); }
+.task-reply-toolbar .task-attach-button { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+@media (max-height: 700px) {
+  .task-pending-files { max-height: 90px; }
+  .hub-task-detail.slack-task-detail.task-page .work-detail { padding-top: 16px; padding-bottom: 16px; }
+}
