@@ -129,7 +129,17 @@
 .compact-channel-header .channel-title-button svg { transform: none; }
 .compact-channel-header .channel-heading p { margin-top: 1px; font-size: 12px; line-height: 1.5; }
 .channel-favorite { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
-.compact-channel-header .channel-header-actions { gap: 4px; }
+.channel-header.compact-channel-header { flex-wrap: wrap; row-gap: 6px; }
+.compact-channel-header .channel-heading { flex-basis: 150px; }
+.compact-channel-header .channel-header-actions { flex-wrap: wrap; max-width: 100%; gap: 6px; }
+.channel-alert-mode { position: relative; display: inline-flex; align-items: center; color: var(--hub-purple); }
+.channel-alert-mode svg { position: absolute; left: 10px; pointer-events: none; }
+.channel-alert-mode select { height: 34px; min-height: 34px; padding: 4px 9px 4px 32px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.channel-alert-mode[data-mode="off"] { color: var(--muted); }
+.channel-header-actions .channel-header-button { min-height: 34px; border-radius: 8px; }
+.channel-header-actions .channel-header-button b { padding: 1px 5px; border-radius: 5px; background: var(--surface-hover); }
+.channel-header-actions .channel-more-trigger { width: 34px; }
+.channel-header-actions :focus-visible { outline: 2px solid var(--hub-purple); outline-offset: 2px; }
 .channel-header-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-bright); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }
 .channel-header-button b { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .channel-offline { color: var(--muted); font-size: 12px; }
@@ -143,16 +153,14 @@
 .channel-toolbar .channel-work-tabs { min-width: 0; flex: 1; flex-shrink: 1; gap: 22px; padding: 0; border: 0; }
 .channel-toolbar .channel-work-tabs button { min-height: 38px; padding: 8px 0; font-size: 13px; }
 .channel-toolbar .channel-work-tabs button.active { border-bottom-width: 2px; }
-.channel-global-search { display: inline-flex; align-items: center; align-self: center; flex-shrink: 0; gap: 5px; min-height: 28px; margin-left: 16px; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
 @media (hover: hover) {
-  .channel-header-button:hover, .channel-favorite:hover, .channel-global-search:hover, .channel-header-menu button:hover { background: var(--surface-hover); color: var(--text); }
+  .channel-header-button:hover, .channel-favorite:hover, .channel-header-menu button:hover { background: var(--surface-hover); color: var(--text); }
 }
 @media (max-width: 800px) {
   .channel-header.compact-channel-header { padding: 10px 16px 6px; gap: 8px; }
-  .compact-channel-header .channel-header-button > span { display: none; }
+  .compact-channel-header .channel-header-actions { gap: 3px; }
   .channel-toolbar { padding: 0 16px; }
   .channel-toolbar .channel-work-tabs { gap: 16px; }
-  .channel-global-search { margin-left: 8px; }
 }
 .channel-message { padding: 13px 24px; }
 .channel-message-body b { font-size: 14px; }

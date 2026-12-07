@@ -5,6 +5,7 @@ import { Modal } from './components'
 import { schoolError, type SchoolState } from './school-hooks'
 import { WorkIcon } from './work-icons'
 import { ChannelSettings, type ChannelSettingsTab } from './ChannelSettings'
+import type { ChannelAlertMode } from './school-notifications'
 import { ParticipantProfile } from './SchoolProfiles'
 
 export function ChannelJump({ channels, onOpen, onClose }: { channels: SchoolChannel[]; onOpen: (id: string) => void; onClose: () => void }): React.JSX.Element {
@@ -16,7 +17,8 @@ export function ChannelJump({ channels, onOpen, onClose }: { channels: SchoolCha
   return <Modal title="대화방 바로 가기" subtitle="채널이나 개인 대화 이름을 입력하세요." onClose={onClose}><div className="channel-jump"><input data-autofocus role="combobox" aria-label="이동할 대화방" aria-expanded="true" aria-controls="channel-jump-results" aria-activedescendant={matches.length ? `channel-jump-${selected}` : undefined} value={query} onChange={e => { setQuery(e.target.value); setIndex(0) }} placeholder="예: 교무기획부, 김서연" onKeyDown={e => { if(e.nativeEvent.isComposing || e.keyCode===229) return; if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();setIndex(matches.length ? (selected+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length : 0)}else if(e.key==='Enter'){e.preventDefault();if(matches[selected])open(matches[selected].id)} }} /><div role="listbox" id="channel-jump-results" aria-label="대화방 목록">{matches.map((c, i) => <button type="button" role="option" tabIndex={-1} aria-selected={i===selected} id={`channel-jump-${i}`} key={c.id} onClick={() => open(c.id)}><WorkIcon name={c.announcements ? 'announcement' : c.direct ? 'chat' : c.visibility==='private' ? 'lock' : 'hash'} size={18} /><span>{c.name}</span>{c.starred && <WorkIcon name="star" size={14} />}{c.announcements ? Boolean(c.pendingAnnouncements) && <b>미확인 {c.pendingAnnouncements}</b> : c.unread>0 && <b>{c.unread>99?'99+':c.unread}</b>}</button>)}</div>{!matches.length && <p className="work-help">참여 중인 대화방을 찾을 수 없습니다. 새 채널은 ‘채널 찾아보기’에서 찾아보세요.</p>}<small>↑ ↓ 선택 · Enter 이동 · Esc 닫기</small></div></Modal>
 }
 
-export function ChannelHeader({ channel, school, onStar, onInvite, onLeave, onHide, onSearch }: {
+export function ChannelHeader({ channel, school, onStar, onInvite, onLeave, onHide, onSearch, onGlobalSearch, alertMode, onAlertMode }: {
+  onGlobalSearch: () => void; alertMode: ChannelAlertMode; onAlertMode: (mode: ChannelAlertMode) => void
   channel: SchoolChannel; school: SchoolState; onStar: () => void; onInvite: () => void; onLeave: () => void; onHide: () => void; onSearch: () => void
 }): React.JSX.Element {
   const [people, setPeople] = useState(false)
@@ -35,9 +37,16 @@ export function ChannelHeader({ channel, school, onStar, onInvite, onLeave, onHi
     <div className="channel-header-actions">
       {!school.online && <span className="channel-offline" role="status">연결 확인 중</span>}
       <button className="channel-header-button" aria-label={`채널 참여자 ${members.length}명`} onClick={()=>hasSettings?setSettings('members'):setPeople(true)}><WorkIcon name="people" size={17}/><span>참여자</span><b>{members.length}</b></button>
-      {school.data?.capabilities?.collaboration && <button className="channel-header-button" aria-label="이 채널에서 검색" title="이 채널에서 검색 (Ctrl+F)" onClick={onSearch}><WorkIcon name="search" size={17}/><span>검색</span></button>}
+      {school.data?.capabilities?.collaboration && <button className="channel-header-button" aria-label="이 채널에서 검색" title="이 채널에서 검색 (Ctrl+F)" onClick={onSearch}><WorkIcon name="search" size={17}/><span>채널 검색</span></button>}
+      <label className="channel-alert-mode" data-mode={alertMode} title="이 채널의 알림">
+        <WorkIcon name="activity" size={16}/>
+        <select aria-label="이 채널의 알림" value={alertMode} onChange={event => onAlertMode(event.target.value as ChannelAlertMode)}>
+          <option value="all">모든 알림</option><option value="mentions">멘션만 받기</option><option value="off">알림 끄기</option>
+        </select>
+      </label>
       <button className="channel-header-button channel-more-trigger" popoverTarget="channel-header-menu" aria-label="채널 더 보기" title="채널 더 보기"><WorkIcon name="more" size={20}/></button>
       <div id="channel-header-menu" ref={moreMenu} popover="auto" className="channel-header-menu" aria-label="채널 더 보기">
+        {school.data?.capabilities?.collaboration && <button onClick={() => { moreMenu.current?.hidePopover(); onGlobalSearch() }}><WorkIcon name="search" size={16}/>학교 전체 검색</button>}
         {channel.direct && school.data?.capabilities?.directHiding && <button disabled={!school.online} onClick={()=>{moreMenu.current?.hidePopover();onHide()}}><WorkIcon name="close" size={16}/>내 목록에서 숨기기</button>}
         {hasSettings && <button onClick={()=>{moreMenu.current?.hidePopover();setSettings('info')}}>채널 정보</button>}
         {hasSettings && channel.canManage && <button onClick={()=>{moreMenu.current?.hidePopover();setSettings(channel.archived?'manage':'info')}}>채널 설정</button>}

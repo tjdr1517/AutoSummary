@@ -134,6 +134,28 @@ async function verify() {
       const room = label => run(`[...document.querySelectorAll('.hub-channel-list button')].find(b=>b.textContent.includes(${JSON.stringify(label)})).click()`)
       await room('학년 협의')
       await until(() => run("!!document.querySelector('.channel-alert-mode select')"), 'channel header')
+      const bounds = win.getBounds()
+      if (process.env.COOLCALENDAR_TEST_CHANNEL_SCREENSHOT) {
+        writeFileSync(process.env.COOLCALENDAR_TEST_CHANNEL_SCREENSHOT, (await win.webContents.capturePage()).toPNG())
+      }
+      const minimum = win.getMinimumSize()
+      win.setMinimumSize(760, minimum[1])
+      for (const width of [1100, 800]) {
+        win.setSize(width, bounds.height)
+        await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        assert.ok(await run(`(() => {
+          const header = document.querySelector('.compact-channel-header').getBoundingClientRect()
+          const items = [...document.querySelectorAll('.channel-header-actions > button, .channel-alert-mode select')].map(el => el.getBoundingClientRect())
+          return header.right <= window.innerWidth + 1 && items.every(rect => rect.width >= 32 && rect.height >= 32 && rect.left >= header.left && rect.right <= header.right + 1)
+        })()`), 'header controls fit at ' + width)
+      }
+      win.setMinimumSize(...minimum)
+      win.setBounds(bounds)
+      await run(`document.querySelector('[aria-label="이 채널에서 검색"]').click()`)
+      await until(() => run("document.querySelector('.channel-work-tabs button.active')?.textContent==='채널 검색'"), 'channel search')
+      await run("document.querySelector('.channel-more-trigger').click(); [...document.querySelectorAll('#channel-header-menu button')].find(b=>b.textContent.includes('학교 전체 검색')).click()")
+      await until(() => run("!!document.querySelector('.school-search')"), 'school search')
+      await room('학년 협의')
       await control('select[aria-label="이 채널의 알림"]', 'mentions')
       await until(() => run("document.querySelector('.channel-alert-mode select')?.value==='mentions'"), 'channel alert preference')
       await nav('홈')
