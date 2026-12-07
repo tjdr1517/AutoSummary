@@ -75,6 +75,10 @@
         "to": "icon.ico"
       },
       {
+        "from": "build/tray.ico",
+        "to": "tray.ico"
+      },
+      {
         "from": "../school_server/release-signing-public.pem",
         "to": "release-signing-public.pem"
       },

@@ -251,13 +251,13 @@ function showMainWindow(): void {
   if (!tray) createTray()
 }
 
-function appIconPath(): string {
-  return app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(__dirname, '../../build/icon.ico')
+function appIconPath(name: 'icon.ico' | 'tray.ico' = 'icon.ico'): string {
+  return app.isPackaged ? join(process.resourcesPath, name) : join(__dirname, '../../build', name)
 }
 
 function createTray(): void {
   if (!tray) {
-    tray = new Tray(appIconPath())
+    tray = new Tray(appIconPath('tray.ico'))
     tray.setToolTip('교무.zip')
     tray.on('double-click', showMainWindow)
   }

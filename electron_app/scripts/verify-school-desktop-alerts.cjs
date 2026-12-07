@@ -165,7 +165,7 @@ async function verify() {
     await run('window.coolcalendar.showMain()')
     assert.ok(trayUpdates.length && !trayUpdates[0].isDestroyed())
     if (process.platform === 'win32') {
-      const icon = nativeImage.createFromPath(join(__dirname, '../build/icon.ico'))
+      const icon = nativeImage.createFromPath(join(__dirname, '../build/tray.ico'))
       assert.ok(!icon.isEmpty())
       const pixels = icon.resize({ width:16, height:16 }).toBitmap()
       assert.ok(pixels.filter((alpha, i) => i % 4 === 3 && alpha > 200).length > 150, 'visible icon at Windows tray size')
