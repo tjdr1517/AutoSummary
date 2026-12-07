@@ -136,6 +136,20 @@ async function verify() {
       await until(() => run("!!document.querySelector('.channel-alert-mode select')"), 'channel header')
       assert.match(await run("document.querySelector('.channel-title-row .channel-members').textContent"), /^\d+명$/)
       const bounds = win.getBounds()
+      const toggleMembers = () => run("document.querySelector('.channel-members').click()")
+      await toggleMembers()
+      await until(() => run("document.querySelectorAll('#channel-members-panel .school-participant-profile').length === 2"), 'channel participants in side panel')
+      await control('#channel-message-input', '작성 중인 메시지')
+      assert.ok(await run(`(() => {
+        const input = document.querySelector('#channel-message-input')
+        const panel = document.querySelector('#channel-members-panel')
+        input.focus()
+        return input === document.activeElement && input.getBoundingClientRect().right <= panel.getBoundingClientRect().left + 1
+      })()`), 'composer remains usable beside participants')
+      await toggleMembers()
+      await until(() => run("!document.querySelector('#channel-members-panel') && document.querySelector('.channel-members').getAttribute('aria-expanded') === 'false'"), 'same button closes panel')
+      assert.equal(await run("document.querySelector('#channel-message-input').value"), '작성 중인 메시지')
+      await control('#channel-message-input', '')
       if (process.env.COOLCALENDAR_TEST_CHANNEL_SCREENSHOT) {
         writeFileSync(process.env.COOLCALENDAR_TEST_CHANNEL_SCREENSHOT, (await win.webContents.capturePage()).toPNG())
       }

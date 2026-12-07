@@ -139,6 +139,16 @@
 .channel-alert-mode[data-mode="off"] { color: var(--muted); }
 .channel-header-actions .channel-header-button { min-height: 34px; border-radius: 8px; }
 .channel-title-row .channel-members { flex: none; gap: 4px; min-height: 28px; padding: 2px 7px; border-radius: 6px; background: var(--surface-soft); color: var(--muted-bright); font-size: 12px; font-variant-numeric: tabular-nums; }
+.channel-members[aria-expanded="true"] { background: var(--hub-purple-soft); color: var(--hub-purple); }
+.channel-body-layout { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.channel-body-content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.channel-members-panel { flex: 0 0 min(228px, 32%); min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--panel); }
+.channel-members-panel header { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 4px 14px; border-bottom: 1px solid var(--line); }
+.channel-members-panel h2 { margin: 0; color: var(--text); font-size: 14px; }
+.channel-members-panel h2 span { font-size: 12px; color: var(--muted); font-weight: 500; }
+.channel-members-panel ul { flex: 1; min-height: 0; overflow-y: auto; list-style: none; padding: 6px; margin: 0; }
+.channel-members-panel .school-participant-open { display: none; }
+.channel-members-panel footer { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; border-top: 1px solid var(--line); }
 .channel-header-actions .channel-more-trigger { width: 34px; }
 .channel-header-actions :focus-visible { outline: 2px solid var(--hub-purple); outline-offset: 2px; }
 .channel-header-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-bright); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }
