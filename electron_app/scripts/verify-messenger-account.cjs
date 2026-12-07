@@ -321,6 +321,18 @@ async function verify() {
   }
   const live = frame(8, Buffer.from(JSON.stringify(group) + '\0'), true)
   const client = active.get('fixture-one')
+  client.write(frame(8, Buffer.from('{invalid memo'.padEnd(40)), true))
+  const warning = await waitFor(async () => {
+    const { directory } = await snapshot()
+    return directory.incomingMemoError && directory
+  }, 'memo warning published')
+  assert.equal(warning.connected, true)
+  assert.equal(warning.error, '')
+  await clickText('.hub-navigation > button', '주소록')
+  await waitFor(() => run("!!document.querySelector('.directory-page')"), 'directory page')
+  assert.equal(await run("!!document.querySelector('.directory-page .directory-alert')"), false)
+  await clickText('#hub-mail-navigation button', '받은 쪽지')
+  await waitFor(() => run("document.querySelector('.message-panel [role=status]')?.textContent.includes('형식')"), 'memo warning in inbox')
   client.write(live.subarray(0, 73))
   await new Promise(resolve => setTimeout(resolve, 20))
   client.write(live.subarray(73))

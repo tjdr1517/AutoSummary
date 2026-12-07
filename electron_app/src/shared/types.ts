@@ -247,6 +247,7 @@ export interface MessengerLoginInput extends MessengerAccount {
 }
 
 export interface MessengerDirectory {
+  incomingMemoError?: string
   hasSavedPassword?: boolean
   account?: MessengerAccount
   accountActive?: boolean

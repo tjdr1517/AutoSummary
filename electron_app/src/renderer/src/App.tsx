@@ -748,6 +748,7 @@ export function MainApp(): React.JSX.Element {
             <button className="icon-button refresh-button" disabled={loading || messagePageLoading} aria-busy={loading || messagePageLoading} onClick={() => void refreshAll()} title="새로고침"><span className={loading || messagePageLoading ? 'spinning' : ''} aria-hidden="true">↻</span></button>
           </div>
         </header>
+        {!archiveId && readFilter !== 'sent' && snapshot.directory.incomingMemoError && <div className="directory-alert" role="status">{snapshot.directory.incomingMemoError}</div>}
         <label className="search-box" htmlFor="message-search"><span aria-hidden="true">⌕</span><input ref={searchInput} id="message-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="사람, 제목, 내용, 첨부 검색" /><kbd aria-label="단축키 Control F">Ctrl F</kbd></label>
         {archiveId ? <label className="mailbox-filter-row mail-folder-select">
           <WorkIcon name={archiveId === IMPORTANT_ARCHIVE ? 'star' : 'archive'} size={17}/>

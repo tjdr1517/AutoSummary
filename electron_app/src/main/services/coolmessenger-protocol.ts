@@ -583,6 +583,7 @@ export class CoolMessengerSession {
     if (this.dbPath === dbPath) return
     this.dbGeneration++
     this.dbPath = dbPath
+    this.setIncomingMemoError('')
   }
 
   getSnapshot(): MessengerDirectory {
@@ -1126,11 +1127,11 @@ export class CoolMessengerSession {
           void this.database.run('saveIncomingMemos', dbPath, memos, this.managedMailbox).then(changed => {
             if (changed && !this.stopped && generation === this.dbGeneration) this.onReceipt()
           }).catch(() => {
-            if (!this.stopped && generation === this.dbGeneration) this.setConnectionError(new Error('받은 쪽지를 UDB에 저장하지 못했습니다.'))
+            if (!this.stopped && generation === this.dbGeneration) this.setIncomingMemoError('받은 쪽지 중 일부를 이 PC에 저장하지 못했습니다.')
           })
         }
       } catch {
-        this.setConnectionError(new Error('서버에서 받은 쪽지 형식을 확인할 수 없습니다.'))
+        this.setIncomingMemoError('받은 쪽지 중 일부의 형식을 읽지 못해 목록에 표시하지 못했습니다.')
       }
       return
     }
@@ -1411,6 +1412,12 @@ export class CoolMessengerSession {
       })
       socket.connect(DIRECTORY_SERVER_PORT, credentials.host)
     })
+  }
+
+  private setIncomingMemoError(message: string): void {
+    if ((this.directory.incomingMemoError || '') === message) return
+    this.directory = { ...this.directory, incomingMemoError: message }
+    this.publish()
   }
 
   private setConnectionError(error: unknown): void {

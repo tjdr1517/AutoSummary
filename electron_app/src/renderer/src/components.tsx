@@ -652,7 +652,7 @@ export function DirectoryPanel({ directory, onMessage }: { directory: MessengerD
         <span><i className="presence-dot offline" />오프라인 {Math.max(0, directory.contacts.length - onlineCount - awayCount)}</span>
         {directory.syncing && <span className="directory-syncing"><i className="spinner" />주소록 갱신 중</span>}
       </div>
-      {directory.error && <div className="directory-alert">{directory.error} 다시 연결을 시도하고 있습니다.</div>}
+      {directory.error && <div className="directory-alert" role="alert">{directory.error}</div>}
       <div className="directory-tree">
         {groups.length === 0 && !directory.syncing
           ? <EmptyState title="검색 결과가 없습니다" detail="다른 이름이나 부서명으로 검색해 보세요." />
