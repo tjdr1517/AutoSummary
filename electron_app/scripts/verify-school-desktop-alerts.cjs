@@ -148,6 +148,24 @@ async function verify() {
           const items = [...document.querySelectorAll('.channel-header-actions > button, .channel-alert-mode select')].map(el => el.getBoundingClientRect())
           return header.right <= window.innerWidth + 1 && items.every(rect => rect.width >= 32 && rect.height >= 32 && rect.left >= header.left && rect.right <= header.right + 1)
         })()`), 'header controls fit at ' + width)
+        const positions = () => run(`[...document.querySelectorAll('.channel-members, .channel-header-actions > button, .channel-alert-mode select')].map(el => {
+          const {x,y,width,height} = el.getBoundingClientRect()
+          return [x,y,width,height]
+        })`)
+        // Electron can deliver another viewport resize after the first paint.
+        let baseline = await positions()
+        await until(async () => {
+          await new Promise(resolve => setTimeout(resolve, 150))
+          const current = await positions()
+          const stable = JSON.stringify(current) === JSON.stringify(baseline)
+          baseline = current
+          return stable
+        }, 'settled header after window resize')
+        for (const mode of ['mentions', 'off', 'all']) {
+          await control('.channel-alert-mode select', mode)
+          await until(() => run(`document.querySelector('.channel-alert-mode').dataset.mode === '${mode}'`), 'applied ' + mode)
+          assert.deepEqual(await positions(), baseline, 'stable header at ' + width + ' for ' + mode)
+        }
       }
       win.setMinimumSize(...minimum)
       win.setBounds(bounds)

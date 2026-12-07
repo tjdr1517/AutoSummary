@@ -31,12 +31,12 @@ export function ChannelHeader({ channel, school, onStar, onInvite, onLeave, onHi
       <WorkIcon name={channel.announcements ? 'announcement' : channel.direct ? 'chat' : channel.visibility === 'school' ? 'hash' : 'lock'} size={20}/>
       <div className="channel-heading-copy"><div className="channel-title-row"><h1>{hasSettings ? <button className="channel-title-button" title="채널 정보" onClick={()=>setSettings('info')}><span>{channel.name}</span><WorkIcon name="chevronDown" size={14}/></button> : channel.name}</h1>
         {school.data?.capabilities?.channelOrganization && <button className={`channel-favorite ${channel.starred ? 'is-starred' : ''}`} aria-label={channel.starred ? '즐겨찾기 해제' : '즐겨찾기 추가'} aria-pressed={Boolean(channel.starred)} title={channel.starred ? '즐겨찾기 해제' : '즐겨찾기 추가'} onClick={onStar} disabled={!school.online}><WorkIcon name="star" size={16}/></button>}
+        <button className="channel-header-button channel-members" aria-label={`채널 참여자 ${members.length}명`} onClick={()=>hasSettings?setSettings('members'):setPeople(true)}><WorkIcon name="people" size={15}/><span>참여자 {members.length}명</span></button>
         {channel.archived && <span className="channel-archived-badge">보관됨</span>}
       </div>{channel.description && !channel.announcements && <p title={channel.description}>{channel.description}</p>}</div>
     </div>
     <div className="channel-header-actions">
       {!school.online && <span className="channel-offline" role="status">연결 확인 중</span>}
-      <button className="channel-header-button" aria-label={`채널 참여자 ${members.length}명`} onClick={()=>hasSettings?setSettings('members'):setPeople(true)}><WorkIcon name="people" size={17}/><span>참여자</span><b>{members.length}</b></button>
       {school.data?.capabilities?.collaboration && <button className="channel-header-button" aria-label="이 채널에서 검색" title="이 채널에서 검색 (Ctrl+F)" onClick={onSearch}><WorkIcon name="search" size={17}/><span>채널 검색</span></button>}
       <label className="channel-alert-mode" data-mode={alertMode} title="이 채널의 알림">
         <WorkIcon name="activity" size={16}/>

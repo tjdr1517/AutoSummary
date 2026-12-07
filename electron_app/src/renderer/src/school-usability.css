@@ -134,14 +134,13 @@
 .compact-channel-header .channel-header-actions { flex-wrap: wrap; max-width: 100%; gap: 6px; }
 .channel-alert-mode { position: relative; display: inline-flex; align-items: center; color: var(--hub-purple); }
 .channel-alert-mode svg { position: absolute; left: 10px; pointer-events: none; }
-.channel-alert-mode select { height: 34px; min-height: 34px; padding: 4px 9px 4px 32px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.channel-alert-mode select { box-sizing: border-box; inline-size: 10em; height: 34px; min-height: 34px; padding: 4px 9px 4px 32px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .channel-alert-mode[data-mode="off"] { color: var(--muted); }
 .channel-header-actions .channel-header-button { min-height: 34px; border-radius: 8px; }
-.channel-header-actions .channel-header-button b { padding: 1px 5px; border-radius: 5px; background: var(--surface-hover); }
+.channel-title-row .channel-members { flex: none; gap: 4px; padding-inline: 4px; font-variant-numeric: tabular-nums; }
 .channel-header-actions .channel-more-trigger { width: 34px; }
 .channel-header-actions :focus-visible { outline: 2px solid var(--hub-purple); outline-offset: 2px; }
 .channel-header-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-bright); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; }
-.channel-header-button b { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .channel-offline { color: var(--muted); font-size: 12px; }
 .channel-more-trigger { anchor-name: --channel-more; }
 .channel-header-menu { inset: 112px 20px auto auto; margin: 0; width: 172px; max-width: calc(100vw - 24px); padding: 5px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 6px 24px #0002; }
