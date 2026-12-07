@@ -291,7 +291,9 @@ export function parseIncomingMemos(frame: Buffer, userKey: number): IncomingMemo
   if (frame.length < 20 || userKey <= 0) return []
   const command = frame.readInt32BE(0)
   const payload = frame.subarray(16)
-  if (command === 8 || command === 62 || (command === 10 && payload.readUInt32BE(0) !== userKey)) {
+  // A single-recipient binary frame starts with the recipient key.
+  const liveJson = command === 9 || (command === 8 && payload.readUInt32BE(0) !== userKey)
+  if (liveJson || command === 62 || (command === 10 && payload.readUInt32BE(0) !== userKey)) {
     const memos = parseJsonMemos(command, payload, userKey, outgoingDate())
     if (memos) return memos
   }
@@ -1131,7 +1133,7 @@ export class CoolMessengerSession {
           })
         }
       } catch {
-        this.setIncomingMemoError('받은 쪽지 중 일부의 형식을 읽지 못해 목록에 표시하지 못했습니다.')
+        this.setIncomingMemoError(`받은 쪽지 중 일부의 형식을 읽지 못해 목록에 표시하지 못했습니다. (수신 코드 ${command}, ${payload.length}바이트)`)
       }
       return
     }

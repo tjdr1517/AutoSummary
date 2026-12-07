@@ -362,6 +362,22 @@ async function verify() {
   assert.equal(downloaded.some(message => message.memoId === 46), false)
   assert.equal(downloaded.find(message => message.memoId === 47).unread, false)
 
+  const jsonGroupMemo = { ...pending, msgIdentity: 48, title: '참조로 받은 실시간 단체 쪽지' }
+  const groupPayload = Buffer.from(JSON.stringify(jsonGroupMemo) + '\0')
+  client.write(frame(9, groupPayload, true))
+  client.write(frame(9, deflateSync(groupPayload), true))
+  client.write(frame(9, Buffer.from(JSON.stringify(foreign)), true))
+  const ccDelivery = await waitFor(async () => (await inbox()).messages.find(message => message.memoId === 48), 'live JSON group command')
+  assert.deepEqual(ccDelivery.ccRecipients.map(person => person.memberKey), [71])
+  assert.equal(ccDelivery.body, delivered.body)
+  assert.deepEqual(ccDelivery.attachments, delivered.attachments)
+  const compressedLive = { ...jsonGroupMemo, msgIdentity: 49, title: '압축된 실시간 단체 쪽지' }
+  client.write(frame(9, deflateSync(Buffer.from(JSON.stringify(compressedLive))), true))
+  await waitFor(() => run("document.querySelector('.message-list')?.textContent.includes('압축된 실시간 단체 쪽지')"), 'compressed live group visible in inbox')
+  const receivedGroup = (await inbox()).messages
+  assert.equal(receivedGroup.filter(message => message.memoId === 48).length, 1)
+  assert.equal(receivedGroup.some(message => message.memoId === 46), false)
+
   await click('.hub-topbar [aria-label="쿨메신저 로그아웃"]')
   await waitFor(async () => !(await snapshot()).directory.accountActive, 'logged out from mail toolbar')
   assert.equal(await run(`!!document.querySelector('${dialog}')`), false, 'no initial prompt twice in a school session')

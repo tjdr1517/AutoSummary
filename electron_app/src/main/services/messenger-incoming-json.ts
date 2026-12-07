@@ -60,11 +60,11 @@ function memo(value: unknown, userKey: number, fallbackDate: string): IncomingMe
 export function parseJsonMemos(command: number, payload: Buffer, userKey: number, fallbackDate: string): IncomingMemo[] | undefined {
   // Gentoo sends a JSON string for live memos and zlib-compressed JSON for memo downloads.
   const firstByte = payload[0]
-  const compressed = command !== 8 && firstByte === 0x78 && (((firstByte << 8) | payload[1]) % 31 === 0)
+  const compressed = firstByte === 0x78 && (((firstByte << 8) | payload[1]) % 31 === 0)
   if (!compressed && firstByte !== 0x7b && !(command === 62 && firstByte === 0x5b)) return undefined
   const json = compressed ? inflateSync(payload, { maxOutputLength: Math.min(0x1fffffe8, Math.max(8 * 1024 * 1024, payload.length * 16)) }) : payload
   const value: unknown = JSON.parse(json.toString('utf8').replace(/\0+$/, ''))
-  const rows = command === 8 ? [value] : command === 10 ? object(value)?.msg : value
+  const rows = command === 8 || command === 9 ? [value] : command === 10 ? object(value)?.msg : value
   if (!Array.isArray(rows)) return []
   const memos: IncomingMemo[] = []
   for (const row of rows) {
