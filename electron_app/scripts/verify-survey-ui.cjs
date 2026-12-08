@@ -25,7 +25,12 @@ app.whenReady().then(async () => {
  try {
   await win.loadFile(path.join(temp, 'index.html'));await run('document.fonts.ready');await tick();await click('설문 열기');
   assert.equal(await run("[...document.querySelectorAll('button')].some(b=>b.textContent==='결과 보기')"),false,'author-only results hidden');
-  await run("document.querySelector('input[type=radio]').click()");await tick();await click('응답 제출');await click('제출');
+  await run("document.querySelectorAll('input[type=radio]')[1].click()");await tick();
+  await run("const e=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'서술형 응답');e.dispatchEvent(new Event('input',{bubbles:true}));window.submitOk=window.coolcalendar.replySurvey;window.coolcalendar.replySurvey=async()=>{throw Error(\"Error invoking remote method 'survey:reply': Error: 제출 확인 실패\")};true");
+  await click('응답 제출');await click('제출');
+  assert.equal(await run("document.querySelector('.survey-feedback [role=alert]').textContent"),'제출 확인 실패');
+  await click('새로고침');assert.equal(await run("document.querySelector('textarea').value"),'서술형 응답');
+  await run('window.coolcalendar.replySurvey=window.submitOk;true');await click('응답 제출');await click('제출');
   assert.equal(await run('window.calls.submit'),1);assert.equal(await run("document.querySelector('.message-survey-question').disabled"),true);
   await click('응답 취소');await run("document.querySelector('.confirmation-actions .danger').click()");await tick();
   assert.equal(await run('window.calls.cancel'),1);assert.equal(await run("document.querySelector('.message-survey-question').disabled"),false);

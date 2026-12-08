@@ -14,9 +14,13 @@ export function MessageSurvey({message,dialogOnly=false,onClose}:{message:Messag
  function close():void {if(busy)return;setOpen(false);onClose?.()}
  useEffect(()=>{scrollRef.current?.scrollTo({top:0})},[tab])
  function apply(next:SurveyView):void {setView(next);setAnswers(next.reply?.answers||[]);setStats(null);setTab('content')}
- async function load():Promise<void>{setOpen(true);setBusy(true);setError('');try{apply(await window.coolcalendar.getSurvey(message.key,message.direction))}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setBusy(false)}}
- async function submit():Promise<void>{if(!view)return;if(!await confirmAction({title:'설문 응답을 제출할까요?',subject:view.survey.title,description:'선택한 답변을 쿨메신저 설문에 제출합니다.',confirmLabel:'제출'}))return;setBusy(true);setError('');try{apply(await window.coolcalendar.replySurvey(message.key,answers))}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setBusy(false)}}
- async function cancel():Promise<void>{if(!view||!await confirmAction({title:'제출한 응답을 취소할까요?',subject:view.survey.title,description:'쿨메신저에서도 내 응답이 취소됩니다.',confirmLabel:'응답 취소',destructive:true}))return;setBusy(true);setError('');try{apply(await window.coolcalendar.cancelSurveyReply(message.key))}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setBusy(false)}}
+ async function load():Promise<void>{setOpen(true);setBusy(true);setError('');try{
+  const next=await window.coolcalendar.getSurvey(message.key,message.direction)
+  const keepDraft=open&&view?.survey.id===next.survey.id&&view.userId===next.userId&&!view.reply&&!next.reply
+  if(keepDraft){setView(next);setStats(null);setTab('content')}else apply(next)
+ }catch(e){setError(schoolError(e))}finally{setBusy(false)}}
+ async function submit():Promise<void>{if(!view)return;if(!await confirmAction({title:'설문 응답을 제출할까요?',subject:view.survey.title,description:'선택한 답변을 쿨메신저 설문에 제출합니다.',confirmLabel:'제출'}))return;setBusy(true);setError('');try{apply(await window.coolcalendar.replySurvey(message.key,answers))}catch(e){setError(schoolError(e))}finally{setBusy(false)}}
+ async function cancel():Promise<void>{if(!view||!await confirmAction({title:'제출한 응답을 취소할까요?',subject:view.survey.title,description:'쿨메신저에서도 내 응답이 취소됩니다.',confirmLabel:'응답 취소',destructive:true}))return;setBusy(true);setError('');try{apply(await window.coolcalendar.cancelSurveyReply(message.key))}catch(e){setError(schoolError(e))}finally{setBusy(false)}}
  async function results():Promise<void>{setBusy(true);setError('');setTab('results');try{setStats(await window.coolcalendar.surveyStatistics(message.key,message.direction))}catch(e){setStats(null);setError(schoolError(e))}finally{setBusy(false)}}
  const survey=view?.survey
  const deadline=survey?.deadline.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)?.[0]

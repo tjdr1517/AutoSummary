@@ -525,8 +525,9 @@ test('survey protocol validates identity, deadlines, selection limits and privat
  assert.throws(()=>validateSurveyAnswers(survey,[...answer,...answer]),/중복/)
  assert.throws(()=>validateSurveyAnswers(survey,[{questionId:825,optionId:999}]),/선택지/)
  assert.throws(()=>validateSurveyAnswers({...survey,deadline:'2000-01-01 00:00:00'},answer),/마감/)
- const encoded=encodeSurveyReply(survey,answer,20,'Recipient','2026-11-11 12:00:00')
- assert.equal(encoded.readInt32BE(0),0);assert.equal(encoded.readInt32BE(4),1)
+ const freeText='첫 번째 의견입니다.\n두 번째 의견입니다.'
+ const encoded=encodeSurveyReply(survey,[{...answer[0],text:freeText}],20,'Recipient(fixture)','2026-11-11 12:00:00')
+ assert.deepEqual(encoded,Buffer.concat([...header,w('Recipient(fixture)'),i(20),w('2026-11-11 12:00:00'),i(735),i(1),i(825),i(2528),i(1),w(freeText)]))
  const reply=Buffer.concat([...header,i(735),i(1),i(500),i(20),w('Recipient'),w('2026-11-11 12:00:00'),i(825),i(2528),i(1),w('My answer')])
  assert.equal(parseSurveyReply(reply,735,20).answers[0].text,'My answer')
  assert.throws(()=>parseSurveyReply(reply,735,21),/다른 사용자/)
@@ -569,13 +570,19 @@ test('public survey results recover an invalid aggregate count only from complet
 test('survey changes prevent concurrent writes, enforce privacy and verify saved responses', async () => {
  const {CoolMessengerSession}=load('coolmessenger-protocol',{
   '../../shared/message-rich':{},'./message-compose-assets':{},'./message-upload':{},
-  './messenger-database':{MessengerDatabase:class{async run(){return {MemberName:'Recipient'}}}},electron:{powerMonitor:{}}
+  './messenger-database':{MessengerDatabase:class{async run(){return {MemberName:'Recipient',MemberID:'fixture'}}}},electron:{powerMonitor:{}}
  })
  const session=new CoolMessengerSession('mock.db',()=>{},()=>{});session.currentUserKey=20
  const survey={id:1,authorId:10,type:2,deadline:'2099-01-01 16:30:00',recipients:[{memberId:20}],questions:[{id:11,order:0,multiple:0,options:[{id:21,kind:0}]}]}
  let reply=null;const writes=[];const answers=[{questionId:11,optionId:21}]
  session.getSurvey=async()=>({survey,reply,userId:20})
- session.surveyRequest=async command=>{writes.push(command);if(command===86)reply={answers,name:'Recipient',date:'2026-11-11 12:00:00'};if(command===88)reply=null;return Buffer.alloc(0)}
+ session.surveyRequest=async (command,payload)=>{writes.push(command);if(command===86){
+  const name=Buffer.from('Recipient(fixture)\0','utf16le')
+  assert.deepEqual(payload.subarray(8,8+name.length),name)
+  const start=8+name.length+4
+  assert.match(payload.toString('utf16le',start,start+40),/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\0$/)
+  reply={answers,name:'Recipient',date:'2026-11-11 12:00:00'}
+ };if(command===88)reply=null;return Buffer.alloc(0)}
  const first=session.replySurvey(1,answers)
  await assert.rejects(session.replySurvey(1,answers),/처리 중/)
  assert.ok((await first).reply);assert.deepEqual(writes,[86])

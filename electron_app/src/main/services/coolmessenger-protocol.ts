@@ -683,7 +683,9 @@ export class CoolMessengerSession {
     if(view.reply)throw new Error('이미 응답한 설문입니다. 응답 내용을 확인해 주세요.')
     const member=await this.readCurrentMember(this.dbPath,view.userId)
     this.assertDatabase(generation)
-    await this.surveyRequest(86,encodeSurveyReply(view.survey,answers,view.userId,member.MemberName,receiptTimestamp().replaceAll('/','-')))
+    const userName = member.MemberID ? `${member.MemberName}(${member.MemberID})` : member.MemberName
+    const submittedAt = protocolDate(new Date()).replaceAll('/', '-')
+    await this.surveyRequest(86, encodeSurveyReply(view.survey, answers, view.userId, userName, submittedAt))
     // Server versions use different acknowledgement fields; read back the saved response.
     const updated=await this.getSurvey(id)
     if(!updated.reply)throw new Error('서버에 응답이 반영되지 않았습니다. 설문을 다시 확인해 주세요.')
