@@ -4,7 +4,8 @@ import { suggestTimetableAccounts } from '../../shared/timetable-matching'
 import { schoolError } from './school-hooks'
 import { confirmAction } from './confirmation'
 import { Modal } from './components'
-import { schoolDays as days, timetableStatus, schoolDate, shiftDate } from './timetable-clock'
+import { WorkIcon } from './work-icons'
+import { schoolDays as days, periods, timetableStatus, schoolDate, shiftDate } from './timetable-clock'
 import './teacher-timetables.css'
 
 interface WeekGridProps {
@@ -15,10 +16,11 @@ interface WeekGridProps {
   currentSlot?: number | null
   onEdit?: (index: number, value: string) => void
   disabled?: boolean
+  showPeriodTimes?: boolean
 }
-function WeekGrid({ slots, dates, annotations, today = timetableStatus(Date.now()).today, currentSlot, onEdit, disabled }: WeekGridProps): React.JSX.Element {
+function WeekGrid({ slots, dates, annotations, today = timetableStatus(Date.now()).today, currentSlot, onEdit, disabled, showPeriodTimes }: WeekGridProps): React.JSX.Element {
   return <div className="tt-scroll"><table className="tt-week" aria-label="월요일부터 금요일까지의 주간 시간표"><thead><tr><th scope="col">교시</th>{days.map((day, index) => <th scope="col" key={day} className={day === today ? 'tt-today' : ''}>{day}{dates && <small>{dates[index].slice(5)}</small>}{day === today && <small>오늘</small>}</th>)}</tr></thead>
-    <tbody>{Array.from({ length:7 }, (_,period) => <tr key={period}><th scope="row">{period+1}<small>교시</small></th>{days.map((day,d) => {
+    <tbody>{periods.map(([start],period) => <tr key={period}><th scope="row">{period+1}<small>교시</small>{showPeriodTimes && <time>{start}</time>}</th>{days.map((day,d) => {
       const index = d * 7 + period
       const annotation = annotations?.[index]
       const value = slots[index] || annotation?.before || '', [subject,...detail] = value.split('\n')
@@ -118,11 +120,19 @@ function LinkedTimetable({ slots, changesEnabled, online }: { online:boolean; sl
   }, [])
   const displaySlots = week?.slots ?? slots
   const status = timetableStatus(now, displaySlots)
-  return <section className="hub-card tt-home" aria-label="내 시간표" aria-description={[status.label, status.detail].filter(Boolean).join(' · ')}>
-    {changesEnabled && <div className="tt-week-nav"><b>내 시간표</b><div><button className="button secondary small" aria-label="이전 주" onClick={() => setWeekOffset(value => value - 1)}>‹</button><span>{week ? `${week.dates[0]} ~ ${week.dates[4].slice(5)}` : date}</span><button className="button secondary small" aria-label="다음 주" onClick={() => setWeekOffset(value => value + 1)}>›</button><button className="button secondary small" onClick={() => setWeekOffset(0)}>이번 주</button></div></div>}
+  const showStatus = weekOffset === 0 && (!changesEnabled || !!week || !online || !!error)
+  const weekLabel = week ? `${week.dates[0].replaceAll('-', '.')} – ${week.dates[4].slice(5).replace('-', '.')}` : date.replaceAll('-', '.')
+  return <section className="hub-card tt-home" aria-label="내 시간표" aria-description={showStatus ? [status.label, status.detail].filter(Boolean).join(' · ') : undefined}>
+    {changesEnabled && <nav className="tt-home-weeks" aria-label="시간표 주 이동">
+      <div className="tt-week-switch">
+        <button aria-label="이전 주" onClick={() => setWeekOffset(value => value - 1)}><WorkIcon name="chevronLeft" size={16}/></button>
+        <span>{weekLabel}</span>
+        <button aria-label="다음 주" onClick={() => setWeekOffset(value => value + 1)}><WorkIcon name="chevronRight" size={16}/></button>
+      </div>
+      {weekOffset !== 0 && <button className="tt-week-reset" onClick={() => setWeekOffset(0)}>이번 주</button>}
+    </nav>}
     {error && <p role="alert">{error}</p>}
-    {!online && <p role="status">{week ? '마지막으로 저장된 주간 시간표입니다.' : '등록된 기본 시간표입니다.'}</p>}
-    {online && changesEnabled && !week && !error ? <p role="status">시간표를 불러오는 중…</p> : <WeekGrid slots={displaySlots} dates={week?.dates} annotations={week?.annotations} today={weekOffset === 0 ? status.today : ''} currentSlot={weekOffset === 0 ? status.currentSlot : null}/>}
+    {online && changesEnabled && !week && !error ? <p role="status">시간표를 불러오는 중…</p> : <WeekGrid showPeriodTimes slots={displaySlots} dates={week?.dates} annotations={week?.annotations} today={weekOffset === 0 ? status.today : ''} currentSlot={weekOffset === 0 ? status.currentSlot : null}/>}
     </section>
 }
 

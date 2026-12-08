@@ -61,10 +61,25 @@ export function parseJsonMemos(command: number, payload: Buffer, userKey: number
   // Gentoo sends a JSON string for live memos and zlib-compressed JSON for memo downloads.
   const firstByte = payload[0]
   const compressed = firstByte === 0x78 && (((firstByte << 8) | payload[1]) % 31 === 0)
-  if (!compressed && firstByte !== 0x7b && !(command === 62 && firstByte === 0x5b)) return undefined
-  const json = compressed ? inflateSync(payload, { maxOutputLength: Math.min(0x1fffffe8, Math.max(8 * 1024 * 1024, payload.length * 16)) }) : payload
-  const value: unknown = JSON.parse(json.toString('utf8').replace(/\0+$/, ''))
-  const rows = command === 8 || command === 9 ? [value] : command === 10 ? object(value)?.msg : value
+  let json = payload
+  if (compressed) {
+    try { json = inflateSync(payload, { maxOutputLength: Math.min(0x1fffffe8, Math.max(8 * 1024 * 1024, payload.length * 16)) }) }
+    catch { throw new Error('압축된 쪽지 데이터를 풀 수 없습니다.') }
+  }
+  const hasWideBom = json[0] === 0xff && json[1] === 0xfe
+  const hasUtf8Bom = json[0] === 0xef && json[1] === 0xbb && json[2] === 0xbf
+  const wide = hasWideBom || (json[1] === 0 && [123, 91, 32, 9, 10, 13].includes(json[0]))
+  let start = hasWideBom ? 2 : hasUtf8Bom ? 3 : 0
+  const stride = wide ? 2 : 1
+  while ([32, 9, 10, 13].includes(json[start]) && (!wide || json[start + 1] === 0)) start += stride
+  if (json[start] !== 123 && !((command === 10 || command === 62) && json[start] === 91)) {
+    if (!compressed) return undefined
+    throw new Error('압축을 푼 쪽지의 문서 형식을 확인할 수 없습니다.')
+  }
+  let value: unknown
+  try { value = JSON.parse(json.toString(wide ? 'utf16le' : 'utf8', start).replace(/[\0\s]+$/, '')) }
+  catch { throw new Error('쪽지 목록의 JSON 문서를 읽을 수 없습니다.') }
+  const rows = command === 8 || command === 9 ? [value] : command === 10 && !Array.isArray(value) ? object(value)?.msg : value
   if (!Array.isArray(rows)) return []
   const memos: IncomingMemo[] = []
   for (const row of rows) {

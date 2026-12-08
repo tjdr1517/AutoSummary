@@ -25,7 +25,7 @@ export function ComposePopup(): React.JSX.Element {
   }, [])
   if (!context || !directory) return <div className="draft-loading">{error || '작성창을 여는 중…'}{error && <button onClick={() => void window.coolcalendar.drafts.close()}>닫기</button>}</div>
   const close = (): void => { void window.coolcalendar.drafts.close().catch(reason => setError(String(reason))) }
-  return <ComposeMessageModal workspace={context} directory={directory} mailboxId={context.mailboxId} original={context.original} initialRecipientKey={context.recipientKey} onClose={close} onSent={close}/>
+  return <ComposeMessageModal workspace={context} directory={directory} mailboxId={context.mailboxId} original={context.original} initialRecipientKey={context.recipientKey ?? context.recipientKeys?.[0]} onClose={close} onSent={close}/>
 }
 
 export function DraftList({ items, onOpen, onNew, onRemove, onClose }: {

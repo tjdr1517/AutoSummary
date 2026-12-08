@@ -41,7 +41,7 @@
 .message-file-type[data-color="slides"] { --file-ink: var(--amber); }
 .message-file-type[data-color="image"] { --file-ink: var(--violet); }
 .message-file-copy { min-width: 0; display: grid; gap: 2px; }
-.message-file-name { font-size: 13px; font-weight: 600; line-height: 1.45; word-break: keep-all; overflow-wrap: anywhere; white-space: normal; }
+.message-file-name { font-size: 13px; font-weight: 600; line-height: 1.45; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .message-file-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 5px; font-size: 11px; line-height: 1.45; color: var(--muted-bright); }
 .message-file-meta > span + span::before { content: '·'; margin-right: 5px; color: var(--muted); }
 .attachment-file:enabled .message-file-status { color: var(--hub-purple, var(--accent)); }
@@ -55,3 +55,35 @@
   .attachment-file:enabled:hover .message-file-action { color: var(--text); }
   .message-attachment-link:hover { text-decoration: underline; }
 }
+
+.attachment-actions {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 3px 9px 3px 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+}
+.attachment-actions .attachment-file {
+  grid-template-columns: 34px minmax(0, 1fr); min-width: 0; min-height: 50px;
+  padding: 6px 4px 6px 7px; border: 0; background: transparent;
+}
+.attachment-file:enabled:hover .message-file-name { text-decoration: underline; text-underline-offset: 3px; }
+.attachment-save-group {
+  display: inline-flex; align-items: center; flex-shrink: 0; padding: 2px;
+  border-radius: 7px; background: var(--surface-soft);
+}
+.attachment-save, .attachment-options, .attachment-save-menu button {
+  display: grid; place-items: center; height: 28px; padding: 0 6px; border: 0;
+  border-radius: 5px; background: transparent; color: var(--muted-bright); cursor: pointer;
+}
+.attachment-save { width: 30px; }
+.attachment-options { width: 24px; }
+.attachment-save:disabled, .attachment-options:disabled { opacity: .45; cursor: default; }
+.attachment-save-menu {
+  position: fixed; inset: auto; position-area: block-end span-inline-start; justify-self: end;
+  position-try-fallbacks: flip-block, flip-inline; margin: 3px 0; padding: 4px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); box-shadow: 0 4px 16px rgb(0 0 0 / 14%);
+}
+.attachment-save-menu button { width: 100%; justify-items: start; padding: 0 10px; font-size: 12px; color: var(--text); }
+.attachment-save:enabled:hover, .attachment-options:enabled:hover, .attachment-save-menu button:hover {
+  background: var(--line); color: var(--text);
+}
+
+.attachment-expired { flex: none; padding: 4px 8px; border-radius: 6px; background: var(--surface-soft); color: var(--muted-bright); font-size: 12px; }

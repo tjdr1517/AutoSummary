@@ -17,11 +17,12 @@ export interface MessageDraft {
   body: string
   richBody: RichNode
   attachmentIds: string[]
+  attachmentNames?: Record<string, string>
   scheduled: boolean
   reservation: string
   includeOriginal: boolean
 }
-export interface ComposeRequest { id?: string; original?: Message; forward?: boolean; recipientKey?: number; fresh?: boolean }
+export interface ComposeRequest { id?: string; original?: Message; forward?: boolean; recipientKey?: number; recipientKeys?: number[]; fresh?: boolean }
 export interface ForwardContent {
   html: string
   images: (MessageComposeAsset | null)[]
@@ -37,6 +38,7 @@ export interface DraftContext {
   forwardContent?: ForwardContent
   forwardMissingFiles?: string[]
   recipientKey?: number
+  recipientKeys?: number[]
   draft?: MessageDraft
   assets: MessageComposeAsset[]
   pinned: boolean

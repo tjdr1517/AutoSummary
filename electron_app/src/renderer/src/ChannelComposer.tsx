@@ -64,7 +64,7 @@ export function ChannelComposer({ onPoll, draft, onChange, files, onRemove, onAt
       }
       if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); onSend() }
     }} />
-    {files.length > 0 && <div className="channel-pending-files" aria-label="보낼 첨부파일">{files.map(file => <div className="channel-pending-file" key={file.id}><WorkIcon name="file" size={18} /><span><b>{file.name}</b><small>전송 대기</small></span><button type="button" disabled={busy} aria-label={`${file.name} 첨부 빼기`} onClick={() => onRemove(file.id)}><WorkIcon name="close" size={15} /></button></div>)}</div>}
+    {files.length > 0 && <div className="channel-pending-files" aria-label="보낼 첨부파일">{files.map(file => <div data-attachment-row className="channel-pending-file" key={file.id}><WorkIcon name="file" size={18} /><span><b>{file.name}</b><small>전송 대기</small></span><button type="button" disabled={busy} aria-label={`${file.name} 첨부 빼기`} onClick={() => onRemove(file.id)}><WorkIcon name="close" size={15} /></button></div>)}</div>}
     <p className="composer-status" role="status">{toolbarStatus}</p>
     <footer>
       <div className="channel-composer-tools">

@@ -1,4 +1,7 @@
+import { UploadMeter, messageFileSize } from './UploadMeter'
+import type { UploadProgress } from '../../shared/upload-progress'
 import { fileDrop } from './file-drop'
+import { validMessageFilename } from '../../shared/message-filename'
 import type { DraftContext, MessageDraft } from '../../shared/message-drafts'
 import { localScheduleMinute, scheduleDelay, scheduleWindow } from '../../shared/message-schedule'
 import { AppUpdates } from './AppUpdates'
@@ -426,6 +429,20 @@ export function EventEditor({ event, date, message, suggestion, onClose, onSaved
   </Modal>
 }
 
+function NoticePolicyRow({ label, enabled, minutes, onChange }: {
+  label: string; enabled: boolean; minutes: number; onChange: (enabled: boolean, minutes: number) => void
+}): React.JSX.Element {
+  return <label className="notice-policy-row"><span>{label}</span>
+    <select aria-label={label + ' 수신 방식'} value={enabled ? minutes : 'off'} onChange={event => {
+      const value = event.target.value
+      onChange(value !== 'off', value === 'off' ? minutes : Number(value))
+    }}>
+      <option value="off">받지 않기</option><option value={0}>도착할 때만</option>
+      {[5, 15, 30].map(value => <option key={value} value={value}>{value}분마다 재알림</option>)}
+    </select>
+  </label>
+}
+
 export function SettingsModal({ config, mailboxLocked, schoolAlerts, onSaveSchoolAlerts, onClose, onSaved, notify }: {
   mailboxLocked?: boolean
   schoolAlerts?: SchoolAlertPreferences; onSaveSchoolAlerts: (preferences: SchoolAlertPreferences) => void
@@ -519,7 +536,7 @@ export function SettingsModal({ config, mailboxLocked, schoolAlerts, onSaveSchoo
           <section className="typography-settings">
             <div>
               <h3>글자</h3>
-              <p className="setting-help">앱 전체의 글꼴과 글자 크기를 조정합니다. 일정, 메시지, 주소록과 설정 화면에 함께 적용됩니다.</p>
+              <p className="setting-help">앱 전체의 글꼴과 글자 크기를 조정합니다. 일정, 메시지, 조직도와 설정 화면에 함께 적용됩니다.</p>
             </div>
             <div className="form-row typography-controls">
               <label><span>글꼴</span><select value={draft.uiFontFamily} onChange={(e) => patch('uiFontFamily', e.target.value as AppConfig['uiFontFamily'])}>
@@ -544,19 +561,28 @@ export function SettingsModal({ config, mailboxLocked, schoolAlerts, onSaveSchoo
           <div className="appearance-note"><b>절제된 화면</b><span>중성 색상과 얇은 구분선을 사용해 콘텐츠에 집중하도록 구성했습니다.</span></div>
         </>}
         {tab === 'notifications' && <>
-          <NotificationAppearance style={draft} onChange={changes => setDraft(current => ({ ...current, ...changes }))} />
-          <ToggleRow label="내용 미리보기" description="알림에 보낸 사람, 제목 또는 메시지 내용을 표시합니다." value={draft.notificationPreview} onChange={value => patch('notificationPreview', value)} />
-          <ToggleRow label="알림 소리" description="쪽지와 학교 소식을 받으면 선택한 알림음을 재생합니다." value={draft.notificationSound} onChange={value => patch('notificationSound', value)} />
-          <NotificationToneField style={draft} onChange={tone => patch('notificationTone', tone)} />
-          <div className="settings-section-divider" />
-          <h3>알림 받기</h3>
-          <ToggleRow label="쿨메신저 쪽지 알림" description="새 쪽지가 도착하면 PC에 알립니다. 알림을 누르면 받은 쪽지함이 열립니다." value={draft.memoNotifications} onChange={value => patch('memoNotifications', value)} />
-          {schoolDraft && <ToggleRow label="학교 활동 알림" description="이 학교 계정의 업무, 대화, 공지를 PC 알림으로 받습니다." value={schoolDraft.enabled} onChange={enabled => setSchoolDraft({ ...schoolDraft, enabled })} />}
-          {schoolDraft?.enabled && <>
-            <ToggleRow label="업무 배정과 변경" description="새 업무 배정, 업무 답글, 상태 변경과 마감 알림을 받습니다." value={schoolDraft.tasks} onChange={tasks => setSchoolDraft({ ...schoolDraft, tasks })} />
-            <ToggleRow label="대화와 멘션" description="개인·그룹 대화, 참여 채널의 새 메시지, 멘션과 구독한 답글을 받습니다." value={schoolDraft.chats} onChange={chats => setSchoolDraft({ ...schoolDraft, chats })} />
-            <ToggleRow label="학교 공지" description="내게 공개된 새 공지가 올라오면 알림을 받습니다." value={schoolDraft.announcements} onChange={announcements => setSchoolDraft({ ...schoolDraft, announcements })} />
-          </>}
+          <section className="notice-policies" aria-label="종류별 알림">
+            <h3>종류별 알림</h3>
+            <p className="setting-help">재알림을 선택하면 읽을 때까지 선택한 간격으로 알려드려요.</p>
+            <NoticePolicyRow label="쿨메신저 쪽지" enabled={draft.memoNotifications} minutes={draft.memoReminderMinutes}
+              onChange={(memoNotifications, memoReminderMinutes) => setDraft(current => ({ ...current, memoNotifications, memoReminderMinutes }))}/>
+            {schoolDraft && <div className="notice-school">
+              <ToggleRow label="학교 활동 알림" description="이 학교 계정의 대화·업무·공지" value={schoolDraft.enabled}
+                onChange={enabled => setSchoolDraft({ ...schoolDraft, enabled })}/>
+              {schoolDraft.enabled && ([['chats', '대화와 멘션'], ['tasks', '업무 배정과 변경'], ['announcements', '학교 공지']] as const).map(([key, label]) =>
+                <NoticePolicyRow key={key} label={label} enabled={schoolDraft[key]} minutes={schoolDraft.reminders?.[key] ?? 0}
+                  onChange={(enabled, minutes) => setSchoolDraft({ ...schoolDraft, [key]: enabled, reminders: { ...schoolDraft.reminders, [key]: minutes } })}/>)}
+            </div>}
+          </section>
+          <details className="notice-options">
+            <summary>알림창 모양과 소리<WorkIcon name="chevronDown" size={16}/></summary>
+            <div className="notice-options-body">
+              <ToggleRow label="내용 미리보기" description="알림에 보낸 사람과 내용을 표시합니다." value={draft.notificationPreview} onChange={value => patch('notificationPreview', value)}/>
+              <ToggleRow label="알림 소리" description="알림이 도착하면 소리를 냅니다." value={draft.notificationSound} onChange={value => patch('notificationSound', value)}/>
+              <NotificationToneField style={draft} onChange={tone => patch('notificationTone', tone)}/>
+              <NotificationAppearance style={draft} onChange={changes => setDraft(current => ({ ...current, ...changes }))}/>
+            </div>
+          </details>
         </>}
         {tab === 'general' && <>
           <AppUpdates />
@@ -565,9 +591,9 @@ export function SettingsModal({ config, mailboxLocked, schoolAlerts, onSaveSchoo
           {!mailboxLocked && <PathField label="CoolMessenger UDB" value={draft.dbPath} onChoose={() => void choose('db', 'dbPath')} />}
           <PathField label="일정 폴더" value={draft.eventDir} onChoose={() => void choose('eventDir', 'eventDir')} />
           <div className="settings-section-divider" />
-          <h3>쪽지 첨부파일</h3><p className="setting-help">자동 다운로드를 꺼 두어도 받은 쪽지에서 첨부파일을 하나씩 또는 한꺼번에 받을 수 있습니다.</p>
+          <h3>쪽지 첨부파일</h3><p className="setting-help">다운로드를 누르면 아래 폴더에 저장합니다. 파일 옆의 ▾에서 ‘다른 이름으로 저장’을 선택하면 파일 이름과 위치를 바꿀 수 있습니다.</p>
           <ToggleRow label="받은 쪽지 첨부파일 자동 다운로드" description="새 쪽지가 도착하면 첨부파일을 지정한 폴더에 한 번만 저장합니다." value={draft.autoSaveAttachments} onChange={(value) => patch('autoSaveAttachments', value)} />
-          {draft.autoSaveAttachments && <PathField label="쪽지 첨부파일 저장 폴더" value={draft.attachmentSaveDir} onChoose={() => void choose('attachmentDir', 'attachmentSaveDir')} />}
+          <PathField label="쪽지 첨부파일 저장 폴더" value={draft.attachmentSaveDir} onChoose={() => void choose('attachmentDir', 'attachmentSaveDir')} />
           <div className="settings-section-divider" />
           <label><span>새로고침 주기(초)</span><input type="number" min={3} max={3600} value={draft.refreshSeconds} onChange={(e) => patch('refreshSeconds', Number(e.target.value))} /></label>
           <ToggleRow label="Windows 시작 시 자동 실행" description="로그인하면 교무.zip을 백그라운드에서 시작합니다." value={draft.launchAtLogin} onChange={(value) => patch('launchAtLogin', value)} />
@@ -622,55 +648,6 @@ function RangeField({ label, value, min, max, unit, onChange }: { label: string;
   return <label><span>{label} · {value}{unit}</span><input className="range" type="range" value={value} min={min} max={max} onChange={(e) => onChange(Number(e.target.value))} /></label>
 }
 
-export function DirectoryPanel({ directory, onMessage }: { directory: MessengerDirectory; onMessage?: (contactKey: number) => void }): React.JSX.Element {
-  const [query, setQuery] = useState('')
-  const normalized = query.trim().toLocaleLowerCase('ko')
-  const contactMap = useMemo(() => new Map(directory.contacts.map((contact) => [contact.key, contact])), [directory.contacts])
-  const groups = useMemo(() => directory.groups.map((group) => {
-    const groupMatches = Boolean(normalized) && group.name.toLocaleLowerCase('ko').includes(normalized)
-    const contacts = group.memberKeys
-      .map((key) => contactMap.get(key))
-      .filter((contact): contact is NonNullable<typeof contact> => Boolean(contact))
-      .filter((contact) => groupMatches || !normalized || `${contact.name} ${contact.displayName} ${contact.role} ${contact.extension}`.toLocaleLowerCase('ko').includes(normalized))
-    return { ...group, contacts }
-  }).filter((group) => group.contacts.length > 0), [contactMap, directory.groups, normalized])
-  const onlineCount = directory.contacts.filter((contact) => contact.status === 'online').length
-  const awayCount = directory.contacts.filter((contact) => contact.status === 'away').length
-
-  return <div className="directory-shell">
-      <div className="directory-toolbar">
-        <label className="directory-search"><span>⌕</span><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="이름, 부서, 담당 업무, 내선 검색" /></label>
-        <div className="directory-connection">
-          <span className={`presence-dot ${directory.connected ? 'online' : 'unknown'}`} />
-          <b>{directory.connected ? '연결됨' : '연결 중'}</b>
-          <span>{directory.contacts.length}명</span>
-        </div>
-      </div>
-      <div className="directory-summary">
-        <span><i className="presence-dot online" />온라인 {onlineCount}</span>
-        <span><i className="presence-dot away" />자리 비움 {awayCount}</span>
-        <span><i className="presence-dot offline" />오프라인 {Math.max(0, directory.contacts.length - onlineCount - awayCount)}</span>
-        {directory.syncing && <span className="directory-syncing"><i className="spinner" />주소록 갱신 중</span>}
-      </div>
-      {directory.error && <div className="directory-alert" role="alert">{directory.error}</div>}
-      <div className="directory-tree">
-        {groups.length === 0 && !directory.syncing
-          ? <EmptyState title="검색 결과가 없습니다" detail="다른 이름이나 부서명으로 검색해 보세요." />
-          : groups.map((group, index) => <details className="directory-group" key={`${group.key}-${group.name}`} open={Boolean(normalized) || index < 2}>
-            <summary><span className="directory-chevron">›</span><b>{group.name}</b><small>{group.contacts.length}</small></summary>
-            <div className="directory-members">
-              {group.contacts.map((contact) => <button type="button" className="directory-contact" key={contact.key} disabled={!onMessage} aria-label={`${contact.name}님에게 쪽지 쓰기`} onClick={() => onMessage?.(contact.key)}>
-                <span className={`presence-dot ${contact.status}`} title={presenceLabel(contact.status)} aria-hidden="true" />
-                <span className="directory-avatar">{contact.name.slice(0, 1)}</span>
-                <span className="directory-person"><b>{contact.name}</b>{contact.role && <small>{contact.role}</small>}{contact.extension && <span className="directory-extension">{contact.extension}</span>}</span>
-                {onMessage && <span className="directory-message-action" aria-hidden="true">쪽지</span>}
-              </button>)}
-            </div>
-          </details>)}
-      </div>
-    </div>
-}
-
 export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey, original, workspace, onClose, onSent }: {
   directory: MessengerDirectory
   mailboxId: string
@@ -696,7 +673,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   const [pinned, setPinned] = useState(Boolean(workspace?.pinned))
   const [saveStatus, setSaveStatus] = useState(initial ? '임시저장됨' : '')
   const [query, setQuery] = useState('')
-  const [selectedKeys, setSelectedKeys] = useState<number[]>(() => initial?.recipientKeys ?? (directory.contacts.some((contact) => contact.key === initialRecipientKey) ? [initialRecipientKey!] : []))
+  const [selectedKeys, setSelectedKeys] = useState<number[]>(() => initial?.recipientKeys ?? workspace?.recipientKeys ?? (directory.contacts.some((contact) => contact.key === initialRecipientKey) ? [initialRecipientKey!] : []))
   const [title, setTitle] = useState(() => {
     if (initial) return initial.title
     if (!original) return ''
@@ -711,13 +688,21 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   const [originalText, setOriginalText] = useState<string | null>(null)
   const [body, setBody] = useState(initial?.body ?? '')
   const [richBody, setRichBody] = useState<RichNode>(initial?.richBody ?? { type: 'doc', content: [{ type: 'paragraph' }] })
-  const [files, setFiles] = useState<MessageComposeAsset[]>(() => workspace?.assets.filter(item => initial ? initial.attachmentIds.includes(item.id) : forwardContent && !item.dataUrl) || [])
+  const [files, setFiles] = useState<MessageComposeAsset[]>(() => {
+    const items = workspace?.assets || []
+    if (!initial) return items.filter(item => forwardContent && !item.dataUrl)
+    const byId = new Map(items.map(item => [item.id, item]))
+    return initial.attachmentIds.flatMap(id => byId.get(id) || [])
+  })
+  const [attachmentNames, setAttachmentNames] = useState<Record<string, string>>(initial?.attachmentNames || {})
+  const [editingFile, setEditingFile] = useState<{ id: string; before: string } | null>(null)
   const [picking, setPicking] = useState(false)
   const [peopleOpen, setPeopleOpen] = useState(() => !(initialRecipientKey || initial?.recipientKeys.length) && !window.matchMedia('(max-width: 700px)').matches)
   const [allChips, setAllChips] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const directoryToggle = useRef<HTMLButtonElement>(null)
   const peoplePanelId = useId()
+  const attachmentListId = useId()
   const focusPeopleControl = useRef(false)
   useLayoutEffect(() => {
     if (!focusPeopleControl.current) return
@@ -736,19 +721,22 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   const [sendFailed, setSendFailed] = useState(Boolean(workspace?.uncertain))
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; if (!workspace) void window.coolcalendar.discardMessageAssets(assets.current).catch(() => undefined) } }, [])
   const inlineImages = messageImageIds(richBody).length
-  const hasContent = Boolean(body.trim() || inlineImages || files.length)
+  const containsTable = richBody.content?.some(node => node.type === 'table')
+  const hasContent = Boolean(body.trim() || inlineImages || containsTable || files.length)
   const quoting = Boolean(reply && includeOriginal)
   const quote = reply && includeOriginal ? [
     '원문 쪽지', `보낸 사람: ${reply.peer || '알 수 없음'}`,
     ...(reply.whenText ? [reply.whenText] : []),
     `제목: ${reply.title || '(제목 없음)'}`, '', originalText ?? reply.body
   ].join('\n').trimEnd() : ''
-  const replyBody = body.trim() || (inlineImages ? '[사진]' : files.length ? '[첨부파일]' : '')
+  const replyBody = body.trim() || (inlineImages ? '[사진]' : containsTable ? '[표]' : files.length ? '[첨부파일]' : '')
   const sendBody = quoting ? `${replyBody}\n\n─────\n${quote}` : replyBody
   const tooLong = body.length > 20_000 || sendBody.length > 20_000
+  const bodyNotice = tooLong ? (quoting ? '원문 포함을 해제하거나 답장을 줄여 주세요.' : '본문은 20,000자까지 보낼 수 있습니다.')
+    : quoting ? '원문 포함' : inlineImages ? `본문 이미지 ${inlineImages}개` : ''
   dirtyRef.current = hasContent || Boolean(title.trim())
-  const draft = useMemo<MessageDraft>(() => ({ recipientKeys: selectedKeys, title, body, richBody, attachmentIds: files.map(file => file.id), scheduled, reservation, includeOriginal }),
-    [selectedKeys, title, body, richBody, files, scheduled, reservation, includeOriginal])
+  const draft = useMemo<MessageDraft>(() => ({ recipientKeys: selectedKeys, title, body, richBody, attachmentIds: files.map(file => file.id), attachmentNames, scheduled, reservation, includeOriginal }),
+    [selectedKeys, title, body, richBody, files, attachmentNames, scheduled, reservation, includeOriginal])
   const lastSaved = useRef<MessageDraft | undefined>(initial ? draft : undefined)
   const firstDraft = useRef(draft)
   const latest = useRef(draft)
@@ -803,10 +791,32 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   }
   function removeFile(file: MessageComposeAsset): void {
     setFiles(current => current.filter(item => item.id !== file.id))
+    renameFile(file, file.name)
     assets.current = assets.current.filter(id => id !== file.id)
     if (!workspace) void window.coolcalendar.discardMessageAssets([file.id]).catch(() => undefined)
   }
 
+  function renameFile(file: MessageComposeAsset, name: string): void {
+    setAttachmentNames(current => {
+      const next = { ...current }
+      if (name === file.name) delete next[file.id]
+      else next[file.id] = name
+      return next
+    })
+  }
+
+  function moveFile(id: string, offset: number): void {
+    setFiles(current => {
+      const from = current.findIndex(file => file.id === id)
+      const to = from + offset
+      if (from < 0 || to < 0 || to >= current.length) return current
+      const next = [...current]
+      next.splice(to, 0, ...next.splice(from, 1))
+      return next
+    })
+  }
+
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null)
   const [sending, setSending] = useState(false)
   useEffect(() => {
     if (!picking && !sending && closePending.current) { closePending.current = false; handleClose.current() }
@@ -840,9 +850,15 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   const send = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
     if (sendingRef.current || picking || sendFailed) return
-    if (missing.length) { setError('주소록에서 확인할 수 없는 받는 사람을 제거한 뒤 보내 주세요.'); return }
+    if (missing.length) { setError('조직도에서 확인할 수 없는 받는 사람을 제거한 뒤 보내 주세요.'); return }
     if (selected.length === 0) { setError('받는 사람을 선택해 주세요.'); return }
     if (!hasContent) { setError('내용을 입력하거나 사진·파일을 첨부해 주세요.'); return }
+    const invalidFile = files.find(file => attachmentNames[file.id] !== undefined && !validMessageFilename(attachmentNames[file.id]))
+    if (invalidFile) {
+      setEditingFile({ id: invalidFile.id, before: attachmentNames[invalidFile.id] })
+      setError('첨부파일 이름을 확인해 주세요. Windows에서 사용할 수 있는 파일 이름을 입력하세요.')
+      return
+    }
     if (quoting && originalText === null) return
     if (tooLong) { setError('본문은 원문을 포함해 20,000자까지 보낼 수 있습니다.'); return }
     let scheduledFor: string | undefined
@@ -852,6 +868,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
         scheduledFor = new Date(reservation).toISOString()
       } catch (reason) { setError(userErrorMessage(reason)); return }
     }
+    setUploadProgress(null)
     sendingRef.current = true
     setSending(true)
     setError('')
@@ -859,7 +876,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
       if (workspace) await saveDraft(draft, true)
       const result = await window.coolcalendar.sendMessage({
         recipientKeys: selected.map((contact) => contact.key),
-        title: title.trim() || body.trim().split(/\r?\n/, 1)[0].slice(0, 80) || (inlineImages ? '사진을 보냈습니다' : '파일을 보냈습니다'),
+        title: title.trim() || body.trim().split(/\r?\n/, 1)[0].slice(0, 80) || (inlineImages ? '사진을 보냈습니다' : containsTable ? '표를 보냈습니다' : '파일을 보냈습니다'),
         body: sendBody,
         richBody: quoting ? { ...richBody, content: [
           ...(richBody.content || []),
@@ -868,8 +885,9 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
         ] } : richBody,
         ...(scheduledFor && { scheduledFor }),
         attachmentIds: files.map(file => file.id),
+        attachmentNames,
         clientSendId
-      })
+      }, files.length ? setUploadProgress : undefined)
       if (workspace) closing.current = true
       onSent(result)
     } catch (reason) {
@@ -883,15 +901,15 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
     }
   }
 
-  return <Modal title={forwarding ? '쪽지 전달' : reply ? '쪽지 답장' : '새 쪽지'} subtitle={!workspace && reply ? `${reply.peer || '보낸 사람'}님의 쪽지에 답장합니다.` : undefined} onClose={requestClose} size="large" headerActions={workspace && <div className="draft-window-tools">
+  return <Modal title={forwarding ? '쪽지 전달' : reply ? '쪽지 답장' : '새쪽지'} subtitle={!workspace && reply ? `${reply.peer || '보낸 사람'}님의 쪽지에 답장합니다.` : undefined} onClose={requestClose} size="large" headerActions={workspace && <div className="draft-window-tools">
     <span role="status">{saveStatus}</span>
     <button type="button" aria-label="상단 고정" aria-pressed={pinned} className="button secondary small draft-pin" onClick={() => void window.coolcalendar.drafts.pin(!pinned).then(setPinned).catch(reason => setError(userErrorMessage(reason)))}>
       <WorkIcon name="pin" size={14}/>{pinned ? '상단 고정 중' : '상단 고정'}
     </button>
   </div>}>
-    <form {...fileDrop(files => void chooseAssets('file', files), locked || picking || discardOpen)} className={`compose-layout compose-modern ${peopleOpen ? 'people-open' : 'people-closed'}`} onSubmit={(event) => void send(event)}>
-      <aside id={peoplePanelId} className="compose-recipients" hidden={!peopleOpen} aria-label="주소록">
-        <div className="compose-people-heading"><b><WorkIcon name="people" size={16} />주소록</b><button type="button" aria-label="주소록 접기" onClick={() => showPeople(false)}>완료</button></div>
+    <form {...fileDrop(files => chooseAssets('file', files), locked || picking || discardOpen)} className={`compose-layout compose-modern ${peopleOpen ? 'people-open' : 'people-closed'}`} onSubmit={(event) => void send(event)}>
+      <aside id={peoplePanelId} className="compose-recipients" hidden={!peopleOpen} aria-label="조직도">
+        <div className="compose-people-heading"><b><WorkIcon name="people" size={16} />조직도</b><button type="button" aria-label="조직도 접기" onClick={() => showPeople(false)}>완료</button></div>
         <label className="directory-search"><WorkIcon name="search" size={15} /><input ref={searchRef} data-autofocus={peopleOpen || undefined} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
           if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
           event.preventDefault()
@@ -912,16 +930,18 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
           {groups.length === 0 && <p className="compose-no-result">검색 결과가 없습니다.</p>}
         </div>
       </aside>
-      {peopleOpen && <AddressBookDivider panelId={peoplePanelId}/>}
+      {peopleOpen && <ComposeDivider panelId={peoplePanelId}/>}
       <section className="compose-editor">
         <div className="compose-selected">
           <span className="compose-field-label">받는 사람</span>
           <div className="compose-recipient-chips">
-            {selected.length === 0 && <small>선택한 사람 없음</small>}
+            {selected.length === 0 && peopleOpen && <small>조직도에서 선택하세요</small>}
             {shownContacts.map(contact => <button type="button" disabled={locked} key={contact.key} aria-label={`${contact.name} 받는 사람에서 제거`} onClick={() => toggle(contact.key)}>{contact.name}<WorkIcon name="close" size={11}/></button>)}
             {selected.length > 3 && <button type="button" className="compose-more-recipients" aria-expanded={allChips} onClick={() => setAllChips(open => !open)}>{allChips ? '접기' : `외 ${selected.length - 3}명`}</button>}
           </div>
-          <button type="button" className="compose-people-toggle" ref={directoryToggle} aria-controls={peoplePanelId} aria-expanded={peopleOpen} onClick={() => showPeople(!peopleOpen)}><WorkIcon name="people" size={15}/>주소록</button>
+          <button type="button" className="compose-people-toggle" ref={directoryToggle} aria-controls={peoplePanelId} aria-expanded={peopleOpen} onClick={() => showPeople(!peopleOpen)}>
+            <WorkIcon name="people" size={15}/>{peopleOpen ? '조직도 접기' : selected.length ? '조직도' : '받는 사람 선택'}
+          </button>
         </div>
         <label className="compose-title-field"><span className="compose-field-label">제목</span><input disabled={locked} value={title} maxLength={200} onChange={event => setTitle(event.target.value)} onKeyDown={event => {
           if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
@@ -930,7 +950,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
         }} placeholder="제목 입력 (선택)" title="제목을 비워두면 본문의 첫 줄을 사용합니다." /></label>
         <div className="compose-body">
           <MessageRichEditor initialContent={restored} focusBody={Boolean(initialRecipientKey || initial?.recipientKeys.length)} onFile={() => void chooseAssets('file')} mailboxId={mailboxId} disabled={locked || picking} onChange={(text, doc) => { setBody(text); setRichBody(doc); if (!sendFailed) setError('') }} onImage={() => chooseAssets('image')} onEmoticon={id => chooseAssets({ emoticon: id })} />
-          <div className="compose-body-status"><span>{quoting ? (tooLong ? '원문 포함을 해제하거나 답장을 줄여 주세요.' : '원문 포함') : inlineImages ? `본문 이미지 ${inlineImages}개` : ''}</span><span className={tooLong ? 'over-limit' : ''}>{(quoting ? sendBody.length : body.length).toLocaleString('ko-KR')} / 20,000</span></div>
+          {bodyNotice && <div className={`compose-body-status${tooLong ? ' over-limit' : ''}`}>{bodyNotice}</div>}
         </div>
         {reply && <section className="compose-original" aria-label="원문 쪽지">
           <header>
@@ -947,14 +967,37 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
           </div>
         </section>}
         {files.length > 0 && <section className="compose-attachments" aria-label="첨부파일">
+          <ComposeDivider panelId={attachmentListId} attachmentCount={files.length}/>
           <div className="compose-attachment-heading"><b>첨부파일 {files.length}개</b><span>{messageFileSize(files.reduce((sum, file) => sum + file.size, 0))}</span></div>
-          <ul>{files.map(file => <li key={file.id}><WorkIcon name="file" size={16}/><span className="compose-file-name" title={file.name}>{file.name}</span><small>{messageFileSize(file.size)}</small><button type="button" aria-label={`${file.name} 첨부 취소`} disabled={locked} onClick={() => removeFile(file)}><WorkIcon name="close" size={14}/></button></li>)}</ul>
+          <ul id={attachmentListId}>{files.map((file, index) => {
+            const name = attachmentNames[file.id] ?? file.name
+            return <li data-attachment-row key={file.id}><WorkIcon name="file" size={16}/>
+              {editingFile?.id === file.id ? <input className="compose-file-name" aria-label="첨부파일 이름" autoFocus maxLength={255}
+                value={name} disabled={locked} onFocus={e => e.currentTarget.setSelectionRange(0, name.lastIndexOf('.') > 0 ? name.lastIndexOf('.') : name.length)}
+                onChange={e => renameFile(file, e.target.value)} onBlur={() => setEditingFile(null)}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return
+                  e.preventDefault(); e.stopPropagation()
+                  if (e.key === 'Escape') renameFile(file, editingFile.before)
+                  setEditingFile(null)
+                }}/> : <span className="compose-file-name" title={name}>{name}</span>}
+              <small>{messageFileSize(file.size)}</small>
+              <button type="button" title="이름 변경" aria-label={`${name} 이름 변경`} disabled={locked}
+                onClick={() => setEditingFile({ id: file.id, before: name })}><WorkIcon name="edit" size={14}/></button>
+              <button type="button" title="위로 이동" aria-label={`${name} 위로 이동`} disabled={locked || index === 0}
+                onClick={() => moveFile(file.id, -1)}><WorkIcon name="chevronUp" size={15}/></button>
+              <button type="button" title="아래로 이동" aria-label={`${name} 아래로 이동`} disabled={locked || index === files.length - 1}
+                onClick={() => moveFile(file.id, 1)}><WorkIcon name="chevronDown" size={15}/></button>
+              <button type="button" aria-label={`${name} 첨부 취소`} disabled={locked} onClick={() => removeFile(file)}><WorkIcon name="close" size={14}/></button>
+            </li>
+          })}</ul>
         </section>}
         {!!workspace?.forwardMissingFiles?.length && <p className="compose-draft-notice compose-forward-missing" role="status">첨부할 수 없는 원본 파일 {workspace.forwardMissingFiles.length}개 · {workspace.forwardMissingFiles.join(', ')}</p>}
         {picking && <p className="compose-preparing" role="status">파일 준비 중…</p>}
       </section>
       <footer className="modal-actions compose-actions">
-        {workspace && !error && (!directory.connected || missing.length > 0) && <p className="compose-draft-notice">{!directory.connected ? '쪽지 연결을 기다리고 있습니다. 초안은 이 PC에 저장됩니다.' : '주소록에서 확인할 수 없는 받는 사람이 있습니다. 수신자를 확인해 주세요.'}</p>}
+        {sending && files.length > 0 && <UploadMeter progress={uploadProgress} />}
+        {workspace && directory.connected && !error && missing.length > 0 && <p className="compose-draft-notice">조직도에서 확인할 수 없는 받는 사람이 있습니다. 수신자를 확인해 주세요.</p>}
         {error && <p className="form-error compose-error" role="alert">{error}</p>}
         <div className="compose-reservation">
           <label className="compose-schedule-label"><input type="checkbox" checked={scheduled} disabled={locked} onChange={event => {
@@ -979,13 +1022,13 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   </Modal>
 }
 
-function messageFileSize(bytes: number): string { return bytes < 1024 ? `${bytes}B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB` }
 
-function AddressBookDivider({ panelId }: { panelId: string }): React.JSX.Element {
+function ComposeDivider({ panelId, attachmentCount }: { panelId: string; attachmentCount?: number }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
-  const drag = useRef<{ x: number; width: number } | null>(null)
-  const minimum = 180
-  const storageKey = 'coolcalendar:compose-address-book-width'
+  const drag = useRef<{ start: number; size: number } | null>(null)
+  const attachments = attachmentCount !== undefined
+  const minimum = attachments ? 40 : 180
+  const storageKey = attachments ? 'coolcalendar:compose-attachment-height' : 'coolcalendar:compose-address-book-width'
   const [preferred, setPreferred] = useState<number | null>(() => {
     try {
       const saved = Number(localStorage.getItem(storageKey))
@@ -993,47 +1036,59 @@ function AddressBookDivider({ panelId }: { panelId: string }): React.JSX.Element
     } catch { return null }
   })
   const [maximum, setMaximum] = useState(480)
-  const [defaultWidth, setDefaultWidth] = useState(250)
-  const width = Math.min(preferred ?? defaultWidth, maximum)
+  const [defaultSize, setDefaultSize] = useState(attachments ? 40 : 250)
+  const size = Math.min(preferred ?? defaultSize, maximum)
   useLayoutEffect(() => {
-    const form = ref.current!.parentElement!
+    const owner = ref.current!.parentElement!
+    const container = attachments ? owner.parentElement! : owner
     const measure = (): void => {
-      setMaximum(Math.max(minimum, Math.min(480, form.clientWidth - 360)))
-      setDefaultWidth(window.innerWidth <= 800 ? 218 : 250)
+      if (attachmentCount !== undefined) {
+        setMaximum(Math.max(minimum, Math.floor(container.clientHeight * .5) - 52))
+        setDefaultSize(Math.min(160, attachmentCount * 42 - 2))
+      } else {
+        setMaximum(Math.max(minimum, Math.min(480, container.clientWidth - 360)))
+        setDefaultSize(window.innerWidth <= 800 ? 218 : 250)
+      }
     }
     measure()
     const observer = new ResizeObserver(measure)
-    observer.observe(form)
+    observer.observe(container)
     return () => observer.disconnect()
-  }, [])
+  }, [attachmentCount, attachments, minimum])
   useLayoutEffect(() => {
-    const form = ref.current!.parentElement!
-    form.style.setProperty('--address-book-width', `${width}px`)
-    return () => { form.style.removeProperty('--address-book-width') }
-  }, [width])
+    const owner = ref.current!.parentElement!
+    const property = attachments ? '--attachment-list-height' : '--address-book-width'
+    owner.style.setProperty(property, `${size}px`)
+    return () => { owner.style.removeProperty(property) }
+  }, [attachments, size])
   function change(value: number): void {
     const next = Math.round(Math.max(minimum, Math.min(maximum, value)))
     setPreferred(next)
     try { localStorage.setItem(storageKey, String(next)) } catch { /* Storage is optional. */ }
   }
-  return <div ref={ref} className="compose-divider" role="separator" aria-controls={panelId}
-    aria-label="주소록 너비" aria-orientation="vertical" aria-valuemin={minimum} aria-valuemax={maximum}
-    aria-valuenow={width} tabIndex={0} title="드래그하거나 좌우 방향키로 주소록 너비 조절"
+  const increaseKey = attachments ? 'ArrowUp' : 'ArrowRight'
+  const decreaseKey = attachments ? 'ArrowDown' : 'ArrowLeft'
+  return <div ref={ref} className={attachments ? 'compose-attachment-divider' : 'compose-divider'} role="separator" aria-controls={panelId}
+    aria-label={attachments ? '첨부파일 목록 높이' : '조직도 너비'} aria-orientation={attachments ? 'horizontal' : 'vertical'} aria-valuemin={minimum} aria-valuemax={maximum}
+    aria-valuenow={size} tabIndex={0} title={attachments ? '드래그하거나 위아래 방향키로 첨부파일 목록 높이 조절' : '드래그하거나 좌우 방향키로 조직도 너비 조절'}
     onPointerDown={event => {
       if (event.button !== 0 || !event.isPrimary) return
       event.preventDefault()
       event.currentTarget.focus()
       event.currentTarget.setPointerCapture(event.pointerId)
-      drag.current = { x: event.clientX, width }
+      drag.current = { start: attachments ? -event.clientY : event.clientX, size }
     }}
     onPointerMove={event => {
-      if (drag.current && event.currentTarget.hasPointerCapture(event.pointerId)) change(drag.current.width + event.clientX - drag.current.x)
+      if (drag.current && event.currentTarget.hasPointerCapture(event.pointerId)) {
+        const position = attachments ? -event.clientY : event.clientX
+        change(drag.current.size + position - drag.current.start)
+      }
     }}
     onLostPointerCapture={() => { drag.current = null }}
     onKeyDown={event => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      if (![increaseKey, decreaseKey, 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
-      change(event.key === 'Home' ? minimum : event.key === 'End' ? maximum : width + (event.key === 'ArrowRight' ? 16 : -16))
+      change(event.key === 'Home' ? minimum : event.key === 'End' ? maximum : size + (event.key === increaseKey ? 16 : -16))
     }}/>
 }
 

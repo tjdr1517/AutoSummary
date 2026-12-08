@@ -1,3 +1,4 @@
+import type { ReportUpload } from './upload-progress'
 import type { SurveyAnswer, SurveyView, SurveyStatistics, SurveyDraft, SurveyCreated } from './survey'
 import type { NotificationExample, NotificationStyle } from './notification-style'
 export type MessageDirection = 'recv' | 'send'
@@ -5,7 +6,8 @@ export type MessageDirection = 'recv' | 'send'
 export interface MessageDownloadResult {
   folder: string
   saved: number
-  failures: { index: number; reason: string }[]
+  savedPath?: string
+  failures: { index: number; reason: string; expired?: boolean }[]
 }
 
 export interface MessageAttachment {
@@ -192,6 +194,7 @@ export interface AppConfig extends NotificationStyle {
   uiFontFamily: 'coolcalendar' | 'malgun' | 'system'
   uiFontScale: number
   messageDensity: 'comfortable' | 'compact'
+  memoReminderMinutes: number
   memoNotifications: boolean
   mainBounds?: WindowBounds
   mainMaximized?: boolean
@@ -321,6 +324,7 @@ export interface SendMessageInput {
   scheduledFor?: string
   richBody?: import('./school').RichNode
   attachmentIds?: string[]
+  attachmentNames?: Record<string, string>
   recipientKeys: number[]
   title: string
   body: string
@@ -391,7 +395,8 @@ export interface CoolCalendarApi {
   loginCoolMessenger: (input: MessengerLoginInput) => Promise<void>
   logoutCoolMessenger: () => Promise<void>
   downloadMessageAttachment: (messageKey: number, index: number) => Promise<string>
-  downloadMessageAttachments: (messageKey: number, direction: MessageDirection, indices?: number[]) => Promise<MessageDownloadResult | null>
+  downloadMessageAttachments: (messageKey: number, direction: MessageDirection, indices?: number[], destination?: 'default' | 'choose' | 'save-as') => Promise<MessageDownloadResult | null>
+  getMessageAttachmentStatus: (messageKey: number, direction: MessageDirection) => Promise<{ path: string; expired: boolean }[]>
   getMessageAttachmentPaths: (messageKey: number, direction: MessageDirection) => Promise<string[]>
   markMessageRead: (messageKey: number) => Promise<MarkReadResult>
   chooseMessageAssets: (kind: 'image' | 'file', dropped?: File[]) => Promise<MessageComposeAsset[]>
@@ -400,7 +405,7 @@ export interface CoolCalendarApi {
   getRecentMessageEmoticons: (ids: string[]) => Promise<MessageEmoticon[]>
   prepareMessageEmoticon: (id: string) => Promise<MessageComposeAsset>
   discardMessageAssets: (ids: string[]) => Promise<void>
-  sendMessage: (input: SendMessageInput) => Promise<SendMessageResult>
+  sendMessage: (input: SendMessageInput, onProgress?: ReportUpload) => Promise<SendMessageResult>
   recallMessage: (input: RecallMessageInput) => Promise<RecallMessageResult>
   analyzeMessage: (messageKey: number) => Promise<MessageAnalysis>
   dismissAiEventSuggestion: (messageKey: number) => Promise<void>

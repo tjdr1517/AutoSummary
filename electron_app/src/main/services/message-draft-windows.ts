@@ -15,6 +15,7 @@ interface SavedDraft {
   forward?: boolean
   forwardMissingFiles?: string[]
   recipientKey?: number
+  recipientKeys?: number[]
   draft?: MessageDraft
   updated: number
   uncertain?: boolean
@@ -113,7 +114,8 @@ export class MessageDraftWindows {
       return
     }
     const saved: SavedDraft = request.id ? readDraft(scope, request.id) : {
-      id: randomUUID(), original, forward: request.forward, recipientKey: request.forward ? undefined : request.recipientKey, updated: Date.now()
+      id: randomUUID(), original, forward: request.forward, recipientKey: request.forward ? undefined : request.recipientKey,
+      recipientKeys: !original && request.recipientKeys ? [...new Set(request.recipientKeys)] : undefined, updated: Date.now()
     }
     const window = this.create(saved.forward ? '쪽지 전달' : saved.original ? '쪽지 답장' : '새 쪽지')
     const sender = window.webContents
@@ -194,7 +196,7 @@ export class MessageDraftWindows {
     const { config, directory } = this.snapshot()
     s.ready = true
     return { id: s.saved.id, mailboxId: s.scope, directory, appearance: { uiTheme: config.uiTheme, uiFontFamily: config.uiFontFamily, uiFontScale: config.uiFontScale },
-      recipientKey: s.saved.recipientKey, original: s.saved.original, forward: s.saved.forward, forwardContent, forwardMissingFiles: s.saved.forwardMissingFiles,
+      recipientKey: s.saved.recipientKey, recipientKeys: s.saved.recipientKeys, original: s.saved.original, forward: s.saved.forward, forwardContent, forwardMissingFiles: s.saved.forwardMissingFiles,
       draft: s.saved.draft, assets: restored, uncertain: Boolean(s.saved.uncertain), pinned: s.window.isAlwaysOnTop() }
   }
   async stage(sender: WebContents, items: MessageComposeAsset[]): Promise<MessageComposeAsset[]> {

@@ -122,15 +122,16 @@ async function verify() {
     const openSettings = async () => {
       await run("document.querySelector('.hub-profile-trigger').click(); [...document.querySelectorAll('#school-account-options button')].find(b=>b.textContent.trim()==='설정').click()")
       await run("[...document.querySelectorAll('.settings-nav button')].find(b=>b.textContent==='알림').click()")
+      await run("document.querySelector('.notice-options summary').click()")
     }
     const control = (selector, value) => run(`(() => { const el=document.querySelector(${JSON.stringify(selector)});
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,${JSON.stringify(value)});
       el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true})) })()`)
     if (process.env.COOLCALENDAR_TEST_OFFLINE === '1') {
       const nav = label => run(`[...document.querySelectorAll('.hub-navigation > button')].find(b=>b.querySelector('span')?.textContent===${JSON.stringify(label)}).click()`)
-      await nav('주소록')
-      assert.equal(await run("document.querySelector('.directory-page h1')?.textContent"), '주소록')
-      assert.equal(await run("[...document.querySelectorAll('.hub-navigation > button span')].map(e=>e.textContent).indexOf('주소록') === [...document.querySelectorAll('.hub-navigation > button span')].map(e=>e.textContent).indexOf('알림')+1"), true)
+      await nav('조직도')
+      assert.equal(await run("document.querySelector('.directory-page h1')?.textContent"), '조직도')
+      assert.equal(await run("[...document.querySelectorAll('.hub-navigation > button span')].map(e=>e.textContent).indexOf('조직도') === [...document.querySelectorAll('.hub-navigation > button span')].map(e=>e.textContent).indexOf('알림')+1"), true)
       const room = label => run(`[...document.querySelectorAll('.hub-channel-list button')].find(b=>b.textContent.includes(${JSON.stringify(label)})).click()`)
       await room('학년 협의')
       await until(() => run("!!document.querySelector('.channel-alert-mode select')"), 'channel header')
@@ -307,7 +308,8 @@ async function verify() {
     await control('input[aria-label="알림 표시 시간"]', '15')
     await control('select[aria-label="알림창 위치"]', '4')
     await run("document.querySelector('.notice-position-map').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true}))")
-    await run("for (const label of ['대화와 멘션','알림 소리','내용 미리보기']) [...document.querySelectorAll('.settings-pane .toggle-row')].find(row=>row.querySelector('b').textContent===label).querySelector('button').click()")
+    await control('select[aria-label="대화와 멘션 수신 방식"]', 'off')
+    await run("for (const label of ['알림 소리','내용 미리보기']) [...document.querySelectorAll('.settings-pane .toggle-row')].find(row=>row.querySelector('b').textContent===label).querySelector('button').click()")
     assert.ok(await run("document.querySelector('.cc-notice-card strong').textContent.includes('김선생') && document.querySelector('.notice-tone-field select').disabled"))
     if (process.env.COOLCALENDAR_TEST_SETTINGS_SCREENSHOT) {
       await run("document.querySelector('.notice-appearance').scrollIntoView({block:'start'})")

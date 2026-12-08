@@ -296,6 +296,7 @@ async function verify() {
   await click('.hub-profile-trigger')
   await clickText('#school-account-options button', '설정')
   await clickText('.settings-nav button', '알림')
+  await click('.notice-options summary')
   await waitFor(() => run("!!document.querySelector('.settings-pane [role=switch]')"), 'notification settings')
   await run("const mode=document.querySelector('select[aria-label=\"알림 표시 방식\"]'); mode.value='custom'; mode.dispatchEvent(new Event('change',{bubbles:true}))")
   await run("document.querySelector('.notice-colors [aria-label=하늘색]').click()")
@@ -328,7 +329,7 @@ async function verify() {
   }, 'memo warning published')
   assert.equal(warning.connected, true)
   assert.equal(warning.error, '')
-  await clickText('.hub-navigation > button', '주소록')
+  await clickText('.hub-navigation > button', '조직도')
   await waitFor(() => run("!!document.querySelector('.directory-page')"), 'directory page')
   assert.equal(await run("!!document.querySelector('.directory-page .directory-alert')"), false)
   await clickText('#hub-mail-navigation button', '받은 쪽지')
@@ -361,6 +362,10 @@ async function verify() {
   assert.equal(downloaded.filter(message => message.memoId === 44).length, 1)
   assert.equal(downloaded.some(message => message.memoId === 46), false)
   assert.equal(downloaded.find(message => message.memoId === 47).unread, false)
+  const wideQueue = JSON.stringify({ msg: [{ ...pending, msgIdentity: 50, title: '유니코드 대기 쪽지' }, foreign] })
+  client.write(frame(10, deflateSync(Buffer.from('\uFEFF' + wideQueue + '\0', 'utf16le')), true))
+  await waitFor(() => run("document.querySelector('.message-list')?.textContent.includes('유니코드 대기 쪽지')"), 'UTF-16 queued memo in inbox')
+  assert.equal((await inbox()).messages.some(message => message.memoId === 46), false)
 
   const jsonGroupMemo = { ...pending, msgIdentity: 48, title: '참조로 받은 실시간 단체 쪽지' }
   const groupPayload = Buffer.from(JSON.stringify(jsonGroupMemo) + '\0')

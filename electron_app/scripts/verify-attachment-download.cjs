@@ -26,12 +26,13 @@ buildSync({
     const attachments = names.map((name, i) => ({name, size:sizes[i], kind:i === 5 ? 'image' : 'file', localPath:''}))
     window.calls = []
     window.coolcalendar = {
-      getMessageAttachmentPaths:async () => names.map((name,i) => i < 2 ? '' : 'C:/fixture/'+name),
+      getMessageAttachmentStatus:async () => names.map((name,i) => ({path:i < 2 ? '' : 'C:/fixture/'+name, expired:window.expiredOnOpen === i})),
       on:()=>()=>{},
-      downloadMessageAttachment:(key,index) => {
-        window.calls.push([key,index])
-        return new Promise((resolve,reject) => {window.finish = ok => ok ? resolve('C:/fixture/'+names[index]) : reject(Error('연결 실패'))})
+      downloadMessageAttachments:(key,direction,[index],destination) => {
+        window.calls.push([key,direction,index,destination])
+        return new Promise(resolve => {window.finish = ok => ok === null ? resolve(null) : ok === 'expired' ? resolve({saved:0,failures:[{index,expired:true,reason:'서버에 파일이 없습니다.'}]}) : ok ? resolve({saved:1,savedPath:destination === 'save-as' ? 'C:/chosen/평가계획-최종.xlsm' : 'C:/default/'+names[index],failures:[]}) : resolve({saved:0,failures:[{index,reason:'파일 서버가 응답하지 않아 만료 여부를 확인할 수 없습니다.'}]})})
       },
+      showItemInFolder:async path=>{window.calls.push(['reveal',path])},
       openExternal:async path=>{window.calls.push(path)}
     }
     const root = createRoot(document.querySelector('main'))
@@ -40,7 +41,7 @@ buildSync({
     }} />)
     window.showExample('recv')
   ` },
-  bundle:true, jsx:'automatic', outfile:join(temp,'app.js'), loader:{'.ttf':'file','.png':'file'}
+  bundle:true, jsx:'automatic', outfile:join(temp,'app.js'), loader:{'.ttf':'file','.png':'file','.svg':'file'}
 })
 writeFileSync(join(temp,'index.html'), '<html lang="ko"><meta charset="utf-8"><link rel="stylesheet" href="app.css"><main style="padding:20px"></main><script src="app.js"></script></html>')
 
@@ -63,13 +64,39 @@ async function verify() {
     const columns = "getComputedStyle(document.querySelector('.message-file-list ul')).gridTemplateColumns.split(' ').length"
     assert.equal(await run(columns), 2)
     assert.equal(await run("document.querySelector('summary span').textContent"), '6개')
-    await run(`${row(0)}.click()`)
+    const primary = index => `document.querySelectorAll('.attachment-save')[${index}]`
+    assert.equal(await run(`${primary(0)}.title`), '기본 폴더에 다운로드')
+    assert.equal(await run(`${primary(2)}.title`), '파일 열기')
+    await run(`${primary(0)}.click()`)
     await waitFor(`${row(0)}.disabled && ${row(0)}.textContent.includes('다운로드 중')`)
     await run(`${row(2)}.click()`)
     await run('window.finish(true)')
     await waitFor(`${row(0)}.querySelector('.message-file-action').textContent === '열기'`)
     await run(`${row(0)}.click()`)
-    assert.deepEqual(await run('window.calls'), [[42,0], 'C:/fixture/'+names[2], 'C:/fixture/'+names[0]])
+    assert.deepEqual(await run('window.calls'), [[42,'recv',0,'default'], 'C:/fixture/'+names[2], 'C:/default/'+names[0]])
+    const menuAction = async label => {
+      await run("document.querySelector('.attachment-options').click()")
+      await waitFor("!!document.querySelector('.attachment-save-menu:popover-open')")
+      await run(`Array.from(document.querySelectorAll('.attachment-save-menu:popover-open button')).find(b => b.textContent === ${JSON.stringify(label)}).click()`)
+      await waitFor("!document.querySelector('.attachment-save-menu:popover-open')")
+    }
+    assert.equal(await run("!!document.querySelector('.message-download-result button')"), false)
+    await menuAction('폴더에서 보기')
+    assert.deepEqual(await run('window.calls.at(-1)'), ['reveal','C:/default/'+names[0]])
+    await menuAction('다른 이름으로 저장')
+    assert.deepEqual(await run('window.calls.at(-1)'), [42,'recv',0,'save-as'])
+    await run('window.finish(null)')
+    await waitFor("!document.querySelector('.attachment-save').disabled")
+    await menuAction('폴더에서 보기')
+    assert.deepEqual(await run('window.calls.at(-1)'), ['reveal','C:/default/'+names[0]])
+    await menuAction('다른 이름으로 저장')
+    await run('window.finish(true)')
+    await waitFor("!document.querySelector('.attachment-options').disabled")
+    await menuAction('폴더에서 보기')
+    assert.deepEqual(await run('window.calls.at(-1)'), ['reveal','C:/chosen/평가계획-최종.xlsm'])
+    assert.equal(await run(`${primary(0)}.title`), '파일 열기')
+    await run(`${primary(0)}.click()`)
+    assert.equal(await run('window.calls.at(-1)'), 'C:/chosen/평가계획-최종.xlsm')
     const bounds = await run(`(() => {
       const rect = document.querySelector('.message-file-list').getBoundingClientRect()
       return {x:Math.floor(rect.x), y:Math.floor(rect.y), width:Math.ceil(rect.width), height:Math.ceil(rect.height)}
@@ -79,7 +106,7 @@ async function verify() {
     await run(`${row(1)}.click()`)
     await waitFor(`${row(1)}.disabled`)
     await run('window.finish(false)')
-    await waitFor(`${row(1)}.parentElement.querySelector('[role=alert]')?.textContent === '연결 실패' && !${row(1)}.disabled`)
+    await waitFor(`${row(1)}.closest('li').querySelector('[role=alert]')?.textContent.includes('만료 여부를 확인할 수 없습니다') && !${row(1)}.disabled`)
     await run(`${row(1)}.click()`)
     await run('window.finish(true)')
     await waitFor(`${row(1)}.querySelector('.message-file-action').textContent === '열기' && !document.querySelector('[role=alert]')`)
@@ -87,19 +114,31 @@ async function verify() {
     assert.equal(await run(columns), 1)
     const fits = await run(`(() => {
       const row = document.querySelector('.attachment-file'), name = row.querySelector('b')
-      return [row.scrollWidth <= row.clientWidth, name.scrollWidth <= name.clientWidth,
-        name.getBoundingClientRect().height > parseFloat(getComputedStyle(name).lineHeight)]
+      return [row.scrollWidth <= row.clientWidth, name.scrollWidth > name.clientWidth,
+        Math.round(name.getBoundingClientRect().height) === Math.round(parseFloat(getComputedStyle(name).lineHeight)),
+        getComputedStyle(name).textOverflow, name.title]
     })()`)
-    assert.deepEqual(fits,[true,true,true])
+    assert.deepEqual(fits,[true,true,true,'ellipsis',names[0]])
     await run("document.querySelector('summary').click()")
     await waitFor("!document.querySelector('details').open")
     await waitFor("document.querySelector('details').clientHeight <= document.querySelector('summary').offsetHeight + 1")
     await run("window.showExample('send')")
     await waitFor(`${row(1)}?.textContent.includes('원본 파일 없음') && ${row(1)}.disabled`)
+    await run("window.showExample('recv')")
+    await waitFor(`${row(0)} && !${row(0)}.disabled`)
+    await run(`${row(0)}.click()`)
+    await run("window.finish('expired')")
+    await waitFor(`${row(0)}.disabled && ${row(0)}.closest('li').querySelector('.attachment-expired')?.textContent === '기간 만료'`)
+    assert.equal(await run(`!!${row(0)}.closest('li').querySelector('.attachment-save-group')`), false)
     await run("window.showExample('link')")
     await waitFor("!document.querySelector('.message-file-list') && !!document.querySelector('.message-attachment-link')")
     await run("document.querySelector('.message-attachment-link').click()")
     assert.equal(await run('window.calls.at(-1)'), 'https://example.org/')
+    const callsBeforeOpen = await run('window.calls.length')
+    await run("window.expiredOnOpen=0;window.showExample('recv')")
+    await waitFor(`${row(0)}?.closest('li').querySelector('.attachment-expired')?.textContent === '기간 만료'`)
+    assert.equal(await run(`!!${row(0)}.closest('li').querySelector('.attachment-save-group')`), false)
+    assert.equal(await run('window.calls.length'), callsBeforeOpen)
     console.log('PASS: full names on narrow and wide screens, download, open, retry, unavailable files, collapse and message link')
   } finally { win.destroy() }
 }

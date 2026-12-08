@@ -33,6 +33,7 @@
 .work-toolbar { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .work-search { display: flex; align-items: center; gap: 8px; max-width: 370px; flex: 1; padding: 0 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
 .work-search input { width: 100%; min-width: 0; height: 37px; border: 0; color: var(--text); background: transparent; }
+.work-search:focus-within { border-color: var(--muted); }
 .work-toolbar > select, .work-submissions select, .work-staff > section > input { border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--panel); padding: 8px 10px; }
 .work-table { border: 1px solid var(--line); border-radius: 9px; background: var(--panel); overflow: hidden; }
 .work-table-head, .work-row { display: grid; grid-template-columns: minmax(170px, 1fr) 95px 120px 100px; gap: 12px; align-items: center; }

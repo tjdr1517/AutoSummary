@@ -1,3 +1,4 @@
+import type { ReportUpload } from '../shared/upload-progress'
 import type { SurveyAnswer, SurveyDraft } from '../shared/survey'
 import { app, BrowserWindow } from 'electron'
 import { createHash } from 'node:crypto'
@@ -11,7 +12,7 @@ import { connectGoogle, moveSyncMapping, moveSyncMappingToTrash, restoreSyncMapp
 import { CoolMessengerSession, EMPTY_MESSENGER_DIRECTORY, messengerCredentials, readGentooHost, type MessengerCredentials } from './services/coolmessenger-protocol'
 import { loadMessengerAccount, matchesMessengerUdb, messengerMailbox, protectMessengerPassword, readMessengerPassword, saveMessengerAccount, validateMessengerLogin, type MessengerAccountSettings } from './services/messenger-account'
 import { initializeMessengerMailbox } from './services/messenger-db'
-import { AttachmentAutoSaver, copyAttachmentToFolder } from './services/attachments'
+import { AttachmentAutoSaver, AttachmentExpiredError, copyAttachmentToFolder, safeFilename } from './services/attachments'
 import { buildEventDescription, readNewestReceivedMessageKey } from './services/messages'
 
 import { MessageReader } from './services/message-reader'
@@ -75,7 +76,9 @@ export class AppController {
     private readonly backgroundJobsEnabled = true,
     private readonly showInboxWindow: () => void = () => {},
     private readonly mailboxRoot = app.getPath('userData'),
-    private readonly notifyComposer = (): void => {}
+    private readonly notifyComposer = (): void => {},
+    private readonly onNewMemoAlerts: () => void = () => {},
+    private readonly onUnreadMemos: (count: number) => void = () => {}
   ) {
     configureSharedInboxes(this.mailboxRoot)
     this.config = loadConfig()
@@ -341,6 +344,20 @@ export class AppController {
     return this.findMessage(messageKey, direction)
   }
 
+  async getMessageAttachmentStatus(key: number, direction: MessageDirection) {
+    const messenger = this.messenger
+    const dbPath = this.config.dbPath
+    const paths = await this.getMessageAttachmentPaths(key, direction)
+    const message = this.findMessage(key, direction)
+    const scope = messenger.usesManagedMailbox ? this.config.messageStateDbId : ''
+    if (message && messenger.account) {
+      const isCurrent = () => !this.disposed && messenger === this.messenger && dbPath === this.config.dbPath
+      await this.attachmentSaver.checkAvailability(message, paths, messenger.account, scope, isCurrent)
+      if (!isCurrent()) throw new Error('쪽지함이 변경되었습니다.')
+    }
+    return paths.map((path, index) => ({ path, expired: Boolean(message && direction === 'recv' && this.attachmentSaver.isExpired(message, index, scope)) }))
+  }
+
   async getMessageAttachmentPaths(messageKey: number, direction: MessageDirection, forwarding = false): Promise<string[]> {
     const message = this.findMessage(messageKey, direction)
     if (!message) throw new Error('첨부파일이 있는 쪽지를 찾을 수 없습니다.')
@@ -444,7 +461,8 @@ export class AppController {
   }
 
   async downloadMessageAttachments(
-    key: number, direction: MessageDirection, indices: number[] | undefined, chooseFolder: () => Promise<string | undefined>
+    key: number, direction: MessageDirection, indices: number[] | undefined, chooseFolder?: () => Promise<string | undefined>,
+    chooseFile?: (suggestedPath: string) => Promise<string | undefined>
   ): Promise<MessageDownloadResult | null> {
     if (!Number.isInteger(key) || !['recv', 'send'].includes(direction)) throw new Error('쪽지를 찾을 수 없습니다.')
     const message = this.findMessage(key, direction)
@@ -457,7 +475,13 @@ export class AppController {
     const messenger = this.messenger
     const isCurrent = (): boolean => !this.disposed && this.messenger === messenger && this.config.dbPath === config.dbPath
     const checkMailbox = (): void => { if (!isCurrent()) throw new Error('쪽지함이 변경되어 다운로드를 중단했습니다.') }
-    const folder = await chooseFolder()
+    let target: string | undefined
+    if (chooseFile) {
+      if (selected.length !== 1) throw new Error('저장할 파일 하나를 선택해 주세요.')
+      target = await chooseFile(join(config.attachmentSaveDir, safeFilename(message.attachments[selected[0]].name)))
+      if (!target) return null
+    }
+    const folder = target ? dirname(target) : chooseFolder ? await chooseFolder() : config.attachmentSaveDir
     if (!folder) return null
     checkMailbox()
     const paths = await this.getMessageAttachmentPaths(key, direction)
@@ -472,14 +496,25 @@ export class AppController {
           if (direction === 'send') throw new Error('보낸 파일의 원본을 찾을 수 없습니다.')
           if (!message.fileSessionId) throw new Error('파일을 받을 수 있는 다운로드 정보가 없습니다.')
           if (!messenger.account) throw new Error('쿨메신저에 로그인해 주세요.')
-          source = await this.attachmentSaver.downloadOne(message, index, saveConfig, messenger.account.officeId, isCurrent, scope)
-          checkMailbox()
-          this.knownAttachmentPaths.add(resolve(source))
         }
-        await copyAttachmentToFolder(source, folder, message.attachments[index].name)
+        let savedPath: string
+        if (target) {
+          await this.attachmentSaver.saveAs(message, index, source, target, messenger.account?.officeId || '', scope, checkMailbox)
+          savedPath = target
+        } else {
+          if (!source) {
+            source = await this.attachmentSaver.downloadOne(message, index, saveConfig, messenger.account!.officeId, isCurrent, scope)
+            checkMailbox()
+            this.knownAttachmentPaths.add(resolve(source))
+          }
+          savedPath = await copyAttachmentToFolder(source, folder, message.attachments[index].name)
+        }
+        checkMailbox()
+        this.knownAttachmentPaths.add(resolve(savedPath))
+        result.savedPath ??= savedPath
         result.saved++
       } catch (error) {
-        result.failures.push({ index, reason: error instanceof Error ? error.message : String(error) })
+        result.failures.push({ index, expired: error instanceof AttachmentExpiredError, reason: error instanceof Error ? error.message : String(error) })
       }
     }
     checkMailbox()
@@ -585,13 +620,15 @@ export class AppController {
       || nextSnapshot.eventError !== previous.eventError
     if (changed) this.snapshot = nextSnapshot
     if (notify && changed) this.broadcast('data-changed', this.snapshot)
+    if (!this.messenger.account || !sourceConfig.memoNotifications || !sourceConfig.dbPath) this.onUnreadMemos(0)
+    else if (messageCounts && !dbError) this.onUnreadMemos(messageCounts.unread)
     if (!dbError && this.messenger.account && sourceConfig.dbPath) {
       const messenger = this.messenger
       this.inboxAlerts.update(messages, sourceConfig, () => {
         if (this.disposed || this.messenger !== messenger || this.config.dbPath !== sourceConfig.dbPath) return
         this.showInboxWindow()
         this.broadcast('open-inbox', sourceConfig.messageStateDbId)
-      })
+      }, messageCounts?.unread, this.onNewMemoAlerts)
     }
     if (notify && calendarChanged) this.broadcastOverlay('calendar-changed', this.getOverlaySnapshot())
     if (this.backgroundJobsEnabled && this.autoAnalysisEnabled) void this.runAutoAnalysis()
@@ -653,7 +690,7 @@ export class AppController {
     if (!this.config.messageAnalysisEnabled || patch.aiEventSuggestionPopup === false) this.snapshot.aiEventSuggestions = []
     if (dbChanged && !changingAccount) this.messenger.updateDbPath(this.config.dbPath)
     if (oldLaunchAtLogin !== this.config.launchAtLogin) this.applyLoginSetting()
-    if (dbChanged || oldEventDir !== this.config.eventDir || patch.refreshSeconds) this.restartWatchers()
+    if (dbChanged || oldEventDir !== this.config.eventDir || patch.refreshSeconds || patch.memoReminderMinutes !== undefined || patch.memoNotifications !== undefined) this.restartWatchers()
     this.refresh()
     return this.config
   }
@@ -744,8 +781,8 @@ export class AppController {
     return result
   }
 
-  async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
-    const result = await this.messenger.sendMessage(input)
+  async sendMessage(input: SendMessageInput, onProgress?: ReportUpload): Promise<SendMessageResult> {
+    const result = await this.messenger.sendMessage(input, onProgress)
     setTimeout(() => this.refresh(), 350)
     return result
   }
@@ -986,7 +1023,8 @@ export class AppController {
         }))
       } catch { /* The periodic refresh remains available. */ }
     }
-    this.refreshTimer = setInterval(() => this.refresh(), this.config.refreshSeconds * 1000)
+    const reminderSeconds = this.config.memoNotifications && this.config.memoReminderMinutes ? this.config.memoReminderMinutes * 60 : Infinity
+    this.refreshTimer = setInterval(() => this.refresh(), Math.min(this.config.refreshSeconds, reminderSeconds) * 1000)
   }
 
   private scheduleRefresh(): void {
@@ -1151,8 +1189,8 @@ export class AppController {
         this.config = saveConfig({ ...this.config, attachmentAutoSaveLastMessageKey: newestKey })
         this.snapshot = { ...this.snapshot, config: rendererConfig(this.config) }
       }
+      if (result.saved || result.newFailures) this.broadcast('attachment-paths-changed', undefined)
       if (result.saved > 0) {
-        this.broadcast('attachment-paths-changed', undefined)
         this.broadcast('sync-status', { running: false, message: `첨부파일 ${result.saved}개를 자동 저장했습니다.` })
         this.refresh()
       }

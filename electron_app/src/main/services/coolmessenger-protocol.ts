@@ -1,3 +1,4 @@
+import type { ReportUpload } from '../../shared/upload-progress'
 import { constants as bufferLimits } from 'node:buffer'
 import { scheduleDelay } from '../../shared/message-schedule'
 import type { SurveyAnswer, SurveyView, SurveyStatistics, SurveyDraft, SurveyCreated } from '../../shared/survey'
@@ -276,14 +277,14 @@ class BufferReader {
   wide(): string {
     let end = this.offset
     while (end + 1 < this.buffer.length && (this.buffer[end] !== 0 || this.buffer[end + 1] !== 0)) end += 2
-    if (end + 1 >= this.buffer.length) throw new Error('주소록 문자열이 올바르지 않습니다.')
+    if (end + 1 >= this.buffer.length) throw new Error('수신 문자열의 끝을 찾을 수 없습니다.')
     const result = this.buffer.subarray(this.offset, end).toString('utf16le')
     this.offset = end + 2
     return result
   }
 
   private ensure(length: number): void {
-    if (this.offset + length > this.buffer.length) throw new Error('주소록 데이터가 예상보다 짧습니다.')
+    if (this.offset + length > this.buffer.length) throw new Error('수신 데이터가 예상보다 짧습니다.')
   }
 }
 
@@ -791,14 +792,14 @@ export class CoolMessengerSession {
     return { marked: true, alreadyRead: false }
   }
 
-  sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
+  sendMessage(input: SendMessageInput, onProgress?: ReportUpload): Promise<SendMessageResult> {
     const clientSendId = String(input.clientSendId || '').trim()
     if (!/^[0-9a-z-]{8,128}$/i.test(clientSendId)) {
       return Promise.reject(new Error('쪽지 발송 식별자가 올바르지 않습니다.'))
     }
     const existing = this.sendRequests.get(clientSendId)
     if (existing) return existing
-    const request = this.performSendMessage(input).catch(error => {
+    const request = this.performSendMessage(input, undefined, onProgress).catch(error => {
       if (!String(error?.message || error).includes('발송 결과 확인 필요:') && this.sendRequests.get(clientSendId) === request) this.sendRequests.delete(clientSendId)
       throw error
     })
@@ -867,7 +868,7 @@ export class CoolMessengerSession {
     })
   }
 
-  private async performSendMessage(input: SendMessageInput, surveyId?:number): Promise<SendMessageResult> {
+  private async performSendMessage(input: SendMessageInput, surveyId?:number, onProgress?: ReportUpload): Promise<SendMessageResult> {
     const dbPath = this.dbPath
     const generation = this.dbGeneration
     const recipientKeys = [...new Set(input.recipientKeys.map(Number))]
@@ -892,7 +893,7 @@ export class CoolMessengerSession {
     const recipients = await Promise.all(recipientKeys.map((recipientKey) => this.database.run('readMember', dbPath, recipientKey, this.managedMailbox)))
     this.assertDatabase(generation)
     const richHtml = surveyId ? `<div>${escapeMessageHtml(body)}</div><div id="CoolMessengerSurveyID" style="display:none" class="${surveyId}"></div>` : input.richBody ? messageDocumentHtml(input.richBody, messageImage) : undefined
-    const files = await messageAttachments(input.attachmentIds)
+    const files = await messageAttachments(input.attachmentIds, input.attachmentNames)
     const compressedBody = compressedMessageBody(body, richHtml)
     const assertActive = (): void => {
       this.assertDatabase(generation)
@@ -902,7 +903,7 @@ export class CoolMessengerSession {
     if (files.length && recipients.some((recipient) => !recipient.MemberID)) {
       throw new Error('첨부파일을 보내려면 받는 사람의 쿨메신저 아이디가 필요합니다. 해당 사용자가 보낸 쪽지를 받은 뒤 다시 시도해 주세요.')
     }
-    const attachment = files.length ? await uploadMessageFiles(this.credentials!.host, sender, recipients, files, assertActive) : { sessionId: '', filePath: '' }
+    const attachment = files.length ? await uploadMessageFiles(this.credentials!.host, sender, recipients, files, assertActive, onProgress) : { sessionId: '', filePath: '' }
     assertActive()
     const messageKey = await this.database.run('reserveOutgoingMessage', dbPath, recipients, title, body, compressedBody, outgoingDate(), attachment, input.scheduledFor ? outgoingDate(new Date(input.scheduledFor)) : '')
     let frame: Buffer
@@ -1134,8 +1135,9 @@ export class CoolMessengerSession {
             if (!this.stopped && generation === this.dbGeneration) this.setIncomingMemoError('받은 쪽지 중 일부를 이 PC에 저장하지 못했습니다.')
           })
         }
-      } catch {
-        this.setIncomingMemoError(`받은 쪽지 중 일부의 형식을 읽지 못해 목록에 표시하지 못했습니다. (수신 코드 ${command}, ${payload.length}바이트)`)
+      } catch (reason) {
+        const detail = reason instanceof Error ? reason.message : '수신 형식을 확인할 수 없습니다.'
+        this.setIncomingMemoError(`받은 쪽지 형식을 읽지 못했습니다. ${detail} (수신 코드 ${command}, ${payload.length}바이트)`)
       }
       return
     }
@@ -1351,7 +1353,7 @@ export class CoolMessengerSession {
       let incoming = Buffer.alloc(0)
       let data: DirectoryData | undefined
       let settled = false
-      const timeout = setTimeout(() => finish(new Error('쿨메신저 주소록을 불러오는 시간이 초과되었습니다.')), 12_000)
+      const timeout = setTimeout(() => finish(new Error('쿨메신저 조직도를 불러오는 시간이 초과되었습니다.')), 12_000)
 
       const finish = (error?: Error): void => {
         if (settled) return
@@ -1361,7 +1363,7 @@ export class CoolMessengerSession {
         socket.destroy()
         if (error) reject(error)
         else if (data) resolve(data)
-        else reject(new Error('쿨메신저 주소록 데이터가 비어 있습니다.'))
+        else reject(new Error('쿨메신저 조직도 데이터가 비어 있습니다.'))
       }
 
       socket.setNoDelay(true)
@@ -1384,7 +1386,7 @@ export class CoolMessengerSession {
         while (incoming.length >= 4) {
           const length = incoming.readUInt32BE(0)
           if (length < 16 || length > 16 * 1024 * 1024) {
-            finish(new Error('쿨메신저 주소록 패킷이 올바르지 않습니다.'))
+            finish(new Error('쿨메신저 조직도 패킷이 올바르지 않습니다.'))
             return
           }
           if (incoming.length < length + 4) return
@@ -1412,7 +1414,7 @@ export class CoolMessengerSession {
       })
       socket.on('error', (error) => finish(error))
       socket.on('close', () => {
-        if (!settled) finish(data ? undefined : new Error('쿨메신저 주소록 연결이 종료되었습니다.'))
+        if (!settled) finish(data ? undefined : new Error('쿨메신저 조직도 연결이 종료되었습니다.'))
       })
       socket.connect(DIRECTORY_SERVER_PORT, credentials.host)
     })

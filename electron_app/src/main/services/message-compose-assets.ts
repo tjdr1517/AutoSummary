@@ -1,7 +1,8 @@
 import { dialog, nativeImage, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { stat, readFile, mkdir, copyFile, writeFile, utimes } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { validMessageFilename } from '../../shared/message-filename'
 import type { MessageComposeAsset } from '../../shared/types'
 
 interface Asset extends MessageComposeAsset { sourcePath?: string; path: string; modified: number; created: number; kind: 'image' | 'file' }
@@ -68,7 +69,7 @@ export function messageImage(id: string): string {
   if (!asset || asset.kind !== 'image' || !asset.dataUrl) throw new Error('본문 사진이 만료되었습니다. 사진을 다시 넣어 주세요.')
   return asset.dataUrl
 }
-export async function messageAttachments(ids: string[] = []): Promise<Asset[]> {
+export async function messageAttachments(ids: string[] = [], names: Record<string, string> = {}): Promise<Asset[]> {
   if (!Array.isArray(ids)) throw new Error('첨부파일 목록이 올바르지 않습니다.')
   const result: Asset[] = []
   for (const id of new Set(ids)) {
@@ -76,7 +77,13 @@ export async function messageAttachments(ids: string[] = []): Promise<Asset[]> {
     if (!asset || asset.kind !== 'file') throw new Error('첨부파일이 만료되었습니다. 다시 선택해 주세요.')
     const info = await stat(asset.path)
     if (!info.isFile() || info.size !== asset.size || info.mtimeMs !== asset.modified) throw new Error(`${asset.name}: 선택 이후 파일이 변경되었습니다. 다시 선택해 주세요.`)
-    result.push({ ...asset })
+    if (Object.hasOwn(names, id) && names[id] !== asset.name) {
+      const name = names[id]
+      if (!validMessageFilename(name)) throw new Error('첨부파일 이름을 확인해 주세요.')
+      result.push({ ...asset, name, sourcePath: join(dirname(asset.sourcePath || asset.path), name) })
+    } else {
+      result.push({ ...asset })
+    }
   }
   return result
 }

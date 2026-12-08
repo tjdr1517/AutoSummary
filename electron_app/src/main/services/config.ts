@@ -1,7 +1,6 @@
 import { app, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AppConfig, ConfigSecret, RendererConfig, WindowBounds } from '../../shared/types'
 import { normalizeNotificationStyle } from '../../shared/notification-style'
@@ -39,7 +38,7 @@ function defaultConfig(): AppConfig {
     eventDir: dataPath('events'),
     refreshSeconds: 15,
     autoSaveAttachments: false,
-    attachmentSaveDir: join(homedir(), 'Documents', 'CoolMessenger Files', 'Received Files'),
+    attachmentSaveDir: join(app.getPath('downloads'), '교무.zip'),
     attachmentAutoSaveLastMessageKey: 0,
     messageStateDbId: '',
     recallProtocolVersion: 3,
@@ -49,6 +48,7 @@ function defaultConfig(): AppConfig {
     uiFontScale: 110,
     messageDensity: 'comfortable',
     memoNotifications: true,
+    memoReminderMinutes: 5,
     ...normalizeNotificationStyle(),
     overlayEnabled: false,
     messageAnalysisEnabled: false,
@@ -116,6 +116,7 @@ function normalize(raw: Partial<AppConfig>): AppConfig {
       : defaults.uiFontFamily,
     uiFontScale: clampNumber(clean.uiFontScale, defaults.uiFontScale, 90, 135),
     messageDensity: clean.messageDensity === 'compact' ? 'compact' : 'comfortable',
+    memoReminderMinutes: [0, 5, 15, 30].includes(Number(clean.memoReminderMinutes)) ? Number(clean.memoReminderMinutes) : defaults.memoReminderMinutes,
     memoNotifications: clean.memoNotifications !== false,
     ...normalizeNotificationStyle(legacy),
     refreshSeconds: clampNumber(clean.refreshSeconds, defaults.refreshSeconds, 3, 3600),

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { Message, MessageAttachment, MessageDownloadResult } from '../../shared/types'
 import { WorkIcon } from './work-icons'
 import { schoolError } from './school-hooks'
@@ -22,11 +22,12 @@ function fileType(file: MessageAttachment) {
 }
 
 export function MessageAttachments({ message }: { message: Message }): React.JSX.Element {
+  const menuPrefix = useId()
   const { attachments, linkUrl } = message
   const [busy, setBusy] = useState<number | 'all' | null>(null)
   const [batch, setBatch] = useState<MessageDownloadResult | null>(null)
   const [paths, setPaths] = useState<Record<number, string>>({})
-  const [localPaths, setLocalPaths] = useState<string[]>()
+  const [localFiles, setLocalFiles] = useState<{ path: string; expired: boolean }[]>()
   const [error, setError] = useState<{ target: number | 'link' | 'all'; text: string } | null>(null)
   useEffect(() => {
     if (!attachments.length || message.archiveScope) return
@@ -34,10 +35,10 @@ export function MessageAttachments({ message }: { message: Message }): React.JSX
     let latest = 0
     const refreshPaths = (): void => {
       const request = ++latest
-      void window.coolcalendar.getMessageAttachmentPaths(message.key, message.direction).then(value => {
-        if (active && request === latest) setLocalPaths(value)
+      void window.coolcalendar.getMessageAttachmentStatus(message.key, message.direction).then(value => {
+        if (active && request === latest) setLocalFiles(value)
       }).catch(() => {
-        if (active && request === latest) setLocalPaths([])
+        if (active && request === latest) setLocalFiles(current => current ?? [])
       })
     }
     refreshPaths()
@@ -45,14 +46,30 @@ export function MessageAttachments({ message }: { message: Message }): React.JSX
     return () => { active = false; unsubscribe() }
   }, [attachments.length, message.key, message.direction, message.filePath, message.archiveScope])
 
-  async function download(index: number): Promise<void> {
+  function markExpired(failures: MessageDownloadResult['failures']): void {
+    const expired = new Set(failures.filter(file => file.expired).map(file => file.index))
+    if (expired.size) setLocalFiles(current => attachments.map((_, index) => ({
+      path: current?.[index]?.path || '', expired: expired.has(index) || Boolean(current?.[index]?.expired)
+    })))
+  }
+
+  async function download(index: number, destination: 'default' | 'save-as' = 'default'): Promise<void> {
     setBusy(index)
     setError(null)
     try {
-      const path = await window.coolcalendar.downloadMessageAttachment(message.key, index)
-      setPaths(previous => ({ ...previous, [index]: path }))
+      const result = await window.coolcalendar.downloadMessageAttachments(message.key, message.direction, [index], destination)
+      if (!result) return
+      markExpired(result.failures)
+      if (result.failures[0]?.expired) return
+      if (result.failures.length) throw new Error(result.failures[0].reason)
+      const path = result.savedPath
+      if (path) setPaths(previous => ({ ...previous, [index]: path }))
     } catch (reason) { setError({ target: index, text: schoolError(reason) }) }
     finally { setBusy(null) }
+  }
+  async function reveal(target: number | 'all', path: string): Promise<void> {
+    try { await window.coolcalendar.showItemInFolder(path) }
+    catch (reason) { setError({ target, text: schoolError(reason) }) }
   }
   async function open(target: number | 'link', path: string): Promise<void> {
     setError(null)
@@ -64,54 +81,75 @@ export function MessageAttachments({ message }: { message: Message }): React.JSX
     setBusy('all')
     setError(null)
     try {
-      const result = await window.coolcalendar.downloadMessageAttachments(message.key, message.direction, indices)
+      const result = await window.coolcalendar.downloadMessageAttachments(message.key, message.direction, indices ?? downloadable, 'default')
       if (result) {
+        markExpired(result.failures)
         setBatch(previous => indices && previous?.folder === result.folder
-          ? { ...result, saved: previous.saved + result.saved }
+          ? { ...result, saved: previous.saved + result.saved, savedPath: result.savedPath ?? previous.savedPath }
           : result)
       }
     } catch (reason) { setError({ target: 'all', text: schoolError(reason) }) }
     finally { setBusy(null) }
   }
 
-  const canDownload = message.direction === 'recv' && Boolean(message.fileSessionId)
-  const hasAvailable = canDownload || attachments.some((file, i) => paths[i] || localPaths?.[i] || file.localPath)
-  const failures = new Map(batch?.failures.map(failure => [failure.index, failure.reason]))
+  const canDownload = !message.archiveScope && message.direction === 'recv' && Boolean(message.fileSessionId)
+  const downloadable = attachments.flatMap((file, i) =>
+    paths[i] || localFiles?.[i]?.path || file.localPath || (canDownload && !localFiles?.[i]?.expired) ? [i] : [])
+  const retryIndices = batch?.failures.filter(file => !file.expired && downloadable.includes(file.index)).map(file => file.index) ?? []
+  const failures = new Map(batch?.failures.filter(file => !file.expired).map(failure => [failure.index, failure.reason]))
   return <section className="message-attachments">
     {attachments.length > 0 && <div className="message-file-group">
-      {!message.archiveScope && <button type="button" className="message-file-download-all" disabled={busy !== null || !hasAvailable}
-        title="폴더를 선택해 첨부파일을 한꺼번에 저장" onClick={() => void downloadAll()}>
+      {!message.archiveScope && attachments.length > 1 && <button type="button" className="message-file-download-all" disabled={busy !== null || !downloadable.length || !localFiles}
+        title="기본 저장 폴더에 첨부파일을 한꺼번에 저장" onClick={() => void downloadAll()}>
         <WorkIcon name="download" size={15}/>{busy === 'all' ? '저장 중…' : '전체 다운로드'}
       </button>}
       <details open className="message-file-list">
         <summary>첨부파일 <span>{attachments.length}개</span><WorkIcon name="chevronDown" size={14}/></summary>
         <ul>{attachments.map((attachment, index) => {
-          const path = paths[index] || localPaths?.[index] || attachment.localPath
-          const checking = !message.archiveScope && !path && localPaths === undefined
+          const path = paths[index] || localFiles?.[index]?.path || attachment.localPath
+          const checking = !message.archiveScope && !path && localFiles === undefined
           const downloading = busy === index
-          const available = Boolean(path) || canDownload
+          const expired = !path && localFiles?.[index]?.expired
+          const available = Boolean(path) || (canDownload && !expired)
           const action = path ? '열기' : '다운로드'
-          const unavailable = message.archiveScope ? '원본 쪽지에서 열기' : message.direction === 'send' ? '원본 파일 없음' : '다운로드 불가'
+          const unavailable = expired ? '기간 만료' : message.archiveScope ? '원본 쪽지에서 열기' : message.direction === 'send' ? '원본 파일 없음' : '다운로드 불가'
           const label = downloading ? '다운로드 중…' : checking ? '확인 중…' : available ? action : unavailable
           const type = fileType(attachment)
-          const showAction = !path || downloading
+          const menuId = menuPrefix + '-' + index
           return <li key={`${attachment.name}-${index}`}>
+            <div className="attachment-actions">
             <button type="button" className="attachment-file" disabled={checking || !available || downloading || (!path && busy !== null)}
               title={`${attachment.name} · ${label}`} onClick={() => path ? void open(index, path) : void download(index)}>
               <span className="message-file-type" data-color={type.color} aria-hidden="true"><WorkIcon name={type.icon} size={22}/></span>
               <span className="message-file-copy">
-                <b className="message-file-name" dir="auto">{attachment.name}</b>
+                <b className="message-file-name" dir="auto" title={attachment.name}>{attachment.name}</b>
                 <span className="message-file-meta">
                   <span>{type.label}</span>
                   {attachment.size > 0 && <span>{formatFileSize(attachment.size)}</span>}
-                  {showAction && <span className="message-file-status">{label}</span>}
+                  {(downloading || checking || (!available && !expired)) && <span className="message-file-status">{label}</span>}
                 </span>
               </span>
-              {available && !checking && !downloading && <span className="message-file-action">
-                <WorkIcon name={path ? 'chevronRight' : 'download'} size={16}/>
-                {!showAction && <span className="sr-only">열기</span>}
-              </span>}
+              {available && <span className="message-file-action sr-only">{action}</span>}
             </button>
+            {expired && <span className="attachment-expired" role="status" title="서버에서 삭제된 파일입니다. 보낸 사람에게 다시 요청해 주세요.">기간 만료</span>}
+            {!message.archiveScope && available && !checking && <>
+              <div className="attachment-save-group"><button type="button" className="attachment-save" disabled={downloading || (!path && busy !== null)}
+                title={path ? '파일 열기' : '기본 폴더에 다운로드'} aria-label={attachment.name + (path ? ' 파일 열기' : ' 다운로드')}
+                onClick={() => path ? void open(index, path) : void download(index)}>
+                {downloading ? <span className="spinner" aria-hidden="true"/> : <WorkIcon name={path ? 'externalLink' : 'download'} size={16}/>}</button>
+              <button type="button" className="attachment-options" disabled={busy !== null} title="파일 옵션" aria-label={attachment.name + ' 파일 옵션'} popoverTarget={menuId}><WorkIcon name="chevronDown" size={13}/></button></div>
+              <div popover="auto" id={menuId} className="attachment-save-menu"><button type="button" onClick={() => {
+                document.getElementById(menuId)?.hidePopover()
+                void download(index, 'save-as')
+              }}>다른 이름으로 저장</button>
+                {path && <button type="button" onClick={() => {
+                  document.getElementById(menuId)?.hidePopover()
+                  void reveal(index, path)
+                }}>폴더에서 보기</button>}
+              </div>
+            </>}
+            </div>
+            {paths[index] && <span className="sr-only" role="status">저장 완료</span>}
             {error?.target === index && <p className="message-file-error" role="alert">{error.text}</p>}
             {failures.has(index) && <p className="message-file-error">{failures.get(index)}</p>}
           </li>
@@ -120,8 +158,9 @@ export function MessageAttachments({ message }: { message: Message }): React.JSX
       {error?.target === 'all' && <p className="message-file-error" role="alert">{error.text}</p>}
       {batch && <div className="message-download-result">
         <span role="status" title={batch.folder}>{batch.saved}개 저장{batch.failures.length > 0 && ` · ${batch.failures.length}개 실패`}</span>
-        {batch.failures.length > 0 && <button type="button" disabled={busy !== null}
-          onClick={() => void downloadAll(batch.failures.map(failure => failure.index))}>실패한 파일 다시 받기</button>}
+        {batch.savedPath && <button type="button" onClick={() => void reveal('all', batch.savedPath!)}>폴더에서 보기</button>}
+        {retryIndices.length > 0 && <button type="button" disabled={busy !== null}
+          onClick={() => void downloadAll(retryIndices)}>실패한 파일 다시 받기</button>}
       </div>}
     </div>}
     {linkUrl && <button type="button" className="message-attachment-link" title={linkUrl} onClick={() => void open('link', linkUrl)}>

@@ -103,6 +103,14 @@
 .hub-account-popover { inset: auto auto 76px 12px; margin: 0; padding: 6px; width: 224px; max-width: calc(100vw - 24px); max-height: calc(100vh - 100px); overflow-y: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px #0003; }
 .hub-account-popover button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; font: inherit; font-size: 13px; cursor: pointer; }
 .hub-account-popover button > span { flex: 1; }
+.hub-profile-trigger { position: relative; }
+.hub-profile-identity { display: flex; align-items: center; gap: 6px; }
+.hub-profile-identity b { overflow: hidden; text-overflow: ellipsis; }
+.hub-server-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.hub-server-dot[data-state=online] { background: var(--success); }
+.hub-server-dot[data-state=offline] { background: var(--amber); }
+#profile-server-status { position: absolute; bottom: 100%; left: 8px; visibility: hidden; pointer-events: none; padding: 5px 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text); font-size: 12px; white-space: nowrap; }
+.hub-profile-trigger:is(:hover, :focus-visible) #profile-server-status { visibility: visible; }
 .hub-account-management { margin: 6px 0; padding: 6px 0; border-block: 1px solid var(--line); }
 .hub-account-group-label { display: block; padding: 4px 10px; font-size: 11px; font-weight: 600; color: var(--muted); }
 .hub-account-management button[aria-current="page"] { background: var(--surface-soft); font-weight: 650; }

@@ -34,7 +34,7 @@ export function TemplatePicker({ value, onChange }: { value?: TaskDocument; onCh
     } catch(reason){setError(schoolError(reason))} finally {setLoading(false)}
   }
   return <section {...fileDrop(files => {
-    if (files.length === 1) void choose(files[0])
+    if (files.length === 1) return choose(files[0])
     else setError('제출 양식은 한 파일씩 선택해 주세요.')
   }, loading || Boolean(editing))} className="document-picker" data-compose-section="fields" tabIndex={-1}>
     <h4>제출 양식</h4>

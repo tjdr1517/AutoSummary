@@ -104,6 +104,7 @@ export class NotificationPopup extends EventEmitter {
         webPreferences: { preload: join(__dirname, '../preload/popup.cjs'), sandbox: true, contextIsolation: true,
           nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' }
       })
+      win.setAlwaysOnTop(true, 'pop-up-menu')
       this.window = win
       const web = win.webContents
       web.setWindowOpenHandler(() => ({ action: 'deny' }))

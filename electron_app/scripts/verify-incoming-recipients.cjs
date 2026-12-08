@@ -79,7 +79,7 @@ async function verify() {
     writeFileSync(join(profile, `incoming-recipients-${width}.png`), (await win.webContents.capturePage()).toPNG())
   }
   await run("document.querySelectorAll('.message-row')[1].click()")
-  await waitFor(() => run(`document.querySelector('.recipient-inline [aria-label="받는 사람 목록"]')?.textContent.includes('교직원 001')`), 'single recipient visible directly')
+  await waitFor(() => run(`document.querySelector('.mail-sender-meta .mail-single-recipient')?.textContent.includes('교직원 001')`), 'single recipient visible directly')
   assert.equal(await run("!!document.querySelector('.received-recipients')"), false)
   await run("document.querySelectorAll('.message-row')[2].click()")
   await waitFor(() => run("!!document.querySelector('.received-recipients-empty')"), 'missing metadata')

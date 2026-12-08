@@ -34,3 +34,16 @@
 .notice-native-example p { margin: 3px 0 0; }
 .notice-test-status:empty { display: none; }
 .settings-pane .notice-tone-field { margin: 0; padding: 4px 0; font-size: 13px; }
+
+.notice-policies .setting-help { margin: 5px 0 12px; }
+.settings-pane .notice-policy-row { display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 0; }
+.settings-pane .notice-policy-row > span { color: var(--text); font-size: 13px; font-weight: 500; }
+.settings-pane .notice-policy-row select { width: auto; max-width: 60%; padding: 5px 8px; min-height: 30px; }
+.notice-school { margin-top: 8px; border-block-start: 1px solid var(--line); padding-top: 8px; }
+.notice-school .toggle-row { padding: 6px 0; background: transparent; border: 0; }
+.notice-school .notice-policy-row { padding-inline-start: 12px; }
+.notice-options { border-top: 1px solid var(--line); }
+.notice-options summary { display: flex; align-items: center; justify-content: space-between; padding: 14px 0; cursor: pointer; font-size: 14px; font-weight: 600; }
+.notice-options[open] summary svg { transform: rotate(180deg); }
+.notice-options-body { display: grid; gap: 12px; }
+@media (max-width: 650px) { .notice-options .notice-layout-controls { grid-template-columns: minmax(0, 1fr); } }

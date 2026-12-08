@@ -457,9 +457,9 @@ test('attachment download uses verified server names, real sizes and noncontiguo
   const key = Buffer.from('      1197667669'), iv = Buffer.from('0123456789012345')
   const i32 = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b }
   const entries = [{ id: 7, name: 'first.txt', body: Buffer.from('updated first file') }, { id: 19, name: 'second.txt', body: Buffer.from('second file') }]
-  let requests = 0, selections = []
-  const frame = (command, payload = Buffer.alloc(0)) => {
-    const plain = Buffer.concat([i32(command), Buffer.alloc(12), payload])
+  let requests = 0, selections = [], noFileData = false, sessionStatus = 0
+  const frame = (command, payload = Buffer.alloc(0), status = 0) => {
+    const plain = Buffer.concat([i32(command), i32(status), Buffer.alloc(8), payload])
     const cipher = Buffer.from(KISA_SEED_CBC.SEED_CBC_Encrypt(key, iv, plain, 0, plain.length))
     return Buffer.concat([i32(cipher.length), cipher])
   }
@@ -473,11 +473,12 @@ test('attachment download uses verified server names, real sizes and noncontiguo
         const size = incoming.readUInt32BE(0), bytes = incoming.subarray(4, size + 4)
         const plain = Buffer.from(KISA_SEED_CBC.SEED_CBC_Decrypt(key, iv, bytes, 0, bytes.length)); incoming = incoming.subarray(size + 4)
         const command = plain.readUInt32BE(0), payload = plain.subarray(16)
-        if (command === 0x20a) socket.write(frame(command, Buffer.concat(entries.map(f => Buffer.concat([i32(f.id), i32(f.body.length), Buffer.from(f.name + '\0', 'utf16le'), Buffer.alloc(10)])))))
+        if (command === 0x209 && sessionStatus) socket.write(frame(command, Buffer.alloc(0), sessionStatus))
+        else if (command === 0x20a) socket.write(frame(command, Buffer.concat(entries.map(f => Buffer.concat([i32(f.id), i32(f.body.length), Buffer.from(f.name + '\0', 'utf16le'), Buffer.alloc(10)])))))
         else if (command === 0x20b) socket.write(frame(0x20c))
         else if (command === 0x20d) { selections.push(payload.readUInt32BE(0)); selected = entries.find(f => f.id === payload.readUInt32BE(0)); socket.write(frame(command)) }
         else if (command === 0x20e) {
-          const part = selected.body.subarray(offset, offset + 4); offset += part.length
+          const part = noFileData ? Buffer.alloc(0) : selected.body.subarray(offset, offset + 4); offset += part.length
           socket.write(frame(command, Buffer.concat([i32(part.length), part])))
         } else socket.write(frame(command))
       }
@@ -489,13 +490,34 @@ test('attachment download uses verified server names, real sizes and noncontiguo
   let saver = new AttachmentAutoSaver()
   const message = { key: 2, direction: 'recv', fileSessionId: `session@127.0.0.1:${server.address().port}`, attachments: entries.map(f => ({ name: f.name, size: 2 })) }
   const config = { attachmentSaveDir: root }
+  const snapshot = { ...message, key: 22, attachments: [...message.attachments, { name: 'removed.txt', size: 8 }] }
+  const account = { host: '127.0.0.1', officeId: 'test' }
+  const inspect = () => saver.checkAvailability(snapshot, ['', '', ''], account, '', () => true)
+  await Promise.all([inspect(), inspect()])
+  assert.equal(requests, 1)
+  assert.deepEqual(selections, [])
+  assert.equal(saver.localPath(snapshot, 0), '')
+  assert.deepEqual(snapshot.attachments.map((_, i) => saver.isExpired(snapshot, i)), [false, false, true])
+  sessionStatus = 0xf006
+  const gone = { ...message, key: 23 }
+  await saver.checkAvailability(gone, ['local.txt', ''], account, '', () => true)
+  assert.equal(saver.isExpired(gone, 0), false)
+  assert.equal(saver.isExpired(gone, 1), true)
+  await saver.checkAvailability(gone, ['local.txt', ''], account, '', () => true)
+  assert.equal(requests, 2)
+  sessionStatus = 0xf005
+  await saver.checkAvailability(message, ['', ''], account, '', () => true)
+  assert.equal(saver.isExpired(message, 0), false)
+  assert.deepEqual(selections, [])
+  sessionStatus = 0
+  const checks = requests
   assert.equal((await saver.saveMessages([message], config, 'test', () => true)).saved, 2)
   assert.deepEqual(selections, [7, 19])
   assert.equal(readFileSync(saver.localPath(message, 0), 'utf8'), 'updated first file')
   saver = new AttachmentAutoSaver()
   assert.equal((await saver.saveMessages([message], config, 'test', () => true)).skipped, 2)
-  assert.equal(requests, 2)
-  const wrong = { ...message, key: 3, attachments: [{ name: 'unrelated.txt', size: 2 }] }
+  assert.equal(requests, checks + 2)
+  const wrong = { ...message, key: 3, attachments: [{ name: 'second.txt', size: 2 }] }
   const first = await saver.saveMessages([wrong], config, 'test', () => true)
   assert.equal(first.failed, 1); assert.equal(first.newFailures, 1)
   const count = requests
@@ -508,6 +530,25 @@ test('attachment download uses verified server names, real sizes and noncontiguo
   assert.equal(repeated.failed, 1); assert.equal(repeated.newFailures, 0)
   const concurrent = await Promise.all([saver.downloadOne(message, 1, config, 'test'), saver.downloadOne(message, 1, config, 'test')])
   assert.equal(concurrent[0], concurrent[1])
+  noFileData = true
+  const missing = { ...message, key: 4 }
+  await assert.rejects(saver.downloadOne(missing, 0, config, 'test'), /파일 내용을 받지 못했습니다/)
+  const oldFile = { ...message, key: 5 }
+  sessionStatus = 0xf005
+  await assert.rejects(saver.downloadOne(oldFile, 0, config, 'test'), /조회.*거절/)
+  assert.equal(saver.isExpired(oldFile, 0), false)
+  sessionStatus = 0xf006
+  await assert.rejects(saver.downloadOne(oldFile, 0, config, 'test'), /보관 기한/)
+  assert.equal(new AttachmentAutoSaver().isExpired(oldFile, 0), true)
+  sessionStatus = 0
+  entries.length = 0
+  await assert.rejects(saver.downloadOne(missing, 0, config, 'test'), /보관 기한/)
+  assert.equal(saver.localPath(missing, 0), '')
+  const afterExpiry = requests
+  saver = new AttachmentAutoSaver()
+  assert.equal(saver.isExpired(missing, 0), true)
+  await assert.rejects(saver.downloadOne(missing, 0, config, 'test'), /보관 기한/)
+  assert.equal(requests, afterExpiry)
 })
 
 

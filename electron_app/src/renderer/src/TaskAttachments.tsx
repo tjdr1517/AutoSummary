@@ -69,7 +69,7 @@ export function useTaskAttachments(draftKey?: string) {
 }
 
 export function PendingTaskFiles({files, disabled, onRemove}: { files: PendingTaskFile[]; disabled: boolean; onRemove: (id: string)=>void }): React.JSX.Element | null {
-  return files.length ? <div className="task-pending-files" aria-label="전송 대기 첨부파일">{files.map(file=><div key={file.id}><WorkIcon name="file" size={18}/><span><b>{file.name}</b><small>{file.size<1024?`${file.size} B`:`${Math.ceil(file.size/1024)} KB`} · 전송 대기</small></span><button type="button" disabled={disabled} aria-label={`${file.name} 첨부 빼기`} onClick={()=>onRemove(file.id)}><WorkIcon name="close" size={16}/></button></div>)}</div> : null
+  return files.length ? <div className="task-pending-files" aria-label="전송 대기 첨부파일">{files.map(file=><div data-attachment-row key={file.id}><WorkIcon name="file" size={18}/><span><b>{file.name}</b><small>{file.size<1024?`${file.size} B`:`${Math.ceil(file.size/1024)} KB`} · 전송 대기</small></span><button type="button" disabled={disabled} aria-label={`${file.name} 첨부 빼기`} onClick={()=>onRemove(file.id)}><WorkIcon name="close" size={16}/></button></div>)}</div> : null
 }
 
 export function TaskFilePicker({draftKey, taskId, conversationId, label, disabled, act}: {
@@ -77,10 +77,10 @@ export function TaskFilePicker({draftKey, taskId, conversationId, label, disable
   act: (fn:()=>Promise<unknown>, success?:string)=>Promise<void>
 }): React.JSX.Element {
   const attachments = useTaskAttachments(draftKey)
-  return <>
-    <div {...fileDrop(attachments.choose, disabled || attachments.choosing)} className="task-attachment-picker"><button type="button" className="task-inline-action" title="파일당 20 MB · 최대 5개" disabled={disabled || attachments.choosing || attachments.files.length>=5} onClick={()=>void attachments.choose()}><WorkIcon name="plus" size={14}/>{label}</button></div>
+  return <div {...fileDrop(attachments.choose, disabled || attachments.choosing)}>
+    <div className="task-attachment-picker"><button type="button" className="task-inline-action" title="파일당 20 MB · 최대 5개" disabled={disabled || attachments.choosing || attachments.files.length>=5} onClick={()=>void attachments.choose()}><WorkIcon name="plus" size={14}/>{label}</button></div>
     {attachments.error && <p className="work-alert" role="alert">{attachments.error}</p>}
     <PendingTaskFiles files={attachments.files} disabled={disabled} onRemove={attachments.remove}/>
     {attachments.files.length>0 && <button type="button" className="button primary small" disabled={disabled || attachments.choosing} onClick={()=>void act(()=>attachments.upload(taskId,conversationId),'파일을 등록했습니다.')}>파일 등록</button>}
-  </>
+  </div>
 }

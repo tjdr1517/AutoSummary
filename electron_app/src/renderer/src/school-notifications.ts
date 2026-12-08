@@ -14,8 +14,36 @@ export type ChannelAlertMode = 'all' | 'mentions' | 'off'
 export function allowsChannelAlert(mode: ChannelAlertMode | undefined, kind?: string): boolean {
   return mode !== 'off' && (mode !== 'mentions' || kind === 'mention')
 }
-export interface SchoolAlertPreferences { channels?: Record<string,ChannelAlertMode>; enabled: boolean; chats: boolean; tasks: boolean; announcements: boolean }
+export type SchoolAlertCategory = 'tasks' | 'chats' | 'announcements'
+export interface SchoolAlertPreferences { reminders?: Partial<Record<SchoolAlertCategory, number>>; channels?: Record<string,ChannelAlertMode>; enabled: boolean; chats: boolean; tasks: boolean; announcements: boolean }
 export const defaultSchoolAlerts: SchoolAlertPreferences = { enabled: true, chats: true, tasks: true, announcements: true }
+
+export function unreadSchoolCount(data: SchoolSnapshot | null, prefs: SchoolAlertPreferences): number {
+  if (!data || !prefs.enabled || data.user.mustChangePassword) return 0
+  let count = prefs.tasks ? data.notifications.length : 0
+  if (prefs.announcements) {
+    const notices = [...(data.announcementNotifications ?? []), ...(data.pendingAnnouncements ?? [])]
+    count += new Set(notices.filter(item => !item.isRead && !item.archived && item.authorId !== data.user.id &&
+      allowsChannelAlert(prefs.channels?.[item.channelId])).map(item => item.id)).size
+  }
+  if (!prefs.chats) return count
+  const channels = new Map((data.channels ?? []).filter(c => !c.archived && c.joined !== false).map(c => [c.id, c]))
+  for (const channel of channels.values()) {
+    if (!channel.announcements && allowsChannelAlert(prefs.channels?.[channel.id])) count += channel.unread
+  }
+  const extra = new Set<string>()
+  for (const message of messageNotifications(data)) {
+    const channel = channels.get(message.channelId)
+    const mode = prefs.channels?.[message.channelId]
+    if (!channel || !allowsChannelAlert(mode, message.kind)) continue
+    // Unread top-level messages already contribute to the channel count, including direct messages and mentions.
+    const topLevel = !message.rootId || message.rootId === message.messageId
+    if (topLevel && !channel.announcements && mode !== 'mentions' && channel.unread &&
+        (!message.seq || message.seq > (channel.lastReadSeq ?? 0))) continue
+    extra.add(message.messageId)
+  }
+  return count + extra.size
+}
 export interface SchoolDesktopAlert extends SchoolNotificationTarget {
   kind: 'chat' | 'task' | 'assignment' | 'announcement'
   title: string

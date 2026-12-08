@@ -1,7 +1,9 @@
 export function WorkIcon({ name, size = 20 }: { name: string; size?: number }): React.JSX.Element {
   const paths: Record<string, React.ReactNode> = {
+    table: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 4v16"/></>,
     pin: <path d="M8 3h8l-1 7 3 3v1H6v-1l3-3-1-7ZM12 14v7" />,
     type: <path d="M3 5h12M9 5v15M15 10h7m-3.5 0v10" />,
+    copy: <><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></>,
     paperclip: <path d="m20.8 11.6-8.4 8.4a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.2-8.2" />,
     undo: <path d="m7 4-5 5 5 5M3 9h10a7 7 0 0 1 7 7v3" />,
     redo: <path d="m17 4 5 5-5 5m4-5H11a7 7 0 0 0-7 7v3" />,
@@ -26,6 +28,7 @@ export function WorkIcon({ name, size = 20 }: { name: string; size?: number }): 
     arrow: <path d="M5 12h14m-6-6 6 6-6 6" />,
   expand: <><path d="M14 3h7v7M10 21H3v-7M21 3l-7 7M3 21l7-7"/></>,
     chevronDown: <path d="m6 9 6 6 6-6" />,
+    chevronUp: <path d="m6 15 6-6 6 6" />,
     more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
     refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M6 6a8 8 0 0 1 14 6M18 18A8 8 0 0 1 4 12" /></>,
     grip: <g fill="currentColor" stroke="none"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></g>,

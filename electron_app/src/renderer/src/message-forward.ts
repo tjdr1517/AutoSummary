@@ -33,7 +33,7 @@ export function forwardedEditorHtml(message: Message, { html, images }: ForwardC
     node.textContent = text
     return node
   }
-  if (!body.textContent?.trim() && !body.querySelector('img')) {
+  if (!body.textContent?.trim() && !body.querySelector('img, table')) {
     body.replaceChildren(...message.body.split(/\r\n?|\n/).map(paragraph))
   }
   const heading = paragraph('')

@@ -4,10 +4,11 @@ import type { AppConfig, Message } from '../../shared/types'
 
 export class InboxAlerts {
   private seen = new Set<string>()
+  private unreadSince = 0
   private notice?: DesktopNotice
   constructor(private highKey?: number) {}
 
-  update(messages: Message[], config: AppConfig, openInbox: () => void): void {
+  update(messages: Message[], config: AppConfig, openInbox: () => void, unreadCount = messages.filter(message => message.direction === 'recv' && message.unread && !message.recalled).length, onNew?: (count: number) => void): void {
     const previous = this.highKey
     const seen = new Set<string>()
     const fresh: Message[] = []
@@ -21,14 +22,20 @@ export class InboxAlerts {
     }
     this.highKey ??= 0
     this.seen = seen
-    if (!config.memoNotifications || !fresh.length || (config.notificationMode === 'windows' && !Notification.isSupported())) return
+    const minutes = config.memoNotifications ? config.memoReminderMinutes : 0
+    const now = Date.now()
+    const remind = !!minutes && unreadCount > 0 && this.unreadSince > 0 && now - this.unreadSince >= minutes * 60000 && !fresh.length
+    if (!minutes || !unreadCount) this.unreadSince = 0
+    else if (!this.unreadSince || fresh.length || remind) this.unreadSince = now
+    if (config.memoNotifications && fresh.length) onNew?.(fresh.length)
+    if (!config.memoNotifications || (!fresh.length && !remind) || (config.notificationMode === 'windows' && !Notification.isSupported())) return
     const latest = fresh.at(-1)!
     const preview = config.notificationPreview
     this.close()
     const notice = desktopNotification({
       kind: 'memo',
-      title: preview && fresh.length === 1 ? `새 쪽지 · ${latest.peer || '쿨메신저'}`.slice(0, 80) : '쿨메신저 새 쪽지',
-      body: fresh.length > 1 ? '새 쪽지가 여러 건 도착했습니다.' : preview ? (latest.title || latest.body || '새 쪽지가 도착했습니다.').slice(0, 180) : '새 쪽지가 도착했습니다.'
+      title: remind ? '읽지 않은 쪽지' : preview && fresh.length === 1 ? `새 쪽지 · ${latest.peer || '쿨메신저'}`.slice(0, 80) : '쿨메신저 새 쪽지',
+      body: remind ? `받은 쪽지함에 읽지 않은 쪽지가 ${unreadCount}건 있습니다.` : fresh.length > 1 ? '새 쪽지가 여러 건 도착했습니다.' : preview ? (latest.title || latest.body || '새 쪽지가 도착했습니다.').slice(0, 180) : '새 쪽지가 도착했습니다.'
     }, config)
     this.notice = notice
     notice.once('click', () => { if (this.notice === notice) openInbox() })

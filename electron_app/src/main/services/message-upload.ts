@@ -1,3 +1,4 @@
+import type { ReportUpload } from '../../shared/upload-progress'
 import { Socket } from 'node:net'
 import { open } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -87,7 +88,7 @@ function sessionInfo(payload: Buffer): { host: string; port: number; session: st
   if (!/^[a-z0-9.-]+$/i.test(host) || port < 1 || port > 65535 || !/^[a-z0-9_-]+$/i.test(session)) throw new Error('파일 서버 세션이 올바르지 않습니다.')
   return { host, port, session }
 }
-export async function uploadMessageFiles(host: string, sender: MemberRow, recipients: MemberRow[], files: UploadFile[], assertActive: () => void): Promise<{ sessionId: string; filePath: string }> {
+export async function uploadMessageFiles(host: string, sender: MemberRow, recipients: MemberRow[], files: UploadFile[], assertActive: () => void, onProgress?: ReportUpload): Promise<{ sessionId: string; filePath: string }> {
   const total = files.reduce((sum, file) => sum + file.size, 0)
   // The server reserves storage using an unsigned 32-bit byte count.
   if (!Number.isSafeInteger(total) || total > 0xffffffff) throw new Error('쿨메신저 파일 서버는 한 쪽지에 4GiB 미만의 첨부파일을 전송할 수 있습니다. 파일을 나누어 보내 주세요.')
@@ -104,10 +105,12 @@ export async function uploadMessageFiles(host: string, sender: MemberRow, recipi
     await connection.greeting(); await connection.request(0x200, auth)
     await connection.request(0x201, Buffer.concat([wide(target.session), wide(sender.MemberID), wide(sender.MemberName), i32(recipients.length), ...recipients.map(person => wide(person.MemberID)), i64(total), i32(0), wide(files.map(file => file.sourcePath || file.path).join('|') + '|')]))
     await connection.request(0x202, Buffer.concat(files.map((file, index) => Buffer.concat([i32(index), i32(file.size), wide(file.name), Buffer.alloc(8), Buffer.from([0, index === files.length - 1 ? 1 : 0])]))))
+    let sent = 0
     for (let index = 0; index < files.length; index++) {
       assertActive()
       const file = files[index], handle = await open(file.path, 'r')
       try {
+        onProgress?.({ name: file.name, sent, total })
         const stat = await handle.stat()
         if (stat.size !== file.size || stat.mtimeMs !== file.modified) throw new Error(`${file.name}: 파일이 변경되었습니다. 다시 선택해 주세요.`)
         await connection.request(0x203, i32(index))
@@ -119,6 +122,8 @@ export async function uploadMessageFiles(host: string, sender: MemberRow, recipi
           if (!bytesRead) throw new Error('첨부파일을 끝까지 읽지 못했습니다.')
           await connection.request(0x204, Buffer.concat([i32(bytesRead), buffer.subarray(0, bytesRead)]))
           offset += bytesRead
+          sent += bytesRead
+          onProgress?.({ name: file.name, sent, total })
         }
         await connection.request(0x205)
       } finally { await handle.close() }

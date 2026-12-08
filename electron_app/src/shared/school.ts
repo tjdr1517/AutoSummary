@@ -1,3 +1,4 @@
+import type { ReportUpload } from './upload-progress'
 export interface CollectionColumn { answerField?: boolean; example?: string; label: string; type: 'text' | 'number' | 'date' | 'select'; required: boolean; options: string[] }
 export interface TaskCollection { title: string; columns: CollectionColumn[]; responses: Array<{userId: string; rows: string[][]; version: number; updatedAt: string}>; members: Array<{userId: string; name: string; status: WorkStatus}> }
 export type WorkStatus = 'todo' | 'doing' | 'review' | 'done'
@@ -141,6 +142,7 @@ export interface AssignmentCorrection {
 export type SchoolAction = 'import-accounts' | 'account-template' | 'request-assignment-correction' | 'resolve-assignment-correction' | 'task-document' | 'save-task-document' | 'timetable-day' | 'timetable-week' | 'change-timetable' | 'cancel-timetable-change' | 'timetable-choices' | 'select-timetable' | 'admin-timetables' | 'choose-timetable' | 'export-timetable' | 'save-timetables' | 'task-collection' | 'save-task-collection' | 'export-task-collection' | 'admin-overview' | 'admin-items' | 'admin-settings' | 'admin-update-item' | 'admin-backup' | 'admin-sessions' | 'update-profile' | 'profile-avatar' | 'update-channel' | 'archive-channel' | 'remove-channel-member' | 'set-channel-manager' | 'read-announcement' | 'announcements' | 'announcement' | 'create-announcement' | 'acknowledge-announcement' | 'archive-announcement' | 'desktop-alert' | 'search' | 'direct' | 'read-mention' | 'message-updates' | 'edit-message' | 'delete-message' | 'vote-poll' | 'close-poll' | 'react-message' | 'pin-message' | 'archive-task' | 'snapshot' | 'create-task' | 'update-task' | 'status' | 'comment' | 'create-user' | 'update-user' | 'password' | 'read-notifications' | 'create-channel' | 'channel-messages' | 'send-channel-message' | 'read-channel' | 'discard-channel-file' | 'browse-channels' | 'join-channel' | 'leave-channel' | 'star-channel' | 'set-direct-hidden' | 'invite-channel' | 'thread-messages' | 'read-thread' | 'follow-thread'
 export interface PendingTaskFile { id: string; name: string; size: number }
 export interface SchoolApi {
+  setUnreadBadge: (count: number) => Promise<void>
   onChanged?: (callback: (live: boolean) => void) => () => void
   onNotification?: (callback: (target: SchoolNotificationTarget) => void) => () => void
   onAnnouncement?: (callback: (id: string) => void) => () => void
@@ -155,7 +157,7 @@ export interface SchoolApi {
   discardTaskFiles: (ids: string[]) => Promise<void>
   uploadNoticeImage: (channelId: string) => Promise<{file: ChannelFile; dataUrl: string} | null>
   noticeImage: (fileId: string) => Promise<string>
-  uploadChannel: (channelId: string, dropped?: File) => Promise<ChannelFile | null>
+  uploadChannel: (channelId: string, dropped?: File, onProgress?: ReportUpload) => Promise<ChannelFile | null>
   downloadChannel: (fileId: string, name: string) => Promise<boolean>
   download: (fileId: string, name: string) => Promise<boolean>
 }

@@ -86,7 +86,7 @@ function ProfileFields({ draft, onChange, user, onError, onPhotoBusy }: { draft:
   return <>
     {cropPhoto && <ProfilePhotoCropper photo={cropPhoto} onCancel={() => { setCropPhoto(null); onPhotoBusy(false) }} onApply={(avatar, photo) => { onChange({ ...draftRef.current, avatar }); setSourcePhoto(photo); setCropPhoto(null); onPhotoBusy(false) }} />}
     <div {...fileDrop(files => {
-      if (files.length === 1) void choose(files[0])
+      if (files.length === 1) return choose(files[0])
       else onError('프로필 사진은 한 장씩 선택해 주세요.')
     }, Boolean(cropPhoto))} className="school-photo-editor">
       {draft.avatar !== undefined ? <span className="work-avatar school-user-avatar large">{draft.avatar ? <img src={draft.avatar} alt="선택한 프로필 사진" /> : draft.name.slice(0, 1) || 'C'}</span> : <UserAvatar user={user} large />}

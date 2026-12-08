@@ -1,3 +1,4 @@
+import type { ReportUpload } from '../../shared/upload-progress'
 import { cachedConversation, cachedSchoolSnapshot, openSchoolCache, readSchoolCacheValue, saveSchoolCacheValue, saveConversation, saveSchoolSnapshot } from './school-offline'
 import type { ChannelMessage, SchoolChannel, SchoolSnapshot, ThreadHistory, TimetableWeek } from '../../shared/school'
 import { readAccountWorkbook, writeAccountTemplate } from './account-workbook'
@@ -106,7 +107,7 @@ export function findSchoolServers(): ReturnType<typeof discoverSchoolServers> {
   return discovery
 }
 
-async function send(session: Session, method: string, path: string, input?: unknown, headers: Record<string, string> = {}, binary = false): Promise<unknown> {
+async function send(session: Session, method: string, path: string, input?: unknown, headers: Record<string, string> = {}, binary = false, onWrite?: (sent: number) => void): Promise<unknown> {
   if (!session.serverUrl) throw new Error('먼저 학교 서버에 연결해 주세요.')
   const url = new URL(path, endpoint(session.serverUrl))
   const content = Buffer.isBuffer(input) ? input : input === undefined ? undefined : Buffer.from(JSON.stringify(input))
@@ -150,7 +151,20 @@ async function send(session: Session, method: string, path: string, input?: unkn
     req.on('response', onResponse)
     req.setTimeout(path === '/api/users/bulk' ? 180_000 : 20_000, () => cancel('학교 서버 연결 시간이 초과되었습니다.'))
     req.on('error', (error) => reject(new Error(`학교 서버 연결 실패: ${error.message}`)))
-    req.end(content)
+    if (!content || !onWrite) { req.end(content); return }
+    let sent = 0
+    function writeNext(): void {
+      if (req.destroyed || !content) return
+      const end = Math.min(sent + 128 * 1024, content.length)
+      req.write(content.subarray(sent, end), error => {
+        if (error) { req.destroy(error); return }
+        sent = end
+        onWrite?.(sent)
+        if (sent === content.length) req.end()
+        else writeNext()
+      })
+    }
+    writeNext()
   })
 }
 
@@ -291,7 +305,7 @@ async function syncRecentConversations(session: Session, data: SchoolSnapshot): 
     }
   } finally { if (syncing === session) syncing = undefined }
 }
-export async function schoolRequest(action: SchoolAction, input: Record<string, unknown> = {}, preferences: NotificationStyle): Promise<unknown> {
+export async function schoolRequest(action: SchoolAction, input: Record<string, unknown> = {}, preferences: NotificationStyle, onNewAlert?: () => void): Promise<unknown> {
   const session = load()
   if (!session.token) throw new Error('학교 계정으로 로그인해 주세요.')
   if (input.offline === true) {
@@ -305,18 +319,20 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
     throw new Error('오프라인에서는 저장된 내용만 볼 수 있습니다.')
   }
   if (action === 'desktop-alert') {
-    if ((preferences.notificationMode !== 'windows' || Notification.isSupported()) && input.serverUrl === session.serverUrl && input.username === session.username) {
+    if (input.serverUrl === session.serverUrl && input.username === session.username) {
       const target = { channelId: input.channelId ? identifier(input.channelId) : undefined, rootId: input.rootId ? identifier(input.rootId) : undefined, taskId: input.taskId ? identifier(input.taskId) : undefined }
       const announcementId = input.announcementId ? identifier(input.announcementId) : undefined
       const label = announcementId ? '새 학교 공지' : target.taskId ? (input.kind === 'assignment' ? '새 업무 배정' : '업무 새 소식') : '새 대화'
       const key = announcementId || target.taskId || target.channelId
       if (!key) throw new Error('알림을 열 항목이 없습니다.')
+      if (input.reminder !== true) onNewAlert?.()
+      if (preferences.notificationMode === 'windows' && !Notification.isSupported()) return { ok: true }
       const kind = announcementId ? 'announcement' : target.taskId ? 'task' : 'chat'
       const targetKey = kind + '/' + key + '/' + (target.rootId || '')
       desktopNotices.get(targetKey)?.close()
       const notice = desktopNotification({
         kind,
-        title: preferences.notificationPreview ? String(input.title || label).slice(0,80) : label,
+        title: preferences.notificationPreview ? String(input.title || label).slice(0,80) : input.reminder === true ? '확인하지 않은 학교 알림' : label,
         body: preferences.notificationPreview ? String(input.body || '새 소식이 도착했습니다.').slice(0,240) : '클릭하여 확인하세요.'
       }, preferences)
       desktopNotices.set(targetKey, notice)
@@ -535,7 +551,7 @@ export async function uploadSchoolFile(taskId: string, conversationId?: string):
   await send(session, 'POST', `/api/tasks/${taskId}/files`, content, { 'X-File-Id': randomUUID(), 'X-File-Name': encodeURIComponent(basename(path)), ...(conversationId ? { 'X-Conversation-Id': conversationId } : {}) })
   return true
 }
-export async function uploadChannelFile(channelId: string, droppedPath?: string): Promise<ChannelFile | null> {
+export async function uploadChannelFile(channelId: string, droppedPath?: string, onProgress?: ReportUpload): Promise<ChannelFile | null> {
   identifier(channelId)
   const session = load()
   if (!session.token) throw new Error('학교 계정으로 로그인해 주세요.')
@@ -547,7 +563,9 @@ export async function uploadChannelFile(channelId: string, droppedPath?: string)
   const content = await readFile(path)
   if (content.length === 0 || content.length > MAX_FILE) throw new Error('첨부파일 크기가 변경되었습니다. 20 MB 이하의 파일을 다시 선택해 주세요.')
   if (load() !== session) throw new Error('학교 연결이 변경되었습니다.')
-  const uploaded = await send(session, 'POST', `/api/channels/${channelId}/files`, content, { 'X-File-Id': randomUUID(), 'X-File-Name': encodeURIComponent(basename(path)) }) as ChannelFile
+  const report = (sent: number): void => onProgress?.({ name: basename(path), sent, total: content.length })
+  report(0)
+  const uploaded = await send(session, 'POST', `/api/channels/${channelId}/files`, content, { 'X-File-Id': randomUUID(), 'X-File-Name': encodeURIComponent(basename(path)) }, false, onProgress ? report : undefined) as ChannelFile
   if (load() !== session) throw new Error('학교 연결이 변경되었습니다.')
   return uploaded
 }

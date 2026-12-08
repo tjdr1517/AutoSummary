@@ -1,7 +1,9 @@
+import type { ReportUpload } from '../shared/upload-progress'
 import { MessageDraftWindows } from './services/message-draft-windows'
 import { registerUpdates } from './services/app-updates'
 import { chooseMessageAssets, discardMessageAssets, messageImagePreview } from './services/message-compose-assets'
 import { getMessageEmoticons, getRecentMessageEmoticons, listMessageEmoticonPacks, prepareMessageEmoticon } from './services/message-emoticons'
+import { NotificationBadge } from './services/notification-badge'
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell, Tray } from 'electron'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -21,6 +23,7 @@ import type { AppConfig, EventInput, MessageDirection, MessagePageRequest, Messe
 let mainWindow: BrowserWindow | null = null
 let overlayWindow: BrowserWindow | null = null
 let tray: Tray | null = null
+const badge = new NotificationBadge(() => mainWindow, () => tray, () => appIconPath('tray.ico'))
 let controller: AppController | null = null
 let quitting = false
 let boundsSaveTimer: NodeJS.Timeout | undefined
@@ -29,7 +32,7 @@ const EDITABLE_CONFIG_KEYS: Array<keyof AppConfig> = [
   'dbPath', 'eventDir', 'refreshSeconds', 'autoSaveAttachments', 'attachmentSaveDir',
   'uiTheme', 'uiFontFamily', 'uiFontScale', 'messageDensity', 'overlayTheme', 'overlayOpacity', 'overlayFontScale',
   'overlayEnabled', 'messageAnalysisEnabled',
-  'memoNotifications', 'notificationSound', 'notificationPreview', 'notificationTone', 'notificationMode',
+  'memoNotifications', 'memoReminderMinutes', 'notificationSound', 'notificationPreview', 'notificationTone', 'notificationMode',
   'notificationBackground', 'notificationTransparency', 'notificationFont', 'notificationWidth', 'notificationPositionX', 'notificationPositionY', 'notificationSeconds',
   'openaiApiKey', 'openaiModel', 'aiAutoEnabled', 'aiEventSuggestionPopup', 'googleCalendarEnabled',
   'googleCalendarId', 'googleCredentialsPath', 'googleOauthClientId', 'googleOauthClientSecret',
@@ -121,10 +124,13 @@ const composers = new MessageDraftWindows(
   () => controller!.getSnapshot(),
   title => {
     const area = screen.getDisplayMatching(mainWindow?.getBounds() || screen.getPrimaryDisplay().bounds).workArea
-    const width = Math.min(1040, area.width), height = Math.min(760, area.height)
+    const width = Math.min(1200, area.width), height = Math.min(960, area.height)
     const x = area.x + Math.round((area.width - width) / 2)
     const y = area.y + Math.round((area.height - height) / 2)
+    const dark = controller!.getSnapshot().config.uiTheme === 'dark'
     const win = new BrowserWindow({ title, x, y,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { height: 46, color: dark ? '#292929' : '#f5f5f3', symbolColor: dark ? '#ededed' : '#37352f' },
       width, height, minWidth: 460, minHeight: 420, show: false, autoHideMenuBar: true, icon: appIconPath(),
       webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
     secureRenderer(win)
@@ -169,12 +175,22 @@ function createMainWindow(config: AppConfig, showOnReady: boolean): BrowserWindo
     }
   })
   secureRenderer(window)
-  window.once('ready-to-show', () => { if (showOnReady) window.show() })
+  window.on('focus', () => badge.stopBlinking())
+  window.on('restore', () => badge.restoreTaskbarButton(window))
+  window.once('ready-to-show', () => { badge.refresh(); if (showOnReady) window.show() })
   if (startMaximized) window.once('show', () => window.maximize())
   window.webContents.on('did-finish-load', () => window.setTitle(mainWindowTitle))
+  window.webContents.on('context-menu', (_event, params) => {
+    if (!params.isEditable && params.selectionText && params.editFlags.canCopy) {
+      Menu.buildFromTemplate([{ label: '복사', role: 'copy' }]).popup({ window })
+    }
+  })
   pageUrl(window, 'main')
   window.on('close', (event) => {
-    if (!quitting) { event.preventDefault(); window.hide() }
+    if (quitting) return
+    event.preventDefault()
+    if (process.platform === 'win32') badge.minimizeToTray(window)
+    else window.hide()
   })
   const saveBounds = (): void => {
     if (boundsSaveTimer) clearTimeout(boundsSaveTimer)
@@ -259,7 +275,9 @@ function createTray(): void {
   if (!tray) {
     tray = new Tray(appIconPath('tray.ico'))
     tray.setToolTip('교무.zip')
+    tray.on('click', showMainWindow)
     tray.on('double-click', showMainWindow)
+    badge.refresh()
   }
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '교무.zip 열기', click: () => showMainWindow() },
@@ -314,14 +332,26 @@ function registerIpc(): void {
   if (!controller) return
   handle('notification:test', (_event, kind, style) => testNotification(kind, style))
   handle('notification:test-update', (_event, kind, style) => updateTestNotification(kind, style))
+  handle('school:unread-badge', (_event, count: number) => badge.setUnread('school', count))
   handle('school:connection', () => schoolConnection())
   handle('school:discover', () => findSchoolServers())
   handle('school:login', (_event, input) => schoolLogin(input))
   handle('school:logout', () => schoolLogout())
-  handle('school:request', (_event, action, input) => schoolRequest(action, input, controller!.getConfig()))
+  handle('school:request', (_event, action, input) => schoolRequest(action, input, controller!.getConfig(), () => badge.notifyArrival()))
   handle('school:upload-notice-image', (_event, channelId) => uploadNoticeImage(channelId))
   handle('school:notice-image', (_event, fileId) => noticeImage(fileId))
-  handle('school:upload-channel', (_event, channelId, path) => uploadChannelFile(channelId, path))
+  function uploadReporter(sender: Electron.WebContents, id?: string): ReportUpload | undefined {
+    if (!id) return undefined
+    let lastTime = 0, lastName = ''
+    return progress => {
+      const now = Date.now()
+      if (progress.name === lastName && progress.sent !== progress.total && now - lastTime < 120) return
+      lastTime = now
+      lastName = progress.name
+      if (!sender.isDestroyed()) sender.send('file:upload-progress', id, progress)
+    }
+  }
+  handle('school:upload-channel', (event, channelId, path, id) => uploadChannelFile(channelId, path, uploadReporter(event.sender, id)))
   handle('school:download-channel', (_event, fileId, name) => downloadChannelFile(fileId, name))
   handle('school:upload', (_event, taskId, conversationId) => uploadSchoolFile(taskId, conversationId))
   handle('school:choose-task-files', (_event, limit, paths) => chooseTaskFiles(limit, paths))
@@ -369,13 +399,24 @@ function registerIpc(): void {
   handle('survey:cancel-reply', (_event,key) => controller!.cancelSurveyReply(key))
   handle('survey:statistics', (_event,key,direction) => controller!.surveyStatistics(key,direction))
   handle('message:download-attachment', (_event, key: number, index: number) => controller!.downloadMessageAttachment(key, index))
-  handle('message:download-attachments', (_event, key: number, direction: MessageDirection, indices?: number[]) =>
-    controller!.downloadMessageAttachments(key, direction, indices, async () => {
+  handle('message:download-attachments', (_event, key: number, direction: MessageDirection, indices?: number[], destination?: 'default' | 'choose' | 'save-as') => {
+    if (destination === 'save-as') {
+      return controller!.downloadMessageAttachments(key, direction, indices, undefined, async defaultPath => {
+        const result = await dialog.showSaveDialog(mainWindow!, { title: '다른 이름으로 저장', defaultPath })
+        return result.canceled ? undefined : result.filePath
+      })
+    }
+    return controller!.downloadMessageAttachments(key, direction, indices, destination === 'default' ? undefined : async () => {
       const selection = await dialog.showOpenDialog(mainWindow!, {
         title: '쪽지 첨부파일을 저장할 폴더 선택', buttonLabel: '여기에 저장', properties: ['openDirectory', 'createDirectory']
       })
       return selection.canceled ? undefined : selection.filePaths[0]
-    }))
+    })
+  })
+  handle('message:attachment-status', (_event, key: number, direction: MessageDirection) => {
+    if (!Number.isInteger(key) || key <= 0 || !['recv', 'send'].includes(direction)) throw new Error('쪽지를 찾을 수 없습니다.')
+    return controller!.getMessageAttachmentStatus(key, direction)
+  })
   handle('message:attachment-paths', (_event, key: number, direction: MessageDirection) => {
     if (!Number.isInteger(key) || key <= 0 || !['recv', 'send'].includes(direction)) throw new Error('쪽지를 찾을 수 없습니다.')
     return controller!.getMessageAttachmentPaths(key, direction)
@@ -425,8 +466,11 @@ function registerIpc(): void {
     return composers.has(event.sender) ? (await composers.stage(event.sender, [item]))[0] : item
   })
   handle('message:discard-assets', (_event, ids: string[]) => discardMessageAssets(ids))
-  handle('message:send', (event, input: SendMessageInput) => composers.has(event.sender)
-    ? composers.send(event.sender, input, () => controller!.sendMessage(input)) : controller!.sendMessage(input))
+  handle('message:send', (event, input: SendMessageInput, id?: string) => {
+    const report = uploadReporter(event.sender, id)
+    const send = () => controller!.sendMessage(input, report)
+    return composers.has(event.sender) ? composers.send(event.sender, input, send) : send()
+  })
   handle('message:recall', (_event, input: RecallMessageInput) => controller!.recallMessage(input))
   handle('message:content', async (_event, key: number, direction: MessageDirection = 'recv', scope?: string) => {
     if (!Number.isSafeInteger(key) || !key || !['recv', 'send'].includes(direction) || (key > 0 && !controller!.getLoadedMessage(key, direction) && !(composers.has(_event.sender) && composers.session(_event.sender).saved.original?.key === key && direction === 'recv'))) {
@@ -486,7 +530,7 @@ else if (singleInstance) app.whenReady().then(async () => {
     () => mainWindow && !mainWindow.isDestroyed() ? [mainWindow] : [],
     () => [overlayWindow].filter((window): window is BrowserWindow => Boolean(window && !window.isDestroyed())),
     !smokeTest && !schoolUiTest, showMainWindow,
-    app.isPackaged && !smokeTest ? defaultUserData : app.getPath('userData'), () => composers.sync()
+    app.isPackaged && !smokeTest ? defaultUserData : app.getPath('userData'), () => composers.sync(), () => badge.notifyArrival(), count => badge.setUnread('memo', count)
   )
   if (smokeTest) {
     const result = await runSmokeTest(controller)
@@ -511,6 +555,7 @@ else if (singleInstance) app.whenReady().then(async () => {
 app.on('before-quit', event => {
   if (!quitting && composers.closeForQuit(() => app.quit())) { event.preventDefault(); return }
   quitting = true
+  badge.clear()
   controller?.dispose()
 })
 app.on('window-all-closed', () => { /* Keep the tray application running. */ })

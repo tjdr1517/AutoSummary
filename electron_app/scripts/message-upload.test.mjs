@@ -17,14 +17,20 @@ function uploader(port){const module={exports:{}};const source=readFileSync(new 
 
 test('upload uses native metadata order and preserves multiple files including chunked and empty files',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'message-upload-'));t.after(()=>rmSync(dir,{recursive:true,force:true}))
- const content=[Buffer.from('first'),Buffer.alloc(90000,42),Buffer.alloc(0)],files=content.map((data,i)=>{const path=join(dir,`file${i}.txt`);writeFileSync(path,data);return {path,name:`file${i}.txt`,size:data.length,modified:statSync(path).mtimeMs}})
+ const content=[Buffer.from('first'),Buffer.alloc(90000,42),Buffer.alloc(0)],files=content.map((data,i)=>{const path=join(dir,`file${i}.txt`);writeFileSync(path,data);return {path,name:i===0?'수정한 이름.txt':`file${i}.txt`,size:data.length,modified:statSync(path).mtimeMs}})
  let selected=-1,finished=0,totalRequest,metadata;const received=files.map(()=>[]),commands=[]
  const fsd=await server((socket,cmd,payload)=>{commands.push(cmd);if(cmd===0x202)metadata=payload;if(cmd===0x203)selected=payload.readUInt32BE();if(cmd===0x204){assert.equal(payload.readUInt32BE(),payload.length-4);received[selected].push(payload.subarray(4))}if(cmd===0x205)finished++;socket.write(frame(cmd))});t.after(fsd.close)
  const fdd=await server((socket,cmd,payload)=>{if(cmd===0x101){totalRequest=payload;socket.write(frame(cmd,Buffer.concat([wide('127.0.0.1'),num(fsd.port),wide('test_session')]))) }else socket.write(frame(cmd))});t.after(fdd.close)
- const result=await uploader(fdd.port)('127.0.0.1',{MemberID:'sender',MemberName:'Sender'},[{MemberID:'recipient'}],files,()=>{})
+ const progress=[]
+ const result=await uploader(fdd.port)('127.0.0.1',{MemberID:'sender',MemberName:'Sender'},[{MemberID:'recipient'}],files,()=>{},update=>progress.push(update))
+ assert.deepEqual(progress.map(update=>update.sent),[0,5,5,32773,65541,90005,90005])
+ assert.ok(progress.every(update=>update.total===90005))
+ assert.equal(progress.at(-1).name,files[2].name)
  assert.equal(totalRequest.readUInt32BE(),90005);assert.equal(totalRequest.readUInt32BE(4),0)
  assert.equal(commands.filter(c=>c===0x202).length,1);assert.equal(metadata.readUInt32BE(),0);assert.equal(metadata.readUInt32BE(4),5)
  assert.equal(finished,3);received.forEach((parts,i)=>assert.deepEqual(Buffer.concat(parts),content[i]))
+ assert.ok(metadata.subarray(8).subarray(0,wide(files[0].name).length).equals(wide(files[0].name)))
+ assert.ok(result.filePath.includes('|수정한 이름.txt|119|'))
  assert.ok(received[1].length>1);assert.equal(result.sessionId,`test_session@127.0.0.1:${fsd.port}`)
  assert.ok(result.filePath.startsWith('|3|90005;5;90000;0|'));assert.ok(result.filePath.includes('|file2.txt|119|'))
 })

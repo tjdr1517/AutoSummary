@@ -16,7 +16,7 @@ const content=`
     return <><TimetableManager users={[{name:'교사 가',username:'teacher',active:true,id:'a'}]} busy={false} onDirty={setDirty} onSave={async r=>{window.sent=r;setMine(r.rows.find(x=>x.userId==='a').slots);return true}}/><HomeTimetable slots={mine}/></>}
   createRoot(document.getElementById('root')).render(<Demo/>)
 `
-buildSync({stdin:{resolveDir:root,loader:'tsx',contents:content},bundle:true,jsx:'automatic',outfile:path.join(dir,'app.js')})
+buildSync({stdin:{resolveDir:root,loader:'tsx',contents:content},bundle:true,jsx:'automatic',loader:{'.ttf':'file'},outfile:path.join(dir,'app.js')})
 fs.writeFileSync(path.join(dir,'index.html'),'<meta charset="utf-8"><div id="root"></div><script src="app.js"></script>')
 app.whenReady().then(async()=>{
   const win=new BrowserWindow({show:false,webPreferences:{backgroundThrottling:false}}),run=js=>win.webContents.executeJavaScript(js)

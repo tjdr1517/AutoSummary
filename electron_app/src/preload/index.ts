@@ -1,3 +1,4 @@
+import type { ReportUpload, UploadProgress } from '../shared/upload-progress'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { AppConfig, AppEventName, CoolCalendarApi, EventInput } from '../shared/types'
 
@@ -10,6 +11,16 @@ function droppedPaths(files?: File[]): string[] | undefined {
   if (files === undefined) return undefined
   if (!Array.isArray(files)) throw new Error('파일을 다시 선택해 주세요.')
   return Array.from(files, droppedPath)
+}
+async function withUploadProgress<T>(report: ReportUpload | undefined, invoke: (id?: string) => Promise<T>): Promise<T> {
+  if (!report) return invoke()
+  const id = crypto.randomUUID()
+  const listener = (_event: Electron.IpcRendererEvent, operation: string, progress: UploadProgress): void => {
+    if (operation === id) report(progress)
+  }
+  ipcRenderer.on('file:upload-progress', listener)
+  try { return await invoke(id) }
+  finally { ipcRenderer.removeListener('file:upload-progress', listener) }
 }
 const api: CoolCalendarApi = {
   drafts: {
@@ -41,10 +52,11 @@ const api: CoolCalendarApi = {
     discover: () => ipcRenderer.invoke('school:discover'),
     login: (input) => ipcRenderer.invoke('school:login', input),
     logout: () => ipcRenderer.invoke('school:logout'),
+    setUnreadBadge: count => ipcRenderer.invoke('school:unread-badge', count),
     request: (action, input) => ipcRenderer.invoke('school:request', action, input),
     uploadNoticeImage: (channelId) => ipcRenderer.invoke('school:upload-notice-image', channelId),
     noticeImage: (fileId) => ipcRenderer.invoke('school:notice-image', fileId),
-    uploadChannel: (channelId, file) => ipcRenderer.invoke('school:upload-channel', channelId, file === undefined ? undefined : droppedPath(file)),
+    uploadChannel: (channelId, file, report) => withUploadProgress(report, id => ipcRenderer.invoke('school:upload-channel', channelId, file === undefined ? undefined : droppedPath(file), id)),
     downloadChannel: (fileId, name) => ipcRenderer.invoke('school:download-channel', fileId, name),
     upload: (taskId, conversationId) => ipcRenderer.invoke('school:upload', taskId, conversationId),
     chooseTaskFiles: (limit, files) => ipcRenderer.invoke('school:choose-task-files', limit, droppedPaths(files)),
@@ -75,7 +87,8 @@ const api: CoolCalendarApi = {
   loginCoolMessenger: (input) => ipcRenderer.invoke('messenger:login', input),
   logoutCoolMessenger: () => ipcRenderer.invoke('messenger:logout'),
   downloadMessageAttachment: (key, index) => ipcRenderer.invoke('message:download-attachment', key, index),
-  downloadMessageAttachments: (key, direction, indices) => ipcRenderer.invoke('message:download-attachments', key, direction, indices),
+  downloadMessageAttachments: (key, direction, indices, destination) => ipcRenderer.invoke('message:download-attachments', key, direction, indices, destination),
+  getMessageAttachmentStatus: (key, direction) => ipcRenderer.invoke('message:attachment-status', key, direction),
   getMessageAttachmentPaths: (key, direction) => ipcRenderer.invoke('message:attachment-paths', key, direction),
   markMessageRead: (messageKey) => ipcRenderer.invoke('message:mark-read', messageKey),
   chooseMessageAssets: (kind, files) => ipcRenderer.invoke('message:choose-assets', kind, droppedPaths(files)),
@@ -84,7 +97,7 @@ const api: CoolCalendarApi = {
   getRecentMessageEmoticons: ids => ipcRenderer.invoke('message:recent-emoticons', ids),
   prepareMessageEmoticon: id => ipcRenderer.invoke('message:prepare-emoticon', id),
   discardMessageAssets: (ids) => ipcRenderer.invoke('message:discard-assets', ids),
-  sendMessage: (input) => ipcRenderer.invoke('message:send', input),
+  sendMessage: (input, report) => withUploadProgress(report, id => ipcRenderer.invoke('message:send', input, id)),
   recallMessage: (input) => ipcRenderer.invoke('message:recall', input),
   analyzeMessage: (messageKey) => ipcRenderer.invoke('ai:analyze', messageKey),
   dismissAiEventSuggestion: (messageKey) => ipcRenderer.invoke('ai:dismiss-event-suggestion', messageKey),

@@ -46,6 +46,19 @@ export function messageDocumentHtml(doc: RichNode, image: (id: string) => string
       return `<img src="${src}"${width ? ` width="${width}"` : ''} alt="${escapeMessageText(String(node.attrs?.alt || '사진'))}" style="max-width:100%;height:auto;" />`
     }
     const children = (node.content || []).map(child => render(child, depth + 1)).join('')
+    if (node.type === 'table') return `<table cellspacing="0" style="border-collapse:collapse;table-layout:fixed"><tbody>${children}</tbody></table>`
+    if (node.type === 'tableRow') {
+      const height = photoWidth(node.attrs?.height)
+      return `<tr${height ? ` height="${height}"` : ''}>${children}</tr>`
+    }
+    if (node.type === 'tableCell' || node.type === 'tableHeader') {
+      const tag = node.type === 'tableCell' ? 'td' : 'th'
+      const colspan = Math.min(1000, photoWidth(node.attrs?.colspan) || 1)
+      const rowspan = Math.min(1000, photoWidth(node.attrs?.rowspan) || 1)
+      const widths = Array.isArray(node.attrs?.colwidth) ? node.attrs.colwidth.slice(0, colspan).map(n => photoWidth(n) || 80) : []
+      const width = widths.reduce((sum, n) => sum + n, 80 * (colspan - widths.length))
+      return `<${tag} colspan="${colspan}" rowspan="${rowspan}" width="${width}"${widths.length ? ` colwidth="${widths.join(',')}"` : ''} style="border:1px solid #9ca3af;padding:5px 8px;vertical-align:top">${children}</${tag}>`
+    }
     const tags: Record<string, string> = { paragraph: 'p', bulletList: 'ul', orderedList: 'ol', listItem: 'li', blockquote: 'blockquote' }
     if (node.type === 'doc') return children
     if (node.type === 'hardBreak') return '<br>'

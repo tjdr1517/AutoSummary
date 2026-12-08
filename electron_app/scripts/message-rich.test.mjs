@@ -3,6 +3,12 @@ import assert from 'node:assert/strict'
 import { messageDocumentHtml, messageImageIds } from '../src/shared/message-rich.ts'
 const text = (value, marks = []) => ({ type: 'text', text: value, marks })
 const doc = (...content) => ({ type: 'doc', content })
+test('table sizes, cell text and row height survive message serialization', () => {
+  const cell = { type: 'tableCell', attrs: { colwidth: [144, 96], colspan: 2 }, content: [{ type: 'paragraph', content: [text('자료 & 일정')] }] }
+  const html = messageDocumentHtml(doc({ type: 'table', content: [{ type: 'tableRow', attrs: {height: 64}, content: [cell] }] }), () => '')
+  assert.match(html, /<tr height="64"><td colspan="2" rowspan="1" width="240" colwidth="144,96"/)
+  assert.match(html, /자료 &amp; 일정/)
+})
 test('rich message preserves font, size, color, emphasis and a trusted inline photo', () => {
  const body = doc({type:'paragraph',content:[text('사진 & 안내',[{type:'bold'},{type:'textStyle',attrs:{fontFamily:'바탕',fontSize:'24px',color:'#2563b0'}}])]}, {type:'image',attrs:{fileId:'photo1',src:'https://ignored.invalid',alt:'"사진"'}})
  assert.deepEqual(messageImageIds(body), ['photo1'])

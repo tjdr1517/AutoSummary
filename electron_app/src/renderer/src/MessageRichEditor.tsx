@@ -2,13 +2,24 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import { EditorContent, Node, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
+import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
 import { TextStyle, Color, FontSize, FontFamily } from '@tiptap/extension-text-style'
 import type { RichNode } from '../../shared/school'
 import type { MessageComposeAsset } from '../../shared/types'
-import { MESSAGE_FONTS } from '../../shared/message-rich'
+import { MESSAGE_FONTS, photoWidth } from '../../shared/message-rich'
 import { WorkIcon } from './work-icons'
 import { MessageEmoticonPicker } from './MessageEmoticonPicker'
+import { MessageTablePicker } from './MessageTablePicker'
 
+const MailTableRow = TableRow.extend({
+  addAttributes() {
+    return { ...this.parent?.(), height: {
+      default: null,
+      parseHTML: element => photoWidth(element.getAttribute('height')) || null,
+      renderHTML: attrs => photoWidth(attrs.height) ? { height: attrs.height, style: `height:${attrs.height}px` } : {}
+    } }
+  }
+})
 const MailImage = Image.extend({
   addAttributes() { return { ...this.parent?.(), fileId: { default: null, parseHTML: element => element.dataset.forwardAsset } } },
   parseHTML() { return [{ tag: 'img[data-forward-asset]:not([data-forward-emoticon])' }] }
@@ -44,7 +55,8 @@ export function MessageRichEditor({ mailboxId, disabled, focusBody, initialConte
   const [formatOpen, setFormatOpen] = useState(false)
   const formatId = useId()
   const editor = useEditor({
-    extensions: [StarterKit.configure({ link: false, code: false, codeBlock: false, heading: false }), TextStyle, Color, FontSize, FontFamily, MailImage, MailEmoticon],
+    extensions: [StarterKit.configure({ link: false, code: false, codeBlock: false, heading: false }), TextStyle, Color, FontSize, FontFamily, MailImage, MailEmoticon,
+      Table.configure({ resizable: true, cellMinWidth: 80 }), MailTableRow, TableCell, TableHeader],
     content: initialContent || '<p></p>',
     autofocus: focusBody ? 'end' : false,
     editorProps: { attributes: { role: 'textbox', 'aria-label': '쪽지 내용', 'aria-multiline': 'true', 'data-placeholder': '쪽지 내용을 입력하세요.' },
@@ -84,11 +96,13 @@ export function MessageRichEditor({ mailboxId, disabled, focusBody, initialConte
     }).focus().run()
   }
   const textColor: string = editor.getAttributes('textStyle').color || ''
+  const inTable = editor.isActive('table')
   const button = (label: string, active: boolean, action: () => void, icon: ReactNode = label) => <button type="button" title={label} aria-label={label} aria-pressed={active} disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={action}>{icon}</button>
   return <div className="message-rich-editor">
     <div className="message-rich-toolbar" role="group" aria-label="쪽지 작성 도구">
       <button type="button" className="message-format-toggle" aria-expanded={formatOpen} aria-controls={formatId} disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={() => setFormatOpen(open => !open)}><WorkIcon name="type" size={16}/>서식<WorkIcon name="chevronDown" size={11}/></button>
       <span className="message-toolbar-divider" />
+      <MessageTablePicker disabled={disabled} onInsert={(rows, cols) => editor.chain().focus().insertTable({ rows, cols, withHeaderRow: false }).run()}/>
       <button type="button" className="message-photo-button" disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={() => void insertPhoto()}><WorkIcon name="image" size={16}/>사진 넣기</button>
       <MessageEmoticonPicker mailboxId={mailboxId} disabled={disabled} onSelect={insertEmoticon} />
       <button type="button" className="message-file-button" disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={onFile}><WorkIcon name="paperclip" size={16}/>파일 첨부</button>
@@ -113,6 +127,20 @@ export function MessageRichEditor({ mailboxId, disabled, focusBody, initialConte
       {textColor && button('기본 글자색으로 되돌리기', false, () => editor.chain().focus().unsetColor().run(), '기본색')}
       {button('서식 지우기', false, () => editor.chain().focus().unsetAllMarks().clearNodes().run(), '서식 지우기')}
     </div>
+    {inTable && <div className="message-format-panel message-table-tools" role="group" aria-label="표 편집">
+      <div className="table-axis-tools" role="group" aria-label="행 편집"><span>행</span>
+        {button('행 추가', false, () => editor.chain().focus().addRowAfter().run(), '+')}
+        {button('행 삭제', false, () => editor.chain().focus().deleteRow().run(), '−')}
+      </div>
+      <div className="table-axis-tools" role="group" aria-label="열 편집"><span>열</span>
+        {button('열 추가', false, () => editor.chain().focus().addColumnAfter().run(), '+')}
+        {button('열 삭제', false, () => editor.chain().focus().deleteColumn().run(), '−')}
+      </div>
+      <label>행 높이 <select disabled={disabled} value={editor.getAttributes('tableRow').height || 0} onChange={e => editor.chain().focus().updateAttributes('tableRow', { height: Number(e.target.value) || null }).run()}>
+        <option value={0}>자동</option>{[32, 48, 64, 96, 128].map(n => <option key={n} value={n}>{n}px</option>)}
+      </select></label>
+      <button className="table-remove" aria-label="표 삭제" title="표 삭제" type="button" disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={() => editor.chain().focus().deleteTable().run()}><WorkIcon name="trash" size={15}/></button>
+    </div>}
     <EditorContent editor={editor} className="message-rich-content" />
   </div>
 }
