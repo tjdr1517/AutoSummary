@@ -1,7 +1,7 @@
 import { UploadMeter, messageFileSize } from './UploadMeter'
 import type { UploadProgress } from '../../shared/upload-progress'
 import { fileDrop } from './file-drop'
-import { validMessageFilename } from '../../shared/message-filename'
+import { uniqueMessageFilenames, validMessageFilename } from '../../shared/message-filename'
 import type { DraftContext, MessageDraft } from '../../shared/message-drafts'
 import { localScheduleMinute, scheduleDelay, scheduleWindow } from '../../shared/message-schedule'
 import { AppUpdates } from './AppUpdates'
@@ -443,8 +443,9 @@ function NoticePolicyRow({ label, enabled, minutes, onChange }: {
   </label>
 }
 
-export function SettingsModal({ config, mailboxLocked, schoolAlerts, onSaveSchoolAlerts, onClose, onSaved, notify }: {
+export function SettingsModal({ config, mailboxLocked, deliveryDiagnostics, schoolAlerts, onSaveSchoolAlerts, onClose, onSaved, notify }: {
   mailboxLocked?: boolean
+  deliveryDiagnostics?: ReactNode
   schoolAlerts?: SchoolAlertPreferences; onSaveSchoolAlerts: (preferences: SchoolAlertPreferences) => void
   config: RendererConfig; onClose: () => void; onSaved: (config: RendererConfig) => void; notify: (message: string, kind?: 'success' | 'error') => void
 }): React.JSX.Element {
@@ -597,6 +598,11 @@ export function SettingsModal({ config, mailboxLocked, schoolAlerts, onSaveSchoo
           <div className="settings-section-divider" />
           <label><span>새로고침 주기(초)</span><input type="number" min={3} max={3600} value={draft.refreshSeconds} onChange={(e) => patch('refreshSeconds', Number(e.target.value))} /></label>
           <ToggleRow label="Windows 시작 시 자동 실행" description="로그인하면 교무.zip을 백그라운드에서 시작합니다." value={draft.launchAtLogin} onChange={(value) => patch('launchAtLogin', value)} />
+          {deliveryDiagnostics && <>
+            <div className="settings-section-divider" />
+            <h3>문제 해결</h3>
+            {deliveryDiagnostics}
+          </>}
         </>}
         {tab === 'labs' && <>
           <h3>실험실</h3><p className="setting-help">아직 시험 중인 기능입니다. 사용할 기능을 켜고 설정을 저장하세요.</p>
@@ -660,16 +666,17 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   const initial = workspace?.draft
   const forwarding = workspace?.forward === true
   const forwardContent = workspace?.forwardContent
-  const reply = forwarding ? undefined : original
+  const resending = workspace?.resend === true
+  const reply = forwarding || resending ? undefined : original
   const restored = useMemo(() => {
-    if (!initial && original && forwardContent) return forwardedEditorHtml(original, forwardContent)
+    if (!initial && original && forwardContent) return forwardedEditorHtml(original, forwardContent, !resending)
     const byId = new Map(workspace?.assets.map(asset => [asset.id, asset]))
     function hydrate(node: RichNode): RichNode {
       if (node.type === 'image' || node.type === 'emoticon') return { ...node, attrs: { ...node.attrs, src: byId.get(String(node.attrs?.fileId))?.dataUrl } }
       return node.content ? { ...node, content: node.content.map(hydrate) } : node
     }
     return initial ? hydrate(initial.richBody) : undefined
-  }, [initial, original, forwardContent, workspace?.assets])
+  }, [initial, original, forwardContent, resending, workspace?.assets])
   const [pinned, setPinned] = useState(Boolean(workspace?.pinned))
   const [saveStatus, setSaveStatus] = useState(initial ? '임시저장됨' : '')
   const [query, setQuery] = useState('')
@@ -677,6 +684,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   const [title, setTitle] = useState(() => {
     if (initial) return initial.title
     if (!original) return ''
+    if (resending) return original.title
     if (forwarding) return (/^fwd?:/i.test(original.title) ? original.title : `FW: ${original.title || '(제목 없음)'}`).slice(0, 200)
     return /^re:/i.test(original.title) ? original.title : `Re: ${original.title || '(제목 없음)'}`
   })
@@ -695,6 +703,10 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
     return initial.attachmentIds.flatMap(id => byId.get(id) || [])
   })
   const [attachmentNames, setAttachmentNames] = useState<Record<string, string>>(initial?.attachmentNames || {})
+  const [acknowledgeMissingFiles, setAcknowledgeMissingFiles] = useState(false)
+  const pendingFiles = Boolean(workspace?.forwardMissingFiles?.length && !acknowledgeMissingFiles)
+  const requestedNames = useMemo(() => files.map(file => attachmentNames[file.id] ?? file.name), [files, attachmentNames])
+  const deliveryNames = useMemo(() => uniqueMessageFilenames(requestedNames), [requestedNames])
   const [editingFile, setEditingFile] = useState<{ id: string; before: string } | null>(null)
   const [picking, setPicking] = useState(false)
   const [peopleOpen, setPeopleOpen] = useState(() => !(initialRecipientKey || initial?.recipientKeys.length) && !window.matchMedia('(max-width: 700px)').matches)
@@ -826,7 +838,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
   const { contacts, groups } = useMemo(() => recipientGroups(directory, query), [directory, query])
   const available = useMemo(() => contacts.filter(contact => selectedKeys.includes(contact.key)), [contacts, selectedKeys])
   const missing = selectedKeys.filter(key => !available.some(contact => contact.key === key))
-  const selected = [...available, ...missing.map(key => ({ key, name: `미확인 수신자 ${key}` }))]
+  const selected = [...available, ...missing.map(key => ({ key, name: (resending && original?.receipts.find(receipt => receipt.memberKey === key)?.recipient) || `미확인 수신자 ${key}` }))]
   const locked = sending || sendFailed
   const searching = Boolean(query.trim())
   const visibleKeys = useMemo(() => [...new Set(groups.flatMap(group => group.visible.map(person => person.key)))], [groups])
@@ -849,7 +861,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
 
   const send = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
-    if (sendingRef.current || picking || sendFailed) return
+    if (sendingRef.current || picking || sendFailed || pendingFiles) return
     if (missing.length) { setError('조직도에서 확인할 수 없는 받는 사람을 제거한 뒤 보내 주세요.'); return }
     if (selected.length === 0) { setError('받는 사람을 선택해 주세요.'); return }
     if (!hasContent) { setError('내용을 입력하거나 사진·파일을 첨부해 주세요.'); return }
@@ -874,18 +886,25 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
     setError('')
     try {
       if (workspace) await saveDraft(draft, true)
+      const blocks = richBody.content ?? []
+      // A file-only reply replaces the editor's blank paragraphs with its
+      // caption. Keep actual formatting, tables and inline images intact.
+      const fileOnly = files.length > 0 && !body.trim() && blocks.every(block =>
+        block.type === 'paragraph' && (block.content ?? []).every(child =>
+          child.type === 'hardBreak' || (child.type === 'text' && !child.text?.trim())))
       const result = await window.coolcalendar.sendMessage({
         recipientKeys: selected.map((contact) => contact.key),
         title: title.trim() || body.trim().split(/\r?\n/, 1)[0].slice(0, 80) || (inlineImages ? '사진을 보냈습니다' : containsTable ? '표를 보냈습니다' : '파일을 보냈습니다'),
         body: sendBody,
         richBody: quoting ? { ...richBody, content: [
-          ...(richBody.content || []),
+          ...(fileOnly ? [] : blocks),
           ...(!body.trim() && !inlineImages ? [{ type: 'paragraph', content: [{ type: 'text', text: replyBody }] }] : []),
           { type: 'replyQuote', text: quote }
         ] } : richBody,
         ...(scheduledFor && { scheduledFor }),
         attachmentIds: files.map(file => file.id),
         attachmentNames,
+        acknowledgeMissingFiles,
         clientSendId
       }, files.length ? setUploadProgress : undefined)
       if (workspace) closing.current = true
@@ -901,7 +920,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
     }
   }
 
-  return <Modal title={forwarding ? '쪽지 전달' : reply ? '쪽지 답장' : '새쪽지'} subtitle={!workspace && reply ? `${reply.peer || '보낸 사람'}님의 쪽지에 답장합니다.` : undefined} onClose={requestClose} size="large" headerActions={workspace && <div className="draft-window-tools">
+  return <Modal title={resending ? '쪽지 재전송' : forwarding ? '쪽지 전달' : reply ? '쪽지 답장' : '새쪽지'} subtitle={!workspace && reply ? `${reply.peer || '보낸 사람'}님의 쪽지에 답장합니다.` : undefined} onClose={requestClose} size="large" headerActions={workspace && <div className="draft-window-tools">
     <span role="status">{saveStatus}</span>
     <button type="button" aria-label="상단 고정" aria-pressed={pinned} className="button secondary small draft-pin" onClick={() => void window.coolcalendar.drafts.pin(!pinned).then(setPinned).catch(reason => setError(userErrorMessage(reason)))}>
       <WorkIcon name="pin" size={14}/>{pinned ? '상단 고정 중' : '상단 고정'}
@@ -968,9 +987,9 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
         </section>}
         {files.length > 0 && <section className="compose-attachments" aria-label="첨부파일">
           <ComposeDivider panelId={attachmentListId} attachmentCount={files.length}/>
-          <div className="compose-attachment-heading"><b>첨부파일 {files.length}개</b><span>{messageFileSize(files.reduce((sum, file) => sum + file.size, 0))}</span></div>
+          <div className="compose-attachment-heading"><b>첨부파일 {files.length}개{deliveryNames.some((name, i) => name !== requestedNames[i]) && ' · 같은 이름에 번호를 붙였습니다'}</b><span>{messageFileSize(files.reduce((sum, file) => sum + file.size, 0))}</span></div>
           <ul id={attachmentListId}>{files.map((file, index) => {
-            const name = attachmentNames[file.id] ?? file.name
+            const name = editingFile?.id === file.id ? requestedNames[index] : deliveryNames[index]
             return <li data-attachment-row key={file.id}><WorkIcon name="file" size={16}/>
               {editingFile?.id === file.id ? <input className="compose-file-name" aria-label="첨부파일 이름" autoFocus maxLength={255}
                 value={name} disabled={locked} onFocus={e => e.currentTarget.setSelectionRange(0, name.lastIndexOf('.') > 0 ? name.lastIndexOf('.') : name.length)}
@@ -983,7 +1002,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
                 }}/> : <span className="compose-file-name" title={name}>{name}</span>}
               <small>{messageFileSize(file.size)}</small>
               <button type="button" title="이름 변경" aria-label={`${name} 이름 변경`} disabled={locked}
-                onClick={() => setEditingFile({ id: file.id, before: name })}><WorkIcon name="edit" size={14}/></button>
+                onClick={() => setEditingFile({ id: file.id, before: requestedNames[index] })}><WorkIcon name="edit" size={14}/></button>
               <button type="button" title="위로 이동" aria-label={`${name} 위로 이동`} disabled={locked || index === 0}
                 onClick={() => moveFile(file.id, -1)}><WorkIcon name="chevronUp" size={15}/></button>
               <button type="button" title="아래로 이동" aria-label={`${name} 아래로 이동`} disabled={locked || index === files.length - 1}
@@ -992,7 +1011,12 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
             </li>
           })}</ul>
         </section>}
-        {!!workspace?.forwardMissingFiles?.length && <p className="compose-draft-notice compose-forward-missing" role="status">첨부할 수 없는 원본 파일 {workspace.forwardMissingFiles.length}개 · {workspace.forwardMissingFiles.join(', ')}</p>}
+        {resending && !original?.receipts.length && !selected.length && <p className="compose-draft-notice" role="status">원래 받는 사람의 계정 정보를 찾을 수 없습니다. 받는 사람을 선택해 주세요.</p>}
+        {!!workspace?.forwardMissingFiles?.length && <div className="compose-draft-notice compose-forward-missing">
+          <strong role="alert">원본에서 불러오지 못한 파일 {workspace.forwardMissingFiles.length}개 · {workspace.forwardMissingFiles.join(', ')}</strong>
+          <label><input type="checkbox" checked={acknowledgeMissingFiles} disabled={locked}
+            onChange={event => setAcknowledgeMissingFiles(event.target.checked)}/> 빠진 파일을 확인했으며 현재 첨부 목록으로 보냅니다.</label>
+        </div>}
         {picking && <p className="compose-preparing" role="status">파일 준비 중…</p>}
       </section>
       <footer className="modal-actions compose-actions">
@@ -1015,7 +1039,7 @@ export function ComposeMessageModal({ directory, mailboxId, initialRecipientKey,
         </div>
         {workspace && <button type="button" className="button secondary" disabled={sending || picking || sendFailed} onClick={() => void saveDraft(draft, true).catch(reason => setError(userErrorMessage(reason)))}>임시저장</button>}
         <button type="button" className="button secondary" disabled={sending || picking} onClick={requestClose}>닫기</button>
-        <button type="submit" className="button primary" disabled={sending || picking || sendFailed || (workspace && !directory.connected) || missing.length > 0 || selected.length === 0 || !hasContent || tooLong || (quoting && originalText === null)}>{sending ? <><i className="spinner" /> {scheduled ? '예약 중…' : '전송 중…'}</> : <><WorkIcon name={scheduled ? 'clock' : 'send'} size={15}/>{scheduled ? '예약하기' : '쪽지 보내기'}</>}</button>
+        <button type="submit" className="button primary" disabled={sending || picking || sendFailed || pendingFiles || (workspace && !directory.connected) || missing.length > 0 || selected.length === 0 || !hasContent || tooLong || (quoting && originalText === null)}>{sending ? <><i className="spinner" /> {scheduled ? '예약 중…' : '전송 중…'}</> : <><WorkIcon name={scheduled ? 'clock' : 'send'} size={15}/>{scheduled ? '예약하기' : '쪽지 보내기'}</>}</button>
       </footer>
     </form>
     {discardOpen && <div className="compose-discard" role="alert"><div><b>작성 중인 쪽지를 닫을까요?</b><span>내용과 첨부파일 선택이 사라집니다.</span></div><button type="button" className="button secondary" onClick={() => setDiscardOpen(false)}>계속 작성</button><button type="button" className="button danger" onClick={onClose}>닫기</button></div>}

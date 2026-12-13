@@ -1,0 +1,21 @@
+.delivery-report { padding: 0 22px 22px; overflow: auto; min-height: 0; max-height: 68vh; color: var(--text); font-size: 13px; line-height: 1.6; }
+.delivery-report p, .delivery-event time, .delivery-event span { color: var(--muted); word-break: keep-all; }
+.delivery-report p { margin: 12px 0; }
+.delivery-report [role=alert], .delivery-event [data-warning=true] { color: var(--danger, #ad4115); }
+.delivery-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
+.delivery-totals div { background: var(--surface-soft); padding: 12px 8px; font-size: 12px; border-radius: 9px; }
+.delivery-totals b { display: block; font-size: 19px; }
+.delivery-report summary { cursor: pointer; font-weight: 600; }
+.delivery-diffs { display: flex; gap: 5px; flex-wrap: wrap; max-height: 152px; overflow: auto; margin: 8px 0; }
+.delivery-diffs button { background: var(--accent-soft); color: var(--accent); border: none; border-radius: 5px; padding: 5px; cursor: pointer; font-size: 12px; }
+.delivery-report h3 { margin: 21px 0 0; font-size: 15px; }
+.delivery-report input { width: 100%; margin-bottom: 8px; padding: 9px; border: 1px solid var(--line); color: var(--text); background: var(--panel); border-radius: 7px; }
+.delivery-event { display: grid; grid-template-columns: 105px minmax(100px, 1fr) 1.35fr; gap: 5px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.delivery-event span { text-align: right; }
+.receipt-card .delivery-hint { margin: 0; padding: 0 13px; color: var(--muted); font-size: 12px; }
+.delivery-check { flex: none; white-space: nowrap; }
+.unified-mail .message-panel { container-type: inline-size; }
+@container (max-width: 378px) {
+  .message-panel .panel-head { flex-wrap: wrap; gap: 6px; height: auto; }
+  .message-panel .mailbox-heading-actions { margin-left: auto; }
+}

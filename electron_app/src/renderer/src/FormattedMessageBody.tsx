@@ -18,7 +18,7 @@ const styleProperties = [
 const tableTags = new Set(['table', 'td', 'th', 'col', 'colgroup', 'tr'])
 const tableAttributes = ['rowSpan', 'colSpan', 'span', 'border', 'cellSpacing', 'cellPadding', 'width', 'height']
 
-function formattedBody({ html, images }: MessageRichContent): ReactNode {
+export function formattedBody({ html, images }: MessageRichContent): ReactNode {
   if (!html.trim()) return null
   // Parse in a document without a browsing context. Only new presentation elements enter the app.
   const source = document.implementation.createHTMLDocument('')

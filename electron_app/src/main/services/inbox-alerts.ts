@@ -34,7 +34,7 @@ export class InboxAlerts {
     this.close()
     const notice = desktopNotification({
       kind: 'memo',
-      title: remind ? '읽지 않은 쪽지' : preview && fresh.length === 1 ? `새 쪽지 · ${latest.peer || '쿨메신저'}`.slice(0, 80) : '쿨메신저 새 쪽지',
+      title: remind ? '교무.zip · 읽지 않은 쪽지' : preview && fresh.length === 1 ? `교무.zip 새 쪽지 · ${latest.peer || '받은 쪽지'}`.slice(0, 80) : '교무.zip 새 쪽지',
       body: remind ? `받은 쪽지함에 읽지 않은 쪽지가 ${unreadCount}건 있습니다.` : fresh.length > 1 ? '새 쪽지가 여러 건 도착했습니다.' : preview ? (latest.title || latest.body || '새 쪽지가 도착했습니다.').slice(0, 180) : '새 쪽지가 도착했습니다.'
     }, config)
     this.notice = notice

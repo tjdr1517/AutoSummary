@@ -159,17 +159,31 @@ async function verify() {
   const existingUdb = seedGentooMailbox()
   seedLegacySharedInbox(existingUdb)
   let pageRequests = 0
+  let holdPage, releasePage
   let authenticated = false
   const user = { id: 'school-user-fixture', username: 'school-user', name: '교사', department: '', role: 'member', active: true, mustChangePassword: false }
   const connection = () => ({ serverUrl: 'http://127.0.0.1:7443', certificatePath: '', username: user.username, authenticated })
   const register = ipcMain.handle.bind(ipcMain)
   ipcMain.handle = (channel, handler) => register(channel, (...args) => {
     if (channel === 'school:connection') return connection()
+    if (channel === 'message:archives') return []
+    if (channel === 'message:archived-mailboxes') return []
     if (channel === 'school:login') { authenticated = true; return connection() }
     if (channel === 'school:request') return { user, users: [user], tasks: [], notifications: [], capabilities: {}, serverTime: '2026-11-30T00:00:00Z' }
-    if (channel === 'message:page') pageRequests++
+    if (channel === 'message:page') {
+      pageRequests++
+      if (holdPage) {
+        holdPage = false
+        return Promise.resolve(handler(...args)).then(page => new Promise(resolve => { releasePage = () => resolve(page) }))
+      }
+    }
     return handler(...args)
   })
+  const queued = new Map([[71, []], [72, []]])
+  let sends = 0
+  let releaseAck, resumeLogin
+  let holdLogin = false
+  let readPackets = 0
   await listen(55051, (socket, data) => {
     const plain = Buffer.from(KISA_SEED_CBC.SEED_CBC_Decrypt(key, iv, data, 0, data.length))
     const command = plain.readInt32BE(0)
@@ -177,14 +191,61 @@ async function verify() {
       attempts++
       const [, account, hash] = plain.subarray(16).toString('utf16le').split('\0')
       const userKey = hash === createHash('sha256').update(password).digest('base64') ? accounts.get(account) : undefined
-      socket.write(frame(3, int(userKey || 0), true))
+      const accept = () => socket.write(frame(3, int(userKey || 0), true))
+      if (userKey && holdLogin) {
+        holdLogin = false
+        resumeLogin = accept
+        active.set(account, socket)
+        socket.on('close', () => { if (active.get(account) === socket) active.delete(account) })
+        return
+      }
+      accept()
       if (userKey) {
         active.set(account, socket)
         socket.on('close', () => { if (active.get(account) === socket) active.delete(account) })
         incomingMemo(socket, userKey, `${account} 전용 쪽지`)
+        for (const packet of queued.get(userKey).splice(0)) socket.write(packet)
       }
     } else if (command === 8) {
-      socket.write(frame(56, Buffer.concat([plain.subarray(-16, -12), int(100)]), true))
+      const recipient = plain.readInt32BE(16)
+      const sender = plain.readInt32BE(20)
+      assert.equal(active.get(sender === 71 ? 'fixture-one' : 'fixture-two'), socket)
+      assert.equal(recipient, sender === 71 ? 72 : 71)
+      assert.equal(plain.readBigInt64LE(plain.length - 8), 0n)
+      const id = 100 + sends++
+      if (id === 105 || id === 106) {
+        const ack = frame(56, Buffer.concat([plain.subarray(-16,-12), int(id)]), true)
+        socket.end(id === 105 ? ack.subarray(0,5) : ack)
+        return
+      }
+      if (id === 103 || id === 104) {
+        const ack = frame(56, Buffer.concat([plain.subarray(-16,-12), int(id === 103 ? id : 0)]), true)
+        if (id === 103) releaseAck = () => socket.write(ack)
+        else socket.write(ack)
+        return
+      }
+      if (id === 102) {
+        const now = new Date()
+        const localTime = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0,19)
+          .replaceAll('-','/').replace('T',' ') + ' (' + '일월화수목금토'[now.getDay()] + ')'
+        const receipt = Buffer.concat([int(sender), int(recipient), wide('fixture-two'), wide('계정 둘'),
+          int(id), wide(String(plain.readInt32BE(plain.length - 16))), wide(localTime)])
+        socket.write(frame(11, receipt, true))
+        setTimeout(() => socket.write(frame(56, Buffer.concat([plain.subarray(-16,-12), int(id)]), true)), 250)
+        return
+      }
+      // Preserve the actual outgoing body, routing and sender's local key.
+      // The mock server replaces the delay with delivery time and a memo ID.
+      const timestamp = Buffer.alloc(8)
+      timestamp.writeBigInt64LE(BigInt(Math.floor(Date.now() / 1000)))
+      const delivery = frame(8, Buffer.concat([plain.subarray(16, -8), timestamp, int(id)]), true, plain.readInt32BE(8))
+      queued.get(recipient).push(delivery, delivery)
+      socket.write(frame(56, Buffer.concat([plain.subarray(-16, -12), int(id)]), true))
+    } else if (command === 11 && plain.readInt32BE(16) === 90) {
+      readPackets++
+    } else if (command === 11 && plain.readInt32BE(16) === 71) {
+      assert.equal(plain.readInt32BE(20), 72)
+      queued.get(71).push(frame(11, plain.subarray(16), true))
     }
   })
   await listen(55052, (socket, data) => {
@@ -204,6 +265,19 @@ async function verify() {
   const snapshot = () => run('window.coolcalendar.getSnapshot()')
   const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`)
   const clickText = (selector, label) => run(`[...document.querySelectorAll(${JSON.stringify(selector)})].find(button => button.textContent.trim() === ${JSON.stringify(label)}).click()`)
+  const logoutFromMail = async () => {
+    await click('.hub-mail-more')
+    await waitFor(() => run("!!document.querySelector('#messenger-options:popover-open button')?.clientWidth"), 'open messenger menu')
+    await clickText('#messenger-options button', '쿨메신저 로그아웃')
+    await waitFor(() => run("!document.querySelector('#messenger-options:popover-open')"), 'close messenger menu')
+  }
+  const openSettingsTab = async label => {
+    await click('.hub-profile-trigger')
+    await clickText('#school-account-options button', '설정')
+    await waitFor(() => run("!!document.querySelector('.settings-nav button')"), 'settings dialog')
+    await clickText('.settings-nav button', label)
+    await waitFor(() => run(`document.querySelector('.settings-nav [aria-selected="true"]')?.textContent === ${JSON.stringify(label)}`), `settings tab ${label}`)
+  }
   const dialog = '.messenger-account-form'
   async function submit(account, secret, remember = false) {
     await waitFor(() => run(`!!document.querySelector('${dialog}')`), 'login dialog')
@@ -249,17 +323,50 @@ async function verify() {
   assert.equal(pageRequests, 0, 'school home does not request the mailbox page')
   await waitFor(() => notices.length, 'new message notification while inbox is closed')
   assert.equal(notices.length, 1)
+  assert.equal(notices[0].title, '교무.zip 새 쪽지')
   assert.equal(notices[0].body, '새 쪽지가 도착했습니다.')
   assert.equal(notices[0].silent, false)
   notices[0].emit('click')
   await awaitMail('fixture-one')
   assert.equal(await run("document.querySelector('.message-list').textContent.includes('젠투에서 보관한 쪽지')"), true)
   assert.ok(pageRequests > 0)
-  assert.equal(await run("!!document.querySelector('.hub-topbar [aria-label=\"쿨메신저 로그아웃\"]')"), true)
+  assert.equal(await run("document.querySelector('#messenger-options p')?.textContent"), 'fixture-one')
+  assert.equal(await run("document.querySelector('.hub-sidebar-bottom').textContent.includes('쿨메신저')"), false)
   assert.equal(await run("document.querySelector('#school-account-options').textContent.includes('쿨메신저')"), false)
   assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).encryptedPassword, undefined)
-  const sent = await run(`window.coolcalendar.sendMessage({ clientSendId: 'fixture-send-01', recipientKeys: [72], title: '테스트', body: '계정별 발송', attachmentIds: [] })`)
-  assert.equal(sent.memoId, 100)
+  const send = `window.coolcalendar.sendMessage({ clientSendId: 'fixture-send-01', recipientKeys: [72], title: '왕복 테스트', body: '희망교실 테스트 1번', attachmentIds: [] })`
+  const results = await Promise.all([run(send), run(send)])
+  assert.deepEqual(results.map(result => result.memoId), [100, 100])
+  assert.equal(sends, 1)
+  await waitFor(async () => (await snapshot()).messages.some(m => m.direction === 'send' && m.memoId === 100 && m.receipts[0]?.received === false), 'server ACK alone is not a read receipt')
+  const lastCheck = async () => (await snapshot()).directory.delivery?.checkedAt
+  assert.equal(await lastCheck(), undefined, 'login, receiving and sending do not request a full audit')
+  const report = () => run('window.coolcalendar.checkDelivery()')
+  const firstReport = await report()
+  assert.equal(firstReport.managed, false)
+  assert.ok(firstReport.discrepancies.some(row => row.side === 'local' && row.memoId === 79))
+  assert.deepEqual(firstReport.events.filter(e => e.memoId === 100).map(e => e.stage).reverse(), ['accepted','sent'])
+  assert.ok(!JSON.stringify(firstReport).includes('희망교실'))
+  assert.equal(await run("!!document.querySelector('.message-panel .delivery-check')"), false, 'no diagnostic action in inbox')
+  await openSettingsTab('일반')
+  assert.equal(await run("document.querySelector('.settings-pane > h3:last-of-type')?.textContent"), '문제 해결')
+  assert.equal(await run("document.querySelector('.settings-pane .delivery-check')?.textContent"), '진단 실행')
+  assert.equal(await lastCheck(), firstReport.checkedAt, 'opening general settings does not run a full audit')
+  await run("document.querySelector('.settings-pane .delivery-check').focus()")
+  await click('.settings-pane .delivery-check')
+  await waitFor(() => run("document.querySelector('.delivery-report')?.textContent.includes('보낸 쪽지함 반영')"), 'delivery history visible in dev')
+  assert.equal(await run("document.querySelector('.delivery-report').textContent.includes('마지막 검사')"), true)
+  assert.equal(await run("document.querySelector('.delivery-report').textContent.includes('자동 검사')"), false)
+  const openedAt = await lastCheck()
+  assert.ok(openedAt > firstReport.checkedAt)
+  await clickText('.modal-head button', '다시 검사')
+  await waitFor(async () => (await lastCheck()) > openedAt, 'manual recheck advances the timestamp')
+  await waitFor(() => run("!document.querySelector('.delivery-check').disabled"), 'manual recheck completed')
+  await click('.delivery-report summary')
+  assert.equal(await run("document.querySelector('.delivery-diffs').textContent.includes('#79')"), true)
+  await click('.modal:has(.delivery-report) .modal-head [aria-label="닫기"]')
+  await waitFor(() => run("!document.querySelector('.delivery-report') && document.activeElement.matches('.settings-pane .delivery-check')"), 'return focus to diagnostics in general settings')
+  await click('.settings-actions .secondary')
   const inbox = () => run("window.coolcalendar.getMessagePage({ readFilter: 'inbox', messageFilter: 'all', query: '', limit: 30 })")
   const before = await inbox()
   const legacy = before.messages.find(m => m.memoId === 79)
@@ -274,10 +381,17 @@ async function verify() {
     assert.equal(copies.length, 1)
     assert.ok(copies[0].key === legacy.key && copies[0].inOfficialInbox && !copies[0].unread)
     assert.equal(native.prepare('SELECT IsUnRead FROM tbl_recv WHERE MemoID = 79').pluck().get(), 0)
+    assert.ok(!(await report()).discrepancies.some(row => row.memoId === 79))
+    holdPage = true
+    await click('.message-panel .refresh-button')
+    await waitFor(() => releasePage, 'inbox query held before delivery')
     incomingMemo(active.get('fixture-one'), 71, '교무ZIP 먼저 수신', false, 81)
     const firstCopy = await waitFor(async () => (await inbox()).messages.find(m => m.memoId === 81), 'packet before native insert')
     assert.equal(native.prepare('SELECT COUNT(*) FROM tbl_recv WHERE MemoID = 81').pluck().get(), 0)
     await waitFor(() => notices.length === noticeCount + 1, 'alert on packet delivery')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    releasePage()
+    await waitFor(() => run("document.querySelector('.message-list')?.textContent.includes('교무ZIP 먼저 수신')"), 'arrival during stale inbox query')
     official.run(81, '1|90|', '교무ZIP 먼저 수신')
     official.run(82, '|1|90|', '젠투 먼저 수신')
     await waitFor(() => notices.length === noticeCount + 2, 'alert on official inbox delivery')
@@ -293,9 +407,7 @@ async function verify() {
     assert.equal(await run("Array.from(document.querySelectorAll('.message-row')).filter(r => r.textContent.includes('교무ZIP 먼저 수신')).length"), 1)
     assert.equal(notices.length, noticeCount + 2, 'one desktop alert per logical message')
   } finally { native.close() }
-  await click('.hub-profile-trigger')
-  await clickText('#school-account-options button', '설정')
-  await clickText('.settings-nav button', '알림')
+  await openSettingsTab('알림')
   await click('.notice-options summary')
   await waitFor(() => run("!!document.querySelector('.settings-pane [role=switch]')"), 'notification settings')
   await run("const mode=document.querySelector('select[aria-label=\"알림 표시 방식\"]'); mode.value='custom'; mode.dispatchEvent(new Event('change',{bubbles:true}))")
@@ -382,27 +494,156 @@ async function verify() {
   const receivedGroup = (await inbox()).messages
   assert.equal(receivedGroup.filter(message => message.memoId === 48).length, 1)
   assert.equal(receivedGroup.some(message => message.memoId === 46), false)
+  const beforeIdle = await lastCheck()
+  assert.ok(beforeIdle)
+  const now = Date.now
+  try {
+    // Span the former minute boundary while the five-second retry loop runs.
+    Date.now = () => now() + 65_000
+    await new Promise(resolve => setTimeout(resolve, 6000))
+    assert.equal(await lastCheck(), beforeIdle, 'idle replay must not schedule a full audit')
+    Date.now = () => now() + 160_000
+    await waitFor(() => active.get('fixture-one') !== client, 'silent server connection closed')
+  } finally { Date.now = now }
+  await waitFor(() => active.get('fixture-one'), 'automatic reconnect')
+  const delayed = { ...group, msgIdentity: '51', senderIdentity: '90', isRead: '54',
+    title: '재연결 후 받은 쪽지', recipient: { re: [{ k: '71' }] } }
+  active.get('fixture-one').write(frame(62, deflateSync(Buffer.from(JSON.stringify({ msg: [delayed, delayed, foreign] }))), true))
+  await waitFor(() => run("document.querySelector('.message-list')?.textContent.includes('재연결 후 받은 쪽지')"), 'queued delivery after reconnect')
+  const recovered = (await inbox()).messages
+  assert.equal(recovered.filter(m => m.memoId === 51 && m.unread).length, 1)
+  assert.equal(recovered.some(m => m.memoId === 46), false)
+  await run("[...document.querySelectorAll('.message-row')].find(row => row.textContent.includes('재연결 후 받은 쪽지')).click()")
+  await waitFor(async () => (await inbox()).messages.some(m => m.memoId === 51 && m.inOfficialInbox === true), 'native inbox mirror')
+  await waitFor(async () => (await inbox()).messages.some(m => m.memoId === 51 && !m.unread), 'read persisted before logout')
+  assert.equal(await lastCheck(), beforeIdle, 'reconnect and delayed mirror do not request a full audit')
+  console.log('PASS: manual diagnostics and recheck, no full audit on startup, idle replay, delivery or reconnect')
 
-  await click('.hub-topbar [aria-label="쿨메신저 로그아웃"]')
-  await waitFor(async () => !(await snapshot()).directory.accountActive, 'logged out from mail toolbar')
+  await logoutFromMail()
+  await waitFor(async () => !(await snapshot()).directory.accountActive, 'logged out from mail menu')
   assert.equal(await run(`!!document.querySelector('${dialog}')`), false, 'no initial prompt twice in a school session')
-  await clickText('.work-empty button', '쿨메신저 로그인')
+  await openSettingsTab('일반')
+  assert.equal(await run("!!document.querySelector('.delivery-check')"), false, 'no account diagnostics after logout')
+  await click('.settings-actions .secondary')
+  await click('.hub-mail-more')
+  await clickText('#messenger-options button', '쿨메신저 로그인')
   await submit('fixture-two', 'wrong-password', true)
   await waitFor(() => run(`document.querySelector('${dialog} [role=alert]')?.textContent.includes('로그인이 거부')`), 'rejected password')
   assert.equal((await snapshot()).config.dbPath, '')
   assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).encryptedPassword, undefined)
   await submit('fixture-two', password, true)
   const second = await awaitAccount('fixture-two')
+  await assert.rejects(run(`window.coolcalendar.sentCopies(${JSON.stringify(first.config.messageStateDbId)}, {action:'list'})`), /계정/)
+  assert.deepEqual((await run(`window.coolcalendar.sentCopies(${JSON.stringify(second.config.messageStateDbId)}, {action:'list'})`)).items,[])
   await awaitMail('fixture-two')
   assert.notEqual(second.config.dbPath, first.config.dbPath)
   assert.equal(second.config.dbPath.endsWith('mail.udb'), true)
+  const secondReport = await report()
+  assert.equal(secondReport.managed, true)
+  assert.ok(!secondReport.events.some(e => e.stage === 'accepted' && e.memoId === 100))
   assert.equal(await run("document.body.textContent.includes('fixture-one 전용 쪽지')"), false)
+  const deliveredToSecond = (await inbox()).messages.filter(m => m.memoId === 100)
+  assert.equal(deliveredToSecond.length, 1)
+  assert.equal(deliveredToSecond[0].body.trim(), '희망교실 테스트 1번')
+  assert.equal(deliveredToSecond[0].senderKey, 71)
+  assert.equal(deliveredToSecond[0].unread, true)
+  await waitFor(() => run("document.querySelector('.message-list')?.textContent.includes('왕복 테스트')"), 'first message visible on second account')
+  await run("[...document.querySelectorAll('.message-row')].find(row => row.textContent.includes('왕복 테스트')).click()")
+  await waitFor(async () => (await inbox()).messages.some(m => m.memoId === 100 && !m.unread), 'second account opened the message')
+  assert.equal(queued.get(71).length, 1)
+  const reply = await run(`window.coolcalendar.sendMessage({ clientSendId: 'fixture-reply-01', recipientKeys: [71], title: '왕복 답장', body: '테스트 1번 확인했습니다.', attachmentIds: [] })`)
+  assert.equal(reply.memoId, 101)
+  const locked = new Database(second.config.dbPath)
+  try {
+    locked.exec('BEGIN IMMEDIATE')
+    incomingMemo(active.get('fixture-two'), 72, '잠금 해제 후 저장', false, 102)
+    await new Promise(resolve => setTimeout(resolve, 5500))
+    locked.exec('ROLLBACK')
+  } finally { locked.close() }
+  await waitFor(async () => (await inbox()).messages.filter(m => m.memoId === 102).length === 1, 'retry local save after database lock')
+  await click('.read-filter button[value="unread"]')
+  await waitFor(() => run("document.querySelectorAll('.message-list .message-row.unread').length === 2"), 'login memo and lock recovery memo unread')
+  const externalReader = new Database(second.config.dbPath)
+  try {
+    const read = externalReader.prepare('UPDATE tbl_recv SET IsUnRead=0 WHERE MemoID=? AND IsUnRead>0')
+    assert.equal(read.run(42).changes, 1)
+    await waitFor(() => run("document.querySelector('.message-list .message-row.unread')?.textContent.includes('잠금 해제 후 저장') && document.querySelectorAll('.message-list .message-row').length === 1"), 'last unread visible')
+    assert.equal(read.run(102).changes, 1)
+  } finally { externalReader.close() }
+  await waitFor(() => run("document.querySelector('.message-empty')?.textContent.includes('안 읽은 쪽지가 없습니다')"), 'last unread removed by external reader')
+  await clickText('.message-empty button', '받은 쪽지 전체 보기')
+  await waitFor(() => run("document.querySelector('.message-list .message-row:not(.unread)')?.textContent.includes('잠금 해제 후 저장')"), 'read memo still visible in all messages')
+  console.log('PASS: last external read clears unread view and returns to populated inbox')
+  {
+    const lock = new Database(second.config.dbPath)
+    try {
+      lock.exec('BEGIN IMMEDIATE')
+      incomingMemo(active.get('fixture-two'), 72, '긴 잠금 중 수신', false, 103)
+      await new Promise(resolve => setTimeout(resolve, 15000))
+    } finally { lock.close() }
+    await waitFor(async () => (await inbox()).messages.some(m => m.memoId === 103), 'incoming memo visible after a 15-second mailbox lock')
+    console.log('PASS: inbound message survived a 15-second mailbox lock')
+    // Exercise the production worker independently of network retransmission.
+    // Discard the first worker with two local writes pending, then use a new one.
+    const { Worker } = require('node:worker_threads')
+    const recoveryPath = join(profile, 'restart-lock-check.udb')
+    const source = new Database(second.config.dbPath, { readonly: true })
+    try { await source.backup(recoveryPath) } finally { source.close() }
+    const recoveryDb = new Database(recoveryPath)
+    let worker
+    function startWorker() {
+      worker = new Worker(join(__dirname, '../out/main/messenger-db-worker.js'), { workerData: { durable: true } })
+    }
+    function request(operation, ...args) {
+      return new Promise((resolve, reject) => {
+        worker.once('message', response => response.error ? reject(new Error(response.error)) : resolve(response.result))
+        worker.postMessage({ id: 1, operation, args: [recoveryPath, ...args] })
+      })
+    }
+    try {
+      startWorker()
+      recoveryDb.prepare("INSERT INTO tbl_send(MessageKey,MemoID,ReceiverKey) VALUES(9000,0,'|1|71|')").run()
+      await request('saveOutgoingReceipt', {memoId:9001, memberKey:71, memberId:'fixture-one', memberName:'QA', receivedAt:'2026/12/11 10:00:01'})
+      recoveryDb.exec('BEGIN IMMEDIATE')
+      const memo = {recipientKeys:[72],ccKeys:[],memoId:9033,senderKey:71,senderId:'fixture-one',senderName:'QA',
+        title:'restart-lock-test',text:'restart-lock-test',richBody:'restart-lock-test',receivedAt:'2026/12/11 10:00:00',unread:4,filePath:'',fileSessionId:''}
+      await request('saveIncomingMemos', [memo, memo], true)
+      await request('setOutgoingMemoId', 9000, 9001)
+      await worker.terminate()
+      recoveryDb.exec('ROLLBACK')
+      startWorker()
+      await waitFor(async () => {
+        await request('replayDelivery')
+        const sent = recoveryDb.prepare('SELECT MemoID,AnswerBack FROM tbl_send WHERE MessageKey=9000').get()
+        return sent.MemoID === 9001 && sent.AnswerBack?.includes('|71|')
+      }, 'durable send ACK and early receipt after worker restart')
+      await request('replayDelivery')
+      assert.equal(recoveryDb.prepare('SELECT COUNT(*) FROM tbl_recv WHERE MemoID=9033').pluck().get(), 1)
+      assert.equal(recoveryDb.prepare('SELECT COUNT(*) FROM tbl_send WHERE MemoID=9001').pluck().get(), 1)
+      console.log('PASS: worker restart replayed inbound, send ACK and early receipt once without any network socket')
+
+      // Queue close immediately after the packet, without awaiting the save.
+      // No idle timer runs here. Even the last partial batch must be mirrored.
+      const batch = Array.from({length:129}, (_,i)=>({...memo, memoId:10000+i}))
+      const exit = new Promise((resolve,reject) => {
+        worker.once('exit', resolve)
+        worker.once('error', reject)
+      })
+      const posted = request('saveIncomingMemos', [...batch, ...batch].reverse(), false)
+      worker.postMessage({operation:'close'})
+      assert.equal(await posted, true)
+      assert.equal(await exit, 0)
+      const written = recoveryDb.prepare('SELECT count(*) AS n, count(DISTINCT MemoID) AS uniqueIds FROM tbl_recv WHERE MemoID>=10000').get()
+      assert.deepEqual(written, {n:129, uniqueIds:129})
+      console.log('PASS: close queued directly behind 258 arrivals, 129 native copies without another login')
+    } finally { await worker?.terminate(); recoveryDb.close() }
+  }
   const saved = readFileSync(settingsPath, 'utf8')
   assert.equal(saved.includes(password), false)
   assert.equal(safeStorage.decryptString(Buffer.from(JSON.parse(saved).encryptedPassword, 'base64')), password)
 
   // Close the active session before checking the remembered login in a new process.
-  await click('.hub-topbar [aria-label="쿨메신저 로그아웃"]')
+  await logoutFromMail()
   await waitFor(() => active.size === 0, 'remembered session closed for restart test')
   await verifyRestart(saved, 'fixture-two')
 
@@ -420,7 +661,7 @@ async function verify() {
   await waitFor(() => run(`document.querySelector('${dialog} input[type=password]')?.placeholder === '저장된 비밀번호 사용'`), 'saved password available')
   await click(`${dialog} button[type=submit]`)
   await awaitAccount('fixture-two')
-  await click('.hub-topbar [aria-label="쿨메신저 로그아웃"]')
+  await logoutFromMail()
   await waitFor(async () => !(await snapshot()).directory.accountActive, 'logout after password reuse')
   await clickText('.work-empty button', '쿨메신저 로그인')
   await submit('fixture-one', password)
@@ -428,7 +669,204 @@ async function verify() {
   await awaitMail('fixture-one')
   const sentPage = await run(`window.coolcalendar.getMessagePage({ readFilter: 'sent', messageFilter: 'all', query: '', limit: 20 })`)
   assert.equal(sentPage.messages[0].memoId, 100)
-  console.log('PASS: school login, account isolation, sending, restart, 116-recipient live and queued memo delivery, and duplicate protection')
+  assert.equal(sentPage.messages[0].receipts[0].received, true)
+  assert.match(sentPage.messages[0].receipts[0].receivedAt, /\([일월화수목금토]\)$/)
+  const replies = (await inbox()).messages.filter(m => m.memoId === 101)
+  assert.equal(replies.length, 1)
+  assert.equal(replies[0].senderKey, 72)
+  assert.equal(replies[0].body.trim(), '테스트 1번 확인했습니다.')
+  await waitFor(() => run("document.querySelector('.message-list')?.textContent.includes('왕복 답장')"), 'reply visible on first account')
+  assert.equal(sends, 2)
+  console.log('PASS: two-way payload relay, duplicate send prevention, actual read receipt, locked mailbox retry')
+  console.log('PASS: account isolation, send and read receipt, inbox refresh race, silent reconnect, queued delivery, restart and duplicate protection')
+  {
+    const early = await run("window.coolcalendar.sendMessage({clientSendId:'fixture-early-receipt',recipientKeys:[72],title:'먼저 도착한 읽음',body:'순서 검사'})")
+    assert.equal(early.memoId, 102)
+    await waitFor(async () => {
+      const page = await run("window.coolcalendar.getMessagePage({readFilter:'sent',messageFilter:'all',query:'',limit:20})")
+      return page.messages.find(m => m.memoId === early.memoId)?.receipts[0]?.received
+    }, 'read receipt received before send acknowledgement retained')
+    console.log('PASS: early read receipt retained after server send confirmation')
+    const history = (await report()).events.filter(e => e.memoId === 102).map(e => e.stage)
+    assert.ok(history.includes('early') && history.includes('confirmed') && history.includes('accepted'))
+    await clickText('#hub-mail-navigation button', '보낸 쪽지')
+    await waitFor(() => run("document.querySelector('.message-list .message-row')?.textContent.includes('먼저 도착한 읽음')"), 'sent view')
+    assert.equal(await run("!!document.querySelector('.message-panel .delivery-check')"), false, 'no diagnostic action in sent view')
+    await click('.message-list .message-row')
+    await waitFor(() => run("document.querySelector('.receipt-card')?.textContent.includes('서버 접수 #102') && document.querySelector('.receipt-card')?.textContent.includes('1명 읽음')"), 'real ACK and read status labels')
+    console.log('PASS: manual delivery audit, resolved differences, redacted history, account isolation and sent view')
+    const copies = request => run(`window.coolcalendar.sentCopies(${JSON.stringify(first.config.messageStateDbId)}, ${JSON.stringify(request)})`)
+    const listed = await copies({ action:'list' })
+    assert.deepEqual(listed.items.map(r => [r.memoId, r.read]), [[102,1],[100,1]])
+    assert.ok(!JSON.stringify(listed).includes('희망교실'))
+    assert.equal((await copies({action:'list',memoId:100})).items.length,1)
+    await click('.sent-copies-trigger')
+    await waitFor(() => run("document.querySelectorAll('.sent-copies .copy-row').length === 2"), 'account scoped backup list')
+    assert.ok(await run("[...document.querySelectorAll('.mailbox-heading-actions button')].every(b=>b.getBoundingClientRect().right<=document.querySelector('.message-panel').getBoundingClientRect().right+1)"), 'no clipped sent actions')
+    await click('.sent-copies .copy-row')
+    await waitFor(() => run("document.querySelector('.sent-copies .message-body')?.textContent.includes('순서 검사') && document.querySelector('.copy-members')?.textContent.includes('읽음 1/1')"), 'backup detail and receipt')
+    if (process.env.VERIFY_SENT_CAPTURE) {
+      await new Promise(resolve => setTimeout(resolve, 300))
+      writeFileSync(join(process.env.VERIFY_SENT_CAPTURE,'sent-copy-dev.png'),(await win.webContents.capturePage()).toPNG())
+    }
+    await click('.sent-copies .copy-remove')
+    await click('.sent-copies .copy-confirm button:first-of-type')
+    assert.equal((await copies({action:'list'})).items.length,2)
+    await click('.sent-copies .copy-remove')
+    await click('.sent-copies .copy-confirm .copy-remove')
+    await waitFor(() => run("document.querySelectorAll('.sent-copies .copy-row').length === 1"), 'remove only the backup')
+    await click('.modal-head [aria-label="닫기"]')
+    assert.equal((await copies({action:'list'})).items[0].memoId,100)
+    assert.ok((await run("window.coolcalendar.getMessagePage({readFilter:'sent',messageFilter:'all',query:'',limit:20})")).messages.some(m=>m.memoId===102))
+    console.log('PASS: read-only sent copy list, detail, exact receipt, cancel and explicit removal without changing official sent item')
+    const late = "window.coolcalendar.sendMessage({clientSendId:'fixture-late-ack',recipientKeys:[72],title:'접수 지연 확인',body:'승인 대기'})"
+    await assert.rejects(run(late), /발송 결과 확인 필요/)
+    assert.equal((await report()).unconfirmed,1)
+    await waitFor(() => run("document.querySelector('.message-list .message-row')?.textContent.includes('접수 미확인')"), 'unconfirmed outbox badge')
+    await click('.message-list .message-row')
+    await waitFor(() => run("document.querySelector('.receipt-card')?.textContent.includes('서버 접수 미확인')"), 'no false success on timeout')
+    assert.equal((await copies({ action:'list' })).items[0].memoId, null)
+    releaseAck()
+    await waitFor(() => run("document.querySelector('.receipt-card')?.textContent.includes('서버 접수 #103') && document.querySelector('.receipt-card')?.textContent.includes('1명 미확인')"), 'late ACK updates open message without marking it read')
+    assert.equal((await run(late)).memoId,103)
+    assert.equal(sends,4,'a late ACK does not cause a second network write')
+    const bare = Buffer.concat([int(72),wide('fixture-two'),wide('계정 둘'),int(103),wide('3'),wide('2026/12/12 10:45:00 (토)')])
+    active.get('fixture-one').write(frame(11,bare,true))
+    await waitFor(() => run("document.querySelector('.receipt-card')?.textContent.includes('서버 접수 #103') && document.querySelector('.receipt-card')?.textContent.includes('1명 읽음')"), 'bare receipt updates late ACK without re-opening the row')
+    console.log('PASS: unprefixed receipt updates the selected sent message after late ACK')
+    await assert.rejects(run("window.coolcalendar.sendMessage({clientSendId:'fixture-rejected',recipientKeys:[72],title:'거절 확인',body:'거절'})"), /거부/)
+    const checked = await report()
+    assert.equal(checked.unconfirmed,0)
+    assert.ok(checked.events.some(e=>e.stage==='failed' && e.key))
+    assert.ok(checked.events.some(e=>e.stage==='unknown' && e.key))
+    assert.equal(sends,5)
+    assert.equal((await run("window.coolcalendar.getMessagePage({readFilter:'sent',messageFilter:'all',query:'거절 확인',limit:20})")).messages.length,0)
+    assert.deepEqual((await copies({action:'list'})).items.map(r=>[r.memoId,r.read]), [[103,1],[100,1]])
+    console.log('PASS: delayed server ACK, no automatic resend, accepted but no read receipt, rejected packet not shown as sent')
+  }
+  // Exercise the real encrypted transport, worker and UI, using only loopback.
+  const nextConnection = async old => {
+    await waitFor(() => active.get('fixture-one') && active.get('fixture-one') !== old, 'new socket')
+    await awaitAccount('fixture-one')
+  }
+  const testPacket = memoId => {
+    let packet
+    incomingMemo({ write: data => { packet = data } }, 71, '전환 ' + memoId, false, memoId)
+    return packet
+  }
+  const acceptedOnce = id => waitFor(async () => {
+    const rows = (await inbox()).messages.filter(row => row.memoId === id)
+    assert.ok(rows.length <= 1)
+    return rows[0]
+  }, 'delivery ' + id)
+  const officialDb = new Database(existingUdb)
+  const copies = id => officialDb.prepare('SELECT IsUnRead FROM tbl_recv WHERE MemoID=?').pluck().all(id)
+  try {
+    for (const [index, cut] of [2, 19, -1].entries()) {
+      const id = 701 + index
+      const packet = testPacket(id)
+      const old = active.get('fixture-one')
+      // One full frame and an interrupted frame coexist in the same TCP chunk.
+      old.end(Buffer.concat([testPacket(id + 10), packet.subarray(0,cut)]))
+      await waitFor(async () => !(await snapshot()).directory.connected, 'socket disconnected')
+      assert.equal((await inbox()).messages.some(m => m.memoId === id), false)
+      await acceptedOnce(id + 10)
+      queued.get(71).push(packet, testPacket(id + 10), packet)
+      await nextConnection(old)
+      const row = await acceptedOnce(id)
+      assert.equal(row.unread, true)
+      const start = readPackets
+      await run('Promise.all(Array.from({length:12},()=>window.coolcalendar.markMessageRead(' + row.key + ')))')
+      await waitFor(() => readPackets > start, 'receipt delivered')
+      assert.equal(readPackets, start + 1)
+      await waitFor(() => copies(id).length > 0 && copies(id+10).length > 0, 'paired native copies')
+      assert.deepEqual(copies(id),[0])
+      assert.deepEqual(copies(id+10),[54])
+      assert.equal((await acceptedOnce(id)).unread, false)
+    }
+    console.log('PASS: 3 disconnect offsets, complete adjacent frames, replay twice on login, 36 read requests, 3 actual receipts')
+
+    // Official read while a UI read waits for authentication. Keep the server
+    // handshake blocked until after the external write.
+    const held = active.get('fixture-one')
+    const waiting = await acceptedOnce(713)
+    holdLogin = true
+    held.end()
+    await waitFor(async () => !(await snapshot()).directory.connected, 'read race disconnected')
+    const sentBefore = readPackets
+    const pendingRead = run('window.coolcalendar.markMessageRead(' + waiting.key + ')')
+    await waitFor(() => resumeLogin, 'read waiting for authentication')
+    officialDb.prepare('UPDATE tbl_recv SET IsUnRead=0 WHERE MemoID=713').run()
+    resumeLogin()
+    assert.equal((await pendingRead).alreadyRead, true)
+    assert.equal(readPackets, sentBefore)
+    assert.equal((await acceptedOnce(713)).unread, false)
+    console.log('PASS: native read during login suppresses the pending desktop receipt')
+
+    const old = active.get('fixture-one')
+    const uncertain = "window.coolcalendar.sendMessage({clientSendId:'fixture-disconnect-before',recipientKeys:[72],title:'승인 전 끊김',body:'확인'})"
+    await assert.rejects(run(uncertain), /발송 결과 확인 필요/)
+    await nextConnection(old)
+    await assert.rejects(run(uncertain), /발송 결과 확인 필요/)
+    assert.equal(sends, 6)
+    assert.equal((await report()).unconfirmed,1)
+    const acked = "window.coolcalendar.sendMessage({clientSendId:'fixture-disconnect-after',recipientKeys:[72],title:'승인 직후 끊김',body:'확인'})"
+    const beforeAck = active.get('fixture-one')
+    assert.equal((await run(acked)).memoId, 106)
+    await nextConnection(beforeAck)
+    assert.equal((await run(acked)).memoId, 106)
+    assert.equal(sends, 7)
+    assert.equal((await report()).unconfirmed,1)
+    console.log('PASS: disconnect before/after ACK leaves exactly one uncertain record, no repeated transmissions')
+
+    // Close the session with pending delayed mirrors and a truncated packet.
+    const socket = active.get('fixture-one')
+    const partial = testPacket(721)
+    socket.write(Buffer.concat([testPacket(720), partial.subarray(0,15)]))
+    const last = await acceptedOnce(720)
+    await run('window.coolcalendar.markMessageRead(' + last.key + ')')
+    await logoutFromMail()
+    await waitFor(async () => !(await snapshot()).directory.accountActive && !active.size, 'logout during delivery')
+    await waitFor(() => copies(720).length, 'worker closed with pending mirror')
+    assert.deepEqual(copies(720), [0])
+    assert.deepEqual(copies(721), [])
+    const sentKey = officialDb.prepare('SELECT MessageKey FROM tbl_send WHERE MemoID=106').pluck().get()
+    const when = officialDb.prepare('SELECT SendDate FROM tbl_send WHERE MemoID=106').pluck().get()
+    const offline = (reader, queueId) => Buffer.concat([
+      int(reader), wide(''), wide(''), wide(when), wide(String(sentKey)), wide(''), Buffer.from([0xe4]),
+      int(0), wide('71;'), int(0), int(queueId), int(0)
+    ])
+    const body = deflateSync(Buffer.from('<p>부재중에도 도착</p>', 'utf16le')).toString('base64')
+    const mixed = frame(10, Buffer.concat([
+      int(71), int(3), int(1), offline(73, 722),
+      int(72), wide(''), wide(''), wide(when), Buffer.from('{COMP}' + body + '\0'), wide('회신 사이의 쪽지'),
+      Buffer.from([133]), int(55), wide('71;'), int(0), int(723), int(0), offline(72, 724)
+    ]), true)
+    queued.get(71).push(partial, testPacket(720), partial, mixed, mixed)
+    await clickText('.work-empty button', '쿨메신저 로그인')
+    await submit('fixture-one',password)
+    await awaitAccount('fixture-one')
+    assert.equal((await acceptedOnce(720)).unread, false)
+    assert.equal((await acceptedOnce(721)).unread, true)
+    await waitFor(() => copies(721).length, 'replayed packet after explicit login')
+    assert.deepEqual(copies(720),[0])
+    assert.deepEqual(copies(721),[54])
+    console.log('PASS: explicit logout in the middle of a frame, read persisted through worker close, queued login replay')
+    assert.equal((await acceptedOnce(723)).title, '회신 사이의 쪽지')
+    await waitFor(() => copies(723).length, 'mixed offline memo mirrored')
+    assert.deepEqual(copies(723), [55])
+    assert.deepEqual(copies(722), [])
+    assert.deepEqual(copies(724), [])
+    const offlineSent = await run("window.coolcalendar.getMessagePage({readFilter:'sent',messageFilter:'all',query:'승인 직후 끊김',limit:20})")
+    assert.equal(offlineSent.messages.find(m => m.memoId === 106)?.receipts[0].received, true)
+    assert.equal(officialDb.prepare('SELECT AnswerBack FROM tbl_send WHERE MemoID=106').pluck().get(), '|1|72|' + when + '|')
+    assert.equal((await report()).unconfirmed, 1)
+    assert.equal(sends, 7)
+    const saved = await run(`window.coolcalendar.sentCopies(${JSON.stringify(first.config.messageStateDbId)}, {action:'list'})`)
+    assert.deepEqual(saved.items.map(r => [r.memoId,r.read]), [[106,1],[null,0],[103,1],[100,1]])
+    console.log('PASS: sent copies after logout, missing acknowledgement, mixed receipts and permanent removal')
+    console.log('PASS: two identical mixed login batches, one memo, one confirmed receipt, unrelated reader ignored, no retransmission')
+  } finally { officialDb.close() }
 }
 
 (restartProfile ? inspectRestart() : verify()).then(() => app.exit(0)).catch(error => { console.error(error); app.exit(1) })

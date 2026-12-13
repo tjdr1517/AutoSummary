@@ -365,8 +365,11 @@ function registerIpc(): void {
   handle('app:get-overlay-snapshot', () => controller!.getOverlaySnapshot())
   handle('app:refresh', () => controller!.refresh())
   handle('message:page', (_event, request: MessagePageRequest) => controller!.getMessagePage(request))
+  handle('message:check-delivery', () => controller!.checkDelivery())
+  handle('message:sent-copies', (_event, scope, request) => controller!.sentCopies(scope, request))
   handle('message:archives', (_event, scope) => controller!.getMessageArchives(scope))
   handle('message:archived-mailboxes', () => controller!.getArchivedMailboxes())
+  handle('message:archive-folder', (_event, scope, change) => controller!.updateArchiveFolder(scope, change))
   handle('message:archive-save', (_event, scope, key, direction, selection) => controller!.saveMessageArchives(scope, key, direction, selection))
   handle('config:save', async (_event, patch: Partial<AppConfig>) => {
     const previewWasEnabled = controller!.getConfig().notificationPreview

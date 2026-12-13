@@ -3,7 +3,7 @@ import type { SurveyAnswer, SurveyDraft } from '../shared/survey'
 import { app, BrowserWindow } from 'electron'
 import { createHash } from 'node:crypto'
 import { existsSync, watch, type FSWatcher } from 'node:fs'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { AppConfig, AppSnapshot, CalendarEvent, EventInput, GoogleSyncResult, MarkReadResult, Message, MessageAnalysis, MessageDirection, MessageDownloadResult, MessagePage, MessagePageRequest, MessengerAccount, MessengerDirectory, MessengerLoginInput, OverlaySnapshot, RecallMessageInput, RecallMessageResult, SendMessageInput, SendMessageResult, TrashedEvent } from '../shared/types'
 import { analyzeMessage, loadAnalyses, saveAnalysis } from './services/ai'
 import { loadConfig, rendererConfig, saveConfig } from './services/config'
@@ -21,7 +21,7 @@ import { configureSharedInboxes } from './services/shared-inbox'
 import { hasLegacyArchives, legacyArchiveImport, loadMessageArchives, messageFingerprint, portableCopy } from './services/message-archives'
 import { schoolArchiveSession } from './services/school'
 import { messageArchiveScope, type MessageRichContent } from '../shared/types'
-import type { MessageArchiveFolder, MessageArchiveSelection } from '../shared/types'
+import type { ArchiveFolderChange, MessageArchiveFolder, MessageArchiveSelection } from '../shared/types'
 
 const MESSAGE_SNAPSHOT_LIMIT = 100
 const MESSAGE_PAGE_LIMIT = 100
@@ -258,13 +258,13 @@ export class AppController {
       if (!legacy) return
       let missing = 0
       for (const folder of legacy.folders) {
-        await cloud.request('/import',{folderName:folder.name,operation:legacy.operation(folder.id)})
+        await cloud.request('/import',{folderName:folder.name,defaultFolder:folder.id === 'important',operation:legacy.operation(folder.id)})
         for (const item of folder.items) {
           const {messages} = await this.messageReader.read('page',dbPath,{readFilter:item.direction === 'recv'?'inbox':'sent',messageFilter:'all',query:''},[item.key])
           if (!messages.length) { missing++; continue }
           try {
             const rich = await this.messageReader.read('rich',dbPath,item.key,item.direction)
-            await cloud.request('/import',{folderName:folder.name,operation:legacy.operation(folder.id,item.key,item.direction),...portableCopy(messages[0],rich)})
+            await cloud.request('/import',{folderName:folder.name,defaultFolder:folder.id === 'important',operation:legacy.operation(folder.id,item.key,item.direction),...portableCopy(messages[0],rich)})
           } catch (error) {
             cloud.check()
             missing++
@@ -296,6 +296,15 @@ export class AppController {
     if (!cloud) return loadMessageArchives(this.config.messageStateDbId)
     await this.importArchives(scope,cloud)
     return cloud.request('')
+  }
+
+  async updateArchiveFolder(scope: string, change: ArchiveFolderChange): Promise<MessageArchiveFolder[]> {
+    const cloud = this.archiveConnection(scope)
+    if (!cloud) throw new Error('보관함을 관리하려면 학교 계정으로 로그인해 주세요.')
+    await this.importArchives(scope,cloud)
+    const routes = {create:'/create-folder',edit:'/rename-folder',delete:'/delete-folder',order:'/order-folders'}
+    if (!Object.hasOwn(routes,change.action)) throw new Error('보관함 작업을 확인해 주세요.')
+    return cloud.request(routes[change.action],change)
   }
 
   async saveMessageArchives(scope: string, key: number, direction: MessageDirection, selection: MessageArchiveSelection): Promise<MessageArchiveFolder[]> {
@@ -358,20 +367,19 @@ export class AppController {
     return paths.map((path, index) => ({ path, expired: Boolean(message && direction === 'recv' && this.attachmentSaver.isExpired(message, index, scope)) }))
   }
 
-  async getMessageAttachmentPaths(messageKey: number, direction: MessageDirection, forwarding = false): Promise<string[]> {
+  async getMessageAttachmentPaths(messageKey: number, direction: MessageDirection, verify = false): Promise<string[]> {
     const message = this.findMessage(messageKey, direction)
     if (!message) throw new Error('첨부파일이 있는 쪽지를 찾을 수 없습니다.')
     const { dbPath, messageStateDbId, attachmentSaveDir } = this.config
     const messenger = this.messenger
     const scope = messenger.usesManagedMailbox ? messageStateDbId : ''
     const savedFiles = message.attachments.map((_, index) => this.attachmentSaver.recordedFile(message, index, scope))
-    const searchDirectories = scope && direction === 'recv' ? undefined : [attachmentSaveDir]
-    // A received file path can refer to the sender's machine. For a forward, only
-    // use a recorded download or a matching file in the local download folders.
-    const files = forwarding && direction === 'recv' ? message.attachments.map(file => ({
-      ...file, sourcePath: '', name: basename(file.name) === file.name && file.size > 0 ? file.name : ''
-    })) : message.attachments
-    const paths = await this.attachmentReader.read('attachmentPaths', files, direction, savedFiles, searchDirectories)
+    // A same-name file, even of the same size, may belong to another message.
+    // For server attachments use only this message's recorded download. A
+    // forward can fetch the original below if it hasn't been downloaded yet.
+    const searchDirectories = direction === 'recv' && (scope || message.fileSessionId) ? undefined : [attachmentSaveDir]
+    const sent = direction === 'send' && message.fileSessionId ? { dbPath, session: message.fileSessionId, verify } : undefined
+    const paths = await this.attachmentReader.read('attachmentPaths', message.attachments, direction, savedFiles, searchDirectories, sent)
     if (this.messenger !== messenger || this.config.dbPath !== dbPath || this.config.attachmentSaveDir !== attachmentSaveDir) {
       throw new Error('쪽지함 또는 첨부파일 폴더가 변경되었습니다.')
     }
@@ -575,7 +583,12 @@ export class AppController {
         messageCounts = reuseJsonValue(await this.messageReader.read('counts', sourceConfig.dbPath), this.snapshot.messageCounts)
       }
     } catch (error) {
-      messageCounts = undefined
+      // A transient lock must not turn a populated inbox into an empty snapshot.
+      // updateConfig clears these values when the account or mailbox changes.
+      if (this.config === sourceConfig) {
+        messages = this.snapshot.messages
+        messageCounts = this.snapshot.messageCounts
+      }
       dbError = error instanceof Error ? error.message : String(error)
     }
     if (this.disposed || this.config !== sourceConfig) return this.snapshot
@@ -779,6 +792,22 @@ export class AppController {
       this.refresh()
     }
     return result
+  }
+
+  async sentCopies(scope: string, request: import('../shared/types').SentCopyRequest) {
+    const messenger = this.messenger
+    const valid = () => scope && scope === this.config.messageStateDbId && this.messenger === messenger && messenger.account
+    if (!valid()) throw new Error('로그인한 쪽지 계정을 확인해 주세요.')
+    const result = await messenger.sentCopies(request)
+    if (!valid()) throw new Error('쪽지 계정이 변경되었습니다.')
+    return result
+  }
+
+  async checkDelivery() {
+    const messenger = this.messenger
+    const report = await messenger.checkDelivery()
+    if (this.messenger !== messenger) throw new Error('쪽지 계정이 변경되었습니다.')
+    return report
   }
 
   async sendMessage(input: SendMessageInput, onProgress?: ReportUpload): Promise<SendMessageResult> {

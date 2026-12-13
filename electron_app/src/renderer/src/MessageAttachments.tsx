@@ -21,7 +21,7 @@ function fileType(file: MessageAttachment) {
     { label: extension ? `${extension.toUpperCase()} 파일` : '파일', icon: 'file', color: 'other' }
 }
 
-export function MessageAttachments({ message }: { message: Message }): React.JSX.Element {
+export function MessageAttachments({ message, filesRef }: { message: Message; filesRef?: React.Ref<HTMLDetailsElement> }): React.JSX.Element {
   const menuPrefix = useId()
   const { attachments, linkUrl } = message
   const [busy, setBusy] = useState<number | 'all' | null>(null)
@@ -94,8 +94,8 @@ export function MessageAttachments({ message }: { message: Message }): React.JSX
 
   const canDownload = !message.archiveScope && message.direction === 'recv' && Boolean(message.fileSessionId)
   const downloadable = attachments.flatMap((file, i) =>
-    paths[i] || localFiles?.[i]?.path || file.localPath || (canDownload && !localFiles?.[i]?.expired) ? [i] : [])
-  const retryIndices = batch?.failures.filter(file => !file.expired && downloadable.includes(file.index)).map(file => file.index) ?? []
+    paths[i] || localFiles?.[i]?.path || file.localPath || canDownload ? [i] : [])
+  const retryIndices = batch?.failures.filter(file => downloadable.includes(file.index)).map(file => file.index) ?? []
   const failures = new Map(batch?.failures.filter(file => !file.expired).map(failure => [failure.index, failure.reason]))
   return <section className="message-attachments">
     {attachments.length > 0 && <div className="message-file-group">
@@ -103,14 +103,14 @@ export function MessageAttachments({ message }: { message: Message }): React.JSX
         title="기본 저장 폴더에 첨부파일을 한꺼번에 저장" onClick={() => void downloadAll()}>
         <WorkIcon name="download" size={15}/>{busy === 'all' ? '저장 중…' : '전체 다운로드'}
       </button>}
-      <details open className="message-file-list">
+      <details ref={filesRef} open className="message-file-list">
         <summary>첨부파일 <span>{attachments.length}개</span><WorkIcon name="chevronDown" size={14}/></summary>
         <ul>{attachments.map((attachment, index) => {
           const path = paths[index] || localFiles?.[index]?.path || attachment.localPath
           const checking = !message.archiveScope && !path && localFiles === undefined
           const downloading = busy === index
           const expired = !path && localFiles?.[index]?.expired
-          const available = Boolean(path) || (canDownload && !expired)
+          const available = Boolean(path) || canDownload
           const action = path ? '열기' : '다운로드'
           const unavailable = expired ? '기간 만료' : message.archiveScope ? '원본 쪽지에서 열기' : message.direction === 'send' ? '원본 파일 없음' : '다운로드 불가'
           const label = downloading ? '다운로드 중…' : checking ? '확인 중…' : available ? action : unavailable
@@ -131,12 +131,14 @@ export function MessageAttachments({ message }: { message: Message }): React.JSX
               </span>
               {available && <span className="message-file-action sr-only">{action}</span>}
             </button>
-            {expired && <span className="attachment-expired" role="status" title="서버에서 삭제된 파일입니다. 보낸 사람에게 다시 요청해 주세요.">기간 만료</span>}
+            {expired && <span className="attachment-expired" role="status" title="서버에서 파일을 찾지 못했습니다. 다시 다운로드할 수 있습니다.">서버에 파일 없음</span>}
             {!message.archiveScope && available && !checking && <>
               <div className="attachment-save-group"><button type="button" className="attachment-save" disabled={downloading || (!path && busy !== null)}
                 title={path ? '파일 열기' : '기본 폴더에 다운로드'} aria-label={attachment.name + (path ? ' 파일 열기' : ' 다운로드')}
                 onClick={() => path ? void open(index, path) : void download(index)}>
-                {downloading ? <span className="spinner" aria-hidden="true"/> : <WorkIcon name={path ? 'externalLink' : 'download'} size={16}/>}</button>
+                {downloading ? <span className="spinner" aria-hidden="true"/> : <WorkIcon name={path ? 'externalLink' : 'download'} size={16}/>}
+                <span>{downloading ? '저장 중' : action}</span>
+              </button>
               <button type="button" className="attachment-options" disabled={busy !== null} title="파일 옵션" aria-label={attachment.name + ' 파일 옵션'} popoverTarget={menuId}><WorkIcon name="chevronDown" size={13}/></button></div>
               <div popover="auto" id={menuId} className="attachment-save-menu"><button type="button" onClick={() => {
                 document.getElementById(menuId)?.hidePopover()

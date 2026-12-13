@@ -128,17 +128,33 @@ async function verify() {
     await waitFor(`${row(0)} && !${row(0)}.disabled`)
     await run(`${row(0)}.click()`)
     await run("window.finish('expired')")
-    await waitFor(`${row(0)}.disabled && ${row(0)}.closest('li').querySelector('.attachment-expired')?.textContent === '기간 만료'`)
-    assert.equal(await run(`!!${row(0)}.closest('li').querySelector('.attachment-save-group')`), false)
+    // The file server can briefly report no files while a new upload is pending.
+    // Both a failed download and a cached miss must leave a usable retry.
+    const expectRetry = async () => {
+      await waitFor(`${row(0)}?.closest('li').querySelector('.attachment-expired')?.textContent === '서버에 파일 없음'`)
+      assert.equal(await run(`${row(0)}.disabled`), false)
+      assert.equal(await run(`${primary(0)}.title`), '기본 폴더에 다운로드')
+      assert.equal(await run(`${primary(0)}.disabled`), false)
+    }
+    const retry = async button => {
+      const before = await run('window.calls.length')
+      await run(`${button}.click()`)
+      await waitFor(`window.calls.length === ${before + 1} && ${row(0)}.disabled`)
+      assert.deepEqual(await run('window.calls.at(-1)'), [42,'recv',0,'default'])
+      await run('window.finish(true)')
+      await waitFor(`${primary(0)}.title === '파일 열기' && !document.querySelector('.attachment-expired')`)
+    }
+    await expectRetry()
+    await retry(primary(0))
     await run("window.showExample('link')")
     await waitFor("!document.querySelector('.message-file-list') && !!document.querySelector('.message-attachment-link')")
     await run("document.querySelector('.message-attachment-link').click()")
     assert.equal(await run('window.calls.at(-1)'), 'https://example.org/')
     const callsBeforeOpen = await run('window.calls.length')
     await run("window.expiredOnOpen=0;window.showExample('recv')")
-    await waitFor(`${row(0)}?.closest('li').querySelector('.attachment-expired')?.textContent === '기간 만료'`)
-    assert.equal(await run(`!!${row(0)}.closest('li').querySelector('.attachment-save-group')`), false)
+    await expectRetry()
     assert.equal(await run('window.calls.length'), callsBeforeOpen)
+    await retry(row(0))
     console.log('PASS: full names on narrow and wide screens, download, open, retry, unavailable files, collapse and message link')
   } finally { win.destroy() }
 }

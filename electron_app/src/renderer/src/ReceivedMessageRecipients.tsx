@@ -33,7 +33,7 @@ function RecipientList({ label, recipients }: { label: string; recipients: Messa
       }
     }}>
     <summary ref={summary}>
-      <WorkIcon name="people" size={16}/><span className="recipient-label">{label}</span>
+      <span className="recipient-label">{label}</span>
       <b className="recipient-count">{recipients.length}명</b>
       <span className="recipient-chevron"><WorkIcon name="chevronDown" size={16}/></span>
     </summary>
@@ -49,7 +49,7 @@ function RecipientList({ label, recipients }: { label: string; recipients: Messa
 
 export function ReceivedMessageRecipients({ recipients = [], ccRecipients = [] }: { recipients?: MessageRecipient[]; ccRecipients?: MessageRecipient[] }): React.JSX.Element {
   return <div className="recipient-block">
-    {recipients.length ? <RecipientList label="받는 사람" recipients={recipients} /> : <div className="recipient-inline received-recipients-empty"><span className="recipient-label">받는 사람</span><span>수신자 정보 없음</span></div>}
+    {recipients.length ? <RecipientList label="받는 사람" recipients={recipients} /> : <div className="recipient-inline received-recipients-empty"><span className="recipient-label">받는 사람</span><span>정보 없음</span></div>}
     {ccRecipients.length > 0 && <RecipientList label="참조" recipients={ccRecipients} />}
   </div>
 }

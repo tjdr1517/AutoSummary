@@ -22,7 +22,7 @@ export interface MessageDraft {
   reservation: string
   includeOriginal: boolean
 }
-export interface ComposeRequest { id?: string; original?: Message; forward?: boolean; recipientKey?: number; recipientKeys?: number[]; fresh?: boolean }
+export interface ComposeRequest { id?: string; original?: Message; forward?: boolean; resend?: boolean; recipientKey?: number; recipientKeys?: number[]; fresh?: boolean }
 export interface ForwardContent {
   html: string
   images: (MessageComposeAsset | null)[]
@@ -35,6 +35,7 @@ export interface DraftContext {
   appearance: Pick<RendererConfig, 'uiTheme' | 'uiFontFamily' | 'uiFontScale'>
   original?: Message
   forward?: boolean
+  resend?: boolean
   forwardContent?: ForwardContent
   forwardMissingFiles?: string[]
   recipientKey?: number

@@ -4,7 +4,7 @@ import type { Message } from '../../shared/types'
 
 const omitted = 'script, style, link, meta, base, iframe, frame, object, embed, template, noscript, textarea, input, select, button, canvas, audio, video, [hidden], #CoolMessengerSurveyID'
 
-export function forwardedEditorHtml(message: Message, { html, images }: ForwardContent): string {
+export function forwardedEditorHtml(message: Message, { html, images }: ForwardContent, includeHeading = true): string {
   const document = window.document.implementation.createHTMLDocument('')
   document.documentElement.innerHTML = html
   const body = document.body
@@ -36,13 +36,15 @@ export function forwardedEditorHtml(message: Message, { html, images }: ForwardC
   if (!body.textContent?.trim() && !body.querySelector('img, table')) {
     body.replaceChildren(...message.body.split(/\r\n?|\n/).map(paragraph))
   }
-  const heading = paragraph('')
-  const label = document.createElement('strong')
-  label.textContent = '원문 쪽지'
-  heading.append(label)
-  const peerLabel = message.direction === 'recv' ? '보낸 사람' : '받는 사람'
-  body.prepend(paragraph(''), document.createElement('hr'), heading,
-    ...[message.peer && `${peerLabel}: ${message.peer}`, message.whenText, `제목: ${message.title || '(제목 없음)'}`].filter(Boolean).map(paragraph))
+  if (includeHeading) {
+    const heading = paragraph('')
+    const label = document.createElement('strong')
+    label.textContent = '원문 쪽지'
+    heading.append(label)
+    const peerLabel = message.direction === 'recv' ? '보낸 사람' : '받는 사람'
+    body.prepend(paragraph(''), document.createElement('hr'), heading,
+      ...[message.peer && `${peerLabel}: ${message.peer}`, message.whenText, `제목: ${message.title || '(제목 없음)'}`].filter(Boolean).map(paragraph))
+  }
   if (/^https?:\/\//i.test(message.linkUrl)) body.append(paragraph(message.linkUrl))
   // Only the rich editor's schema parses this detached markup into the draft.
   return body.innerHTML

@@ -98,6 +98,10 @@ export function SchoolWorkspace({ onSuccess, onSettings, channelModes, onChannel
     setView('tasks'); onSelect(null); setFilter(scope); setTaskFocus(focus); setTaskListRevision(n=>n+1)
   }
   const [channelId, setChannelId] = useState<string | null>(null), [channelEditor, setChannelEditor] = useState(false)
+  const channelSearchInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (view === 'channels') channelSearchInput.current?.focus()
+  }, [view])
   const openChannelId = useRef<string | null>(null)
   openChannelId.current = view === 'channel' ? channelId : null
   const [channelMode, setChannelMode] = useState<'conversation' | 'tasks' | 'files' | 'pinned' | 'messages' | 'announcements'>('conversation')
@@ -231,8 +235,11 @@ export function SchoolWorkspace({ onSuccess, onSettings, channelModes, onChannel
   function channelButton(item: typeof channels[number]): React.JSX.Element {
     const attention = channelAttention(attentionMessages, item.id).length
     const hasUnread = item.unread > 0 || attention > 0 || Boolean(item.pendingAnnouncements)
-    const hint = [item.unread > 0 ? (item.announcements ? '안 읽은 공지 ' : '새 메시지 ') + item.unread + '개' : '', attention > 0 ? '내 알림 ' + attention + '개' : '', item.pendingAnnouncements ? '확인 필요한 공지 ' + item.pendingAnnouncements + '개' : ''].filter(Boolean).join(' · ')
-    const openButton = <button key={item.id} className={`${view === 'channel' && channelId === item.id ? 'active' : ''} ${hasUnread ? 'unread' : ''}`} aria-current={view === 'channel' && channelId === item.id ? 'page' : undefined} aria-label={item.name + (hint ? ' · ' + hint : '')} title={hint || item.name} onClick={() => openChannelAlert(item)}><WorkIcon name={item.announcements ? 'announcement' : item.direct ? 'chat' : item.visibility === 'school' ? 'hash' : 'lock'} size={17} /><span>{item.name}</span>{item.announcements && Boolean(item.pendingAnnouncements) && <b className="announcement-sidebar-count">확인 필요 {item.pendingAnnouncements}</b>}{attention > 0 ? <b className="attention-badge" aria-label={`내 알림 ${attention}개`}>{attention > 99 ? '99+' : attention}</b> : item.unread > 0 && <i className={`channel-unread-dot ${item.announcements ? 'notice-unread-dot' : ''}`} aria-label={item.announcements ? `안 읽은 공지 ${item.unread}개` : '읽지 않은 메시지'} />}</button>
+    const starred = item.starred && !item.direct && !item.announcements
+    const hint = [starred ? '즐겨찾기' : '', item.unread > 0 ? (item.announcements ? '안 읽은 공지 ' : '새 메시지 ') + item.unread + '개' : '', attention > 0 ? '내 알림 ' + attention + '개' : '', item.pendingAnnouncements ? '확인 필요한 공지 ' + item.pendingAnnouncements + '개' : ''].filter(Boolean).join(' · ')
+    const openButton = <button key={item.id} className={`${view === 'channel' && channelId === item.id ? 'active' : ''} ${hasUnread ? 'unread' : ''}`} aria-current={view === 'channel' && channelId === item.id ? 'page' : undefined} aria-label={item.name + (hint ? ' · ' + hint : '')} title={hint || item.name} onClick={() => openChannelAlert(item)}>
+      {starred && <i className="sidebar-favorite-star" aria-hidden="true">★</i>}
+      <WorkIcon name={item.announcements ? 'announcement' : item.direct ? 'chat' : item.visibility === 'school' ? 'hash' : 'lock'} size={17} /><span>{item.name}</span>{item.announcements && Boolean(item.pendingAnnouncements) && <b className="announcement-sidebar-count">확인 필요 {item.pendingAnnouncements}</b>}{attention > 0 ? <b className="attention-badge" aria-label={`내 알림 ${attention}개`}>{attention > 99 ? '99+' : attention}</b> : item.unread > 0 && <i className={`channel-unread-dot ${item.announcements ? 'notice-unread-dot' : ''}`} aria-label={item.announcements ? `안 읽은 공지 ${item.unread}개` : '읽지 않은 메시지'} />}</button>
     if (!item.direct || !data?.capabilities?.directHiding) return openButton
     return <div key={item.id} className="direct-sidebar-row">{openButton}
       <button type="button" className="direct-hide-button" aria-label={item.name + ' 대화 목록에서 숨기기'} title="내 목록에서 숨기기" disabled={!online || busy} onClick={() => void hideDirect(item.id)}><WorkIcon name="close" size={15}/></button>
@@ -275,30 +282,51 @@ export function SchoolWorkspace({ onSuccess, onSettings, channelModes, onChannel
   return <ProfileAvatarScope scope={scope}><main className={`school-workspace school-hub unified-hub ${channelTask && view === 'channel' ? 'has-detail' : ''}`}>
       <aside className="hub-sidebar">
         <nav className="hub-navigation" aria-label="협업 메뉴">
-          {mainNavigation.map(item => <Fragment key={item.id}>
-            <button className={(item.id==='messages'?isMailView:view===item.id) ? 'active' : ''} aria-current={(item.id==='messages'?isMailView:view===item.id) ? 'page' : undefined} aria-expanded={item.id === 'messages' ? isMailView : undefined} aria-controls={item.id === 'messages' ? 'hub-mail-navigation' : undefined} onClick={() => setView(item.id === 'messages' ? lastMailView.current : item.id)}>
-              <WorkIcon name={item.icon} size={19}/><span>{item.label}</span>
-              {item.id === 'activity' && unread > 0 && <b className="attention-badge" aria-label={`내 알림 ${unread}개`}>{unread > 99 ? '99+' : unread}</b>}
-              {item.id === 'activity' && !unread && hasActivity && <i className="channel-unread-dot" aria-label="읽지 않은 채널 메시지" />}
-              {item.id === 'messages' && mail.unread > 0 && <b>{mail.unread > 99 ? '99+' : mail.unread}</b>}
-              {item.id === 'tasks' && visibleNewsCount > 0 && <b className="attention-badge" aria-label={`새 소식이 있는 업무 ${visibleNewsCount}건`}>{visibleNewsCount>99?'99+':visibleNewsCount}</b>}
-            </button>
-            {item.id === 'messages' && <div id="hub-mail-navigation" className="hub-mail-navigation" role="group" aria-label="쿨메신저 쪽지" hidden={!isMailView}>
+          {mainNavigation.map(item => item.id === 'messages' ? <Fragment key={item.id}>
+            <div className="hub-mail-entry">
+              <button className={isMailView ? 'active' : ''} aria-current={isMailView ? 'page' : undefined}
+                aria-expanded={isMailView} aria-controls="hub-mail-navigation" onClick={() => setView(lastMailView.current)}>
+                <WorkIcon name={item.icon} size={19}/><span>{item.label}</span>
+                {mail.unread > 0 && <b>{mail.unread > 99 ? '99+' : mail.unread}</b>}
+              </button>
+              {isMailView && <button className="hub-mail-more" popoverTarget="messenger-options"
+                aria-label="쪽지 더보기" title="쿨메신저 계정 및 연결 상태"><WorkIcon name="more" size={17}/></button>}
+            </div>
+            <div id="hub-mail-navigation" className="hub-mail-navigation" role="group" aria-label="쿨메신저 쪽지" hidden={!isMailView}>
               <button disabled={!mail.connected && !mail.hasComposer && !mail.accountId} onClick={mail.onCompose}><WorkIcon name={mail.hasComposer ? 'edit' : 'plus'} size={14}/><span>{mail.hasComposer ? '작성 중인 쪽지' : '새 쪽지'}</span></button>
               <button className={view === 'messages' && mail.filter !== 'sent' ? 'selected' : ''} aria-current={view === 'messages' && mail.filter !== 'sent' ? (mail.archiveId ? 'location' : 'page') : undefined} onClick={() => openMailbox('inbox')}><WorkIcon name="inbox" size={14}/><span>받은 쪽지</span></button>
               <button className={view==='messages'&&!mail.archiveId && mail.filter === 'sent' ? 'selected' : ''} aria-current={view === 'messages' && !mail.archiveId && mail.filter === 'sent' ? 'page' : undefined} onClick={() => openMailbox('sent')}><WorkIcon name="send" size={14}/><span>보낸 쪽지</span></button>
               {mail.onDrafts && <button onClick={mail.onDrafts}><WorkIcon name="edit" size={14}/><span>임시보관함</span>{Boolean(mail.draftCount) && <small>{mail.draftCount}</small>}</button>}
               <button className={view==='surveys'?'selected':''} aria-current={view==='surveys'?'page':undefined} onClick={()=>setView('surveys')}><WorkIcon name="tasks" size={14}/><span>설문</span></button>
-            </div>}
-          </Fragment>)}
+            </div>
+          </Fragment> : <button key={item.id} className={view === item.id ? 'active' : ''} aria-current={view === item.id ? 'page' : undefined} onClick={() => setView(item.id)}>
+            <WorkIcon name={item.icon} size={19}/><span>{item.label}</span>
+            {item.id === 'activity' && unread > 0 && <b className="attention-badge" aria-label={`내 알림 ${unread}개`}>{unread > 99 ? '99+' : unread}</b>}
+            {item.id === 'activity' && !unread && hasActivity && <i className="channel-unread-dot" aria-label="읽지 않은 채널 메시지" />}
+            {item.id === 'tasks' && visibleNewsCount > 0 && <b className="attention-badge" aria-label={`새 소식이 있는 업무 ${visibleNewsCount}건`}>{visibleNewsCount>99?'99+':visibleNewsCount}</b>}
+          </button>)}
           {announcementChannel && channelButton(announcementChannel)}
         </nav>
         <nav className="hub-channel-list" aria-label="대화 채널">
-          <ChannelGroups channels={channels} render={channelButton} onCreateChannel={() => setChannelEditor(true)} createChannelDisabled={!online || !user || user.mustChangePassword || !data?.channels} onCreateDirect={data?.capabilities?.collaboration ? () => setDirectOpen(true) : undefined} createDirectDisabled={!online || !user || user.mustChangePassword} attentionCounts={Object.fromEntries(channels.map(c => [c.id, channelAttention(attentionMessages, c.id).length]))}/>
-
-
-          {user && <button className={view === 'channels' ? 'active' : ''} onClick={() => setView('channels')}><WorkIcon name="search" size={17} /><span>채널 찾아보기</span></button>}
-          {user && !data?.channels && <p>대화 채널을 사용하려면 학교 서버를 업데이트하세요.</p>}{!user && <button className="hub-connect-school" onClick={() => setView('home')}><WorkIcon name="plus" size={17} /><span>학교 계정 연결</span></button>}</nav>
+          <ChannelGroups key={scope} activeChannel={view === 'channel' ? channel : undefined} channels={channels} onBrowseChannels={online && data?.capabilities?.channelOrganization ? () => {
+            setView('channels')
+            channelSearchInput.current?.focus()
+          } : undefined} render={channelButton} onCreateChannel={() => setChannelEditor(true)} createChannelDisabled={!online || !user || user.mustChangePassword || !data?.channels} onCreateDirect={data?.capabilities?.collaboration ? () => setDirectOpen(true) : undefined} createDirectDisabled={!online || !user || user.mustChangePassword} attentionCounts={Object.fromEntries(channels.map(c => [c.id, channelAttention(attentionMessages, c.id).length]))}>
+            {user && !data?.channels && <p>대화 채널을 사용하려면 학교 서버를 업데이트하세요.</p>}{!user && <button className="hub-connect-school" onClick={() => setView('home')}><WorkIcon name="plus" size={17} /><span>학교 계정 연결</span></button>}
+          </ChannelGroups>
+        </nav>
+        {isMailView && <div id="messenger-options" popover="auto" className="hub-account-popover messenger-options" aria-label="쿨메신저 계정">
+          <div className="messenger-status">
+            <strong>쿨메신저</strong>
+            <span><i className="hub-server-dot" data-state={mail.connected ? 'online' : mail.accountId ? 'offline' : undefined} />
+              {mail.connected ? '연결됨' : mail.accountId ? '연결 끊김' : '미연결'}</span>
+          </div>
+          {mail.accountId && <p title={mail.accountId}>{mail.accountId}</p>}
+          {mail.accountId ? <button type="button" popoverTarget="messenger-options" popoverTargetAction="hide"
+            disabled={mail.loggingOut} onClick={mail.onLogout}><WorkIcon name="arrow" size={16}/>쿨메신저 로그아웃</button>
+            : !mail.connected && <button type="button" popoverTarget="messenger-options" popoverTargetAction="hide"
+              onClick={mail.onConnect}><WorkIcon name="link" size={16}/>쿨메신저 로그인</button>}
+        </div>}
         <div className="hub-sidebar-bottom">
           <button className="hub-profile hub-profile-trigger" popoverTarget="school-account-options" aria-label={`${user?.name || '교무.zip'} 더 보기`} aria-describedby="profile-server-status">
             <UserAvatar user={user} />
@@ -325,16 +353,6 @@ export function SchoolWorkspace({ onSuccess, onSettings, channelModes, onChannel
         </div>
       </aside>
       <section className={`hub-content ${view === 'channel' ? 'is-channel' : ''}`}>
-        {isMailView && <header className="hub-topbar"><div className="hub-connection">
-            {mail.accountId ? <>
-              <span className="hub-messenger-account" title={`${mail.connected ? '연결됨' : '연결 끊김'} · ${mail.accountId}`}>
-                <span className={mail.connected ? 'status-dot' : 'status-dot warning'} />
-                <span className="hub-messenger-label">{mail.accountId}</span>
-              </span>
-              <button type="button" aria-label="쿨메신저 로그아웃" disabled={mail.loggingOut} onClick={mail.onLogout}>로그아웃</button>
-            </> : mail.connected ? <span>쪽지 연결됨</span> : <button type="button" onClick={mail.onConnect}>쿨메신저 로그인</button>}
-          </div>
-        </header>}
         {data?.organization && (data.organization.readOnly || data.organization.description) && <div className="school-organization-notice">{data.organization.readOnly && <b>읽기 전용 운영 중 · </b>}{data.organization.description || '현재 일반 교직원은 내용을 조회할 수 있습니다.'}</div>}
         {school.error && usesSchoolContent && <div className="work-alert" role="alert">{data && !online ? '오프라인 · 이 PC에 마지막으로 저장된 내용을 보고 있습니다.' : school.error}</div>}
         {view !== 'links' && draftError && <div className="work-alert" role="alert">{draftError}</div>}
@@ -368,7 +386,7 @@ export function SchoolWorkspace({ onSuccess, onSettings, channelModes, onChannel
             {channelMode === 'tasks' && <ChannelTasks key={channel.id} channel={channel} notifications={data.notifications} tasks={allTasks.filter(task => task.sharedChannelId === channel.id && !task.archived)} userId={currentUserId} name={name} online={online} onStatus={data.capabilities?.collaboration ? (task,status)=>void act(()=>window.coolcalendar.school.request('status',{taskId:task.id,version:task.version,status})) : undefined} onCreate={() => setEditor({ draft: { title: '', description: '', sharedChannelId: channel.id } })} onOpen={setChannelTaskId} />}
             {['files','pinned','messages'].includes(channelMode) && <ChannelResources key={`${channel.id}:${channelMode}`} channel={channel} school={school} kind={channelMode as 'files'|'pinned'|'messages'} onOpen={openChannelResource} />}
           </ChannelView></TabPanel>}
-          <TabPanel active={view === 'channels'}><ChannelBrowser school={school} onOpen={openChannel} /></TabPanel>
+          <TabPanel active={view === 'channels'}><ChannelBrowser searchInput={channelSearchInput} school={school} onOpen={openChannel} /></TabPanel>
           {view === 'channel' && !channel && <div className="work-empty"><h2>대화할 채널을 선택하세요</h2><p>부서나 프로젝트의 이야기를 한곳에 모을 수 있습니다.</p></div>}
           <TabPanel active={view === 'home'}><div className="hub-page hub-home-page">
               <div className="hub-stats" role="group" aria-label="업무 현황과 바로가기">

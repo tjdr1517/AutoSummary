@@ -107,6 +107,39 @@ test('쪽지 보관함은 같은 계정의 PC 간 공유되며 다른 계정 격
   assert.equal((await post('/import',imported)).status,200)
   assert.equal((await get('/content/'+item)).status,404)
   assert.equal((await get('/folders/'+folder)).result.messages.length,0)
+  await post('/save',{...copy,folderIds:['important',folder],previous:[]})
+  const rename = (id,previousName,name) => post('/rename-folder',{id,previousName,name},otherPC)
+  assert.equal((await rename('important','중요','학년 업무')).status,409)
+  assert.equal((await rename('important','중요','주요 공문')).status,200)
+  assert.equal((await rename('important','중요','이전 이름 충돌')).status,409)
+  assert.equal((await post('/delete-folder',{id:'important',previousName:'주요 공문'})).status,400)
+  assert.equal((await rename(folder,'학년 업무','교무부')).status,200)
+  assert.equal((await post('/delete-folder',{id:folder,previousName:'교무부'},outsider)).status,404)
+  assert.equal((await post('/delete-folder',{id:folder,previousName:'교무부'})).status,200)
+  const remaining = (await get('',otherPC)).result
+  assert.equal(remaining.length,1)
+  assert.equal(remaining[0].name,'주요 공문')
+  assert.equal(remaining[0].items[0].ref,ref)
+  assert.equal((await get('/folders/'+folder)).status,404)
+  const style = {icon:'calendar',color:'green'}
+  const created = await post('/create-folder',{name:'연수',...style})
+  assert.equal(created.status,200)
+  const training = created.result[1].id
+  assert.deepEqual(created.result[1],{id:training,name:'연수',...style,items:[]})
+  const previous = ['important',training], ids = [training,'important']
+  assert.equal((await post('/order-folders',{previous,ids:[training,training]})).status,400)
+  assert.equal((await post('/order-folders',{previous,ids})).status,200)
+  assert.equal((await post('/order-folders',{previous,ids},otherPC)).status,409)
+  assert.deepEqual((await get('',otherPC)).result.map(f=>f.id),ids)
+  const styleChange = {id:training,name:'연수',previousName:'연수',previousIcon:'calendar',previousColor:'green',icon:'tasks',color:'red'}
+  assert.equal((await post('/rename-folder',styleChange)).status,200)
+  assert.equal((await post('/rename-folder',styleChange,otherPC)).status,409)
+  const appended = (await post('/create-folder',{name:'교무',...style})).result
+  assert.deepEqual(appended.map(f=>f.name),['연수','주요 공문','교무'])
+  assert.equal((await get('',otherPC)).result[0].color,'red')
+  assert.equal((await post('/create-folder',{name:'잘못된 색상',...style,color:'unknown'})).status,400)
+  assert.equal((await get('')).result.length,3)
+
 })
 
 test('본인 프로필은 공유되고 충돌을 차단하며 백업과 재실행 후에도 유지된다', async t => {

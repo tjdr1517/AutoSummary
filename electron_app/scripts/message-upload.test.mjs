@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { mkdtempSync, writeFileSync, readFileSync, statSync, rmSync } from 'node:fs'
@@ -31,6 +32,8 @@ test('upload uses native metadata order and preserves multiple files including c
  assert.equal(finished,3);received.forEach((parts,i)=>assert.deepEqual(Buffer.concat(parts),content[i]))
  assert.ok(metadata.subarray(8).subarray(0,wide(files[0].name).length).equals(wide(files[0].name)))
  assert.ok(result.filePath.includes('|수정한 이름.txt|119|'))
+ assert.deepEqual(Array.from(result.sources, s=>s.sha256),content.map(data=>createHash('sha256').update(data).digest('hex')))
+ assert.deepEqual(Array.from(result.sources, s=>s.path),files.map(file=>file.path))
  assert.ok(received[1].length>1);assert.equal(result.sessionId,`test_session@127.0.0.1:${fsd.port}`)
  assert.ok(result.filePath.startsWith('|3|90005;5;90000;0|'));assert.ok(result.filePath.includes('|file2.txt|119|'))
 })

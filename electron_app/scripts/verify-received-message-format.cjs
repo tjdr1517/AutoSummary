@@ -1,6 +1,6 @@
 // With the Electron dev server running: electron scripts/verify-received-message-format.cjs
 const assert = require('node:assert/strict')
-const { randomUUID } = require('node:crypto')
+const { randomUUID, createHash } = require('node:crypto')
 const { existsSync } = require('node:fs')
 const { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, truncateSync, unlinkSync } = require('node:fs')
 const { tmpdir } = require('node:os')
@@ -70,6 +70,15 @@ async function verify() {
     sent.run(2, '보낸 서식 예제', '기본 글자 보낸 강조', '{COMP}' + deflateSync(Buffer.from(sentHtml, 'utf16le')).toString('base64'))
     sent.run(1, '예전 보낸 쪽지', '예전 보낸 본문', null)
     db.prepare("UPDATE tbl_send SET SendDate = '2026/12/03 16:45:00', FilePath = ?").run(join(sources, files[0]))
+    if (app.commandLine.hasSwitch('forward-only')) {
+      const hash = value => createHash('sha256').update(value).digest('hex')
+      const folder = join(profile, 'shared-inboxes', hash(process.platform === 'win32' ? dbPath.toLowerCase() : dbPath) + '.sqlite.sent-files')
+      mkdirSync(folder, { recursive:true })
+      const name = '별칭.xlsx'
+      db.exec('ALTER TABLE tbl_send ADD COLUMN CoolFile2SessionID TEXT')
+      db.prepare("UPDATE tbl_send SET CoolFile2SessionID='fixture',FilePath=? WHERE MessageKey=2").run(['','1','4;4',sources,name,'119',''].join('|'))
+      writeFileSync(join(folder, hash('fixture') + '.json'), JSON.stringify([{ path:join(sources, files[0]), name, sha256:hash('data') }]))
+    }
     db.close()
   }
 
@@ -78,6 +87,7 @@ async function verify() {
   const contact = { key: 7, name: '테스트', displayName: '테스트', status: 'online' }
   const mockDirectory = directory => ({ ...directory, connected: true, contacts: [contact] })
   const preparedImages = new Map()
+  const replyFiles = new Map()
   ipcMain.handle = (channel, handler) => {
     if (channel === 'message:prepare-emoticon') return register(channel, async (...args) => {
       const asset = await handler(...args)
@@ -87,15 +97,22 @@ async function verify() {
     if (channel === 'message:choose-assets') return register(channel, async (...args) => {
       const assets = await handler(...args)
       for (const asset of assets) if (asset.dataUrl) preparedImages.set(asset.id, asset.dataUrl)
+      if (app.commandLine.hasSwitch('reply-matrix')) for (const asset of assets) replyFiles.set(asset.id, asset)
       return assets
     })
     if (channel === 'message:send') return register(channel, (_event, input) => {
-      const html = messageDocumentHtml(input.richBody, id => preparedImages.get(id))
+      const html = messageDocumentHtml(input.richBody, id => preparedImages.get(id), input.body)
       replies.push(input)
       const mailbox = new Database(dbPath)
       try {
         mailbox.prepare('INSERT INTO tbl_send (MessageKey, Title, MessageText, MessageBody, ScheduledDate) VALUES (?, ?, ?, ?, ?)').run(
           2 + replies.length, input.title, input.body, '{COMP}' + deflateSync(Buffer.from(html, 'utf16le')).toString('base64'), input.scheduledFor || '')
+        if (app.commandLine.hasSwitch('reply-matrix') && input.attachmentIds.length) {
+          const files = input.attachmentIds.map(id => replyFiles.get(id))
+          const total = files.reduce((n,file) => n+file.size,0)
+          const descriptor = ['',files.length,[total,...files.map(f=>f.size)].join(';'),...files.flatMap(f=>[sources,f.name,119]),''].join('|')
+          mailbox.prepare('UPDATE tbl_send SET FilePath=? WHERE MessageKey=?').run(descriptor,2+replies.length)
+        }
       } finally { mailbox.close() }
       return { sent: true, recipientCount: 1, memoId: 3, sentAt: '', scheduledFor: input.scheduledFor }
     })
@@ -270,13 +287,58 @@ async function verify() {
     await verifyComposeControls()
     return
   }
-  if (app.commandLine.hasSwitch('forward-only')) {
+  if (app.commandLine.hasSwitch('forward-only') || app.commandLine.hasSwitch('reply-matrix')) {
     const main = code => win.webContents.executeJavaScript(code)
     const nav = label => main(`[...document.querySelectorAll('#hub-mail-navigation button')].find(button => button.textContent.startsWith(${JSON.stringify(label)})).click()`)
     const openMessage = async (box, title) => {
       await nav(box)
       await waitFor(() => main(`(() => { const row = [...document.querySelectorAll('.message-row')].find(item => item.querySelector('strong').textContent === ${JSON.stringify(title)}); row?.click(); return !!row })()`), title)
       await waitFor(() => main("!!document.querySelector('.message-forward:not(:disabled)')"), 'forward action')
+    }
+    if (app.commandLine.hasSwitch('reply-matrix')) {
+      const txt = '답장.txt', csv = '표 (둘째).csv'
+      writeFileSync(join(sources,txt),Buffer.alloc(32768,65))
+      writeFileSync(join(sources,csv),Buffer.alloc(98309,66))
+      const pick = dialog.showOpenDialog
+      let checked = 0
+      try {
+        for (const include of [true,false]) for (const named of [[],[txt],[csv],[txt,csv],[csv,txt]]) {
+          for (const text of ['','본문 & 확인']) {
+            if (!text && !named.length) continue
+            await openMessage('받은 쪽지','서식 예제')
+            await main("document.querySelector('.mail-action-bar .primary').click()")
+            await waitFor(() => popup() && run("!!document.querySelector('.compose-original .received-message-document b')"), 'reply ready')
+            assert.equal(await run("document.querySelector('.compose-actions [type=submit]').disabled"),true)
+            if (!include) await click('.compose-original-option span')
+            if (text) await run(`document.querySelector('.tiptap').editor.chain().focus().insertContent(${JSON.stringify(text)}).run()`)
+            if (named.length) {
+              dialog.showOpenDialog = async () => ({ canceled:false,filePaths:named.map(name => join(sources,name)) })
+              await click('.message-file-button')
+              await waitFor(() => run("document.querySelectorAll('.compose-file-name').length").then(n=>n===named.length), 'files staged')
+              assert.deepEqual(await run("[...document.querySelectorAll('.compose-file-name')].map(node=>node.textContent)"),named)
+            }
+            await click('.compose-actions [type=submit]:not(:disabled)')
+            assert.equal(replies.length,++checked)
+            const reply = replies.at(-1)
+            assert.deepEqual(reply.recipientKeys,[7])
+            assert.equal(reply.attachmentIds.length,named.length)
+            assert.equal(reply.body.includes('원문 쪽지'),include)
+            assert.ok(reply.body.startsWith(text || '[첨부파일]'))
+            if (include && !text) {
+              assert.equal(reply.richBody.content[0]?.content?.[0]?.text,'[첨부파일]','do not send the empty editor paragraph before the file caption')
+              assert.equal(reply.richBody.content[1]?.type,'replyQuote')
+            }
+            await waitFor(() => run(`document.querySelectorAll('.message-row').length === ${checked+2} && document.querySelector('.message-row')?.textContent.includes('Re: 서식 예제')`), 'saved reply')
+            await click('.message-row')
+            await waitFor(() => run(`document.querySelector('.message-detail-body .received-message-document')?.textContent.trim().startsWith(${JSON.stringify(text || '[첨부파일]')})`), 'reopened reply body')
+            assert.equal(await run("Boolean(document.querySelector('.message-detail-body hr + blockquote')?.textContent.includes('마지막 줄'))"),include)
+            assert.deepEqual(await run("[...document.querySelectorAll('.message-attachments .message-file-name')].map(node=>node.textContent)"),named)
+          }
+        }
+        assert.equal(checked,18)
+        console.log('PASS: 18 mocked replies reopened with quote on/off, empty or typed reply, TXT, CSV, both file orders and no files')
+      } finally { dialog.showOpenDialog = pick }
+      return
     }
     const openForward = async title => {
       await main("document.querySelector('.message-forward').click()")
@@ -315,7 +377,10 @@ async function verify() {
     assert.deepEqual(await run("[...document.querySelectorAll('.compose-file-name')].map(node => node.textContent)"), [files[0], files[2]])
     await run("document.querySelector('.tiptap').editor.chain().focus('start').insertContent('전달 메모').run()")
     await click('.compose-contact')
+    assert.equal(await run("document.querySelector('.compose-actions [type=submit]').disabled"), true)
+    await click('.compose-forward-missing input')
     await click('.compose-actions [type=submit]:not(:disabled)')
+    assert.equal(replies.at(-1).acknowledgeMissingFiles, true)
     assert.deepEqual(replies.at(-1).recipientKeys, [7])
     assert.match(replies.at(-1).body, /^전달 메모[\s\S]*기존 서식/)
     assert.equal(replies.at(-1).attachmentIds.length, 2)
@@ -323,7 +388,7 @@ async function verify() {
     await openMessage('보낸 쪽지', '보낸 서식 예제')
     await openForward('보낸 서식 예제')
     assert.match(await run("document.querySelector('.tiptap').innerText"), /받는 사람: 테스트[\s\S]*보낸 강조/)
-    assert.deepEqual(await run("[...document.querySelectorAll('.compose-file-name')].map(node => node.textContent)"), [files[0]])
+    assert.deepEqual(await run("[...document.querySelectorAll('.compose-file-name')].map(node => node.textContent)"), ['별칭.xlsx'])
     await click('.compose-contact')
     await click('.compose-actions [type=submit]:not(:disabled)')
     assert.equal(replies.at(-1).title, 'FW: 보낸 서식 예제')

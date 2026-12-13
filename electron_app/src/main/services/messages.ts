@@ -1,11 +1,13 @@
 import { photoWidth } from '../../shared/message-rich'
 import Database from 'better-sqlite3'
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import type { SentSource } from './message-upload'
 import { homedir, tmpdir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { inflateSync } from 'node:zlib'
 import { receivedColumns, storedRecipientKeys } from './received-recipients'
-import { hasSharedInbox, openSharedInbox, sharedInboxPath } from './shared-inbox'
+import { hasSharedInbox, openSharedInbox, sharedInboxPath, sentSourcesPath } from './shared-inbox'
 import type { Message, MessageAttachment, MessageCounts, MessageDirection, MessagePageRequest, MessageReceipt, MessageRichContent } from '../../shared/types'
 
 interface MessageRow {
@@ -99,11 +101,12 @@ function ensureDatabaseSnapshot(dbPath: string): DatabaseSnapshot {
   return databaseSnapshot
 }
 
-function readDatabase<T>(dbPath: string, reader: (db: Database.Database) => T, shared = hasSharedInbox(dbPath)): T {
+function readDatabase<T>(dbPath: string, reader: (db: Database.Database) => T, initializeShared = false): T {
+  const shared = initializeShared || hasSharedInbox(dbPath)
   const sourcePath = resolve(dbPath)
   let directError: unknown
   try {
-    const db = shared ? openSharedInbox(sourcePath, { view: true }) : new Database(sourcePath, { readonly: true, fileMustExist: true, timeout: 750 })
+    const db = shared ? openSharedInbox(sourcePath, { view: true, verifyKeys: initializeShared }) : new Database(sourcePath, { readonly: true, fileMustExist: true, timeout: 750 })
     try {
       return reader(db)
     } finally {
@@ -162,28 +165,64 @@ function matchingFile(path: string, expectedSize: number): boolean {
 }
 
 function localAttachmentPath(sourcePath: string, name: string, size: number, direction: MessageDirection, searchDirectories: string[]): string {
-  if (matchingFile(sourcePath, size)) return sourcePath
-  if (direction === 'recv') {
-    const roots = [...new Set([...searchDirectories, RECEIVED_FILES].filter(Boolean).map((directory) => resolve(directory)))]
-    for (const root of roots) {
-      const direct = join(root, name)
-      if (matchingFile(direct, size)) return direct
-    }
-    const normalizedName = name.toLocaleLowerCase('ko')
-    for (const root of roots) {
-      const match = (refreshReceivedFileIndex(root).get(normalizedName) ?? []).find((path) => matchingFile(path, size))
-      if (match) return match
+  if (direction === 'send') return matchingFile(sourcePath, size) ? sourcePath : ''
+  // A received path describes the sender's computer, even on a shared PC.
+  // Legacy Gentoo downloads have no local record. Only infer a unique match.
+  if (!name || /[\\/:]/.test(name) || name === '.' || name === '..' || !(size > 0)) return ''
+  const roots = new Set([...searchDirectories, RECEIVED_FILES].filter(Boolean).map(directory => resolve(directory)))
+  const normalizedName = name.toLocaleLowerCase('ko')
+  let candidate = ''
+  for (const root of roots) {
+    const direct = join(root, name)
+    const paths = refreshReceivedFileIndex(root).get(normalizedName) ?? []
+    for (const path of [direct, ...paths]) {
+      if (!matchingFile(path, size)) continue
+      const same = process.platform === 'win32' ? candidate.toLowerCase() === path.toLowerCase() : candidate === path
+      if (candidate && !same) return ''
+      candidate = path
     }
   }
-  return ''
+  return candidate
+}
+
+// Called by the attachment worker. Stream only when preparing a new forward,
+// not on every render of the sent folder.
+function sourceDigest(path: string): string {
+  const hash = createHash('sha256'), buffer = Buffer.alloc(256 * 1024)
+  const fd = openSync(path, 'r')
+  try {
+    let bytes
+    while ((bytes = readSync(fd, buffer, 0, buffer.length, null))) hash.update(buffer.subarray(0, bytes))
+    return hash.digest('hex')
+  } finally { closeSync(fd) }
 }
 
 export function resolveMessageAttachmentPaths(
   attachments: MessageAttachment[],
   direction: MessageDirection,
   savedFiles: Array<{ path: string; size: number } | undefined>,
-  searchDirectories?: string[]
+  searchDirectories?: string[],
+  sent?: { dbPath: string; session: string; verify: boolean }
 ): string[] {
+  if (direction === 'send' && sent?.session) {
+    const path = sentSourcesPath(sent.dbPath, sent.session)
+    try {
+      const sources: SentSource[] = JSON.parse(readFileSync(path, 'utf8'))
+      return attachments.map((file, index) => {
+        const source = sources[index]
+        if (!source || source.name !== file.name) return ''
+        try {
+          const info = statSync(source.path)
+          if (!info.isFile() || info.size !== file.size || (sent.verify && sourceDigest(source.path) !== source.sha256)) return ''
+          return source.path
+        } catch { return '' }
+      })
+    } catch (error) {
+      // Only legacy/native messages lack this record. Corrupt records must
+      // not silently fall back to an unrelated file with the displayed name.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return attachments.map(() => '')
+    }
+  }
   return attachments.map((attachment, index) => {
     const saved = savedFiles[index]
     if (saved) {
@@ -233,7 +272,7 @@ function answerBackDates(value: string): Map<number, string> {
   const parts = String(value || '').split('|').filter(Boolean)
   const count = Math.max(0, Number(parts[0]) || 0)
   const dates = new Map<number, string>()
-  for (let index = 0; index < count; index += 1) {
+  for (let index = 0; index < count && 2 + index * 2 < parts.length; index += 1) {
     const key = Number(parts[1 + index * 2])
     const receivedAt = String(parts[2 + index * 2] || '').trim()
     if (Number.isInteger(key) && key > 0 && receivedAt) dates.set(key, receivedAt)
@@ -243,11 +282,13 @@ function answerBackDates(value: string): Map<number, string> {
 
 function sentMessageReceipts(row: MessageRow, memberNames: Map<number, string>): MessageReceipt[] {
   const keys = encodedKeys(String(row.ReceiverKey || ''))
+  const everyone = [...new Set([...keys, ...storedRecipientKeys(row.CCList)])]
   const receivedDates = answerBackDates(String(row.AnswerBack || ''))
   const displayNames = String(row.Peer || '').split(';').map((name) => name.trim()).filter(Boolean)
-  return keys.map((memberKey, index) => ({
+  return everyone.map((memberKey, index) => ({
     memberKey,
-    recipient: displayNames[index] || memberNames.get(memberKey) || `수신자 ${memberKey}`,
+    ...(index >= keys.length && { cc: true }),
+    recipient: (index < keys.length && displayNames[index]) || memberNames.get(memberKey) || `수신자 ${memberKey}`,
     received: receivedDates.has(memberKey),
     receivedAt: receivedDates.get(memberKey) || ''
   }))
@@ -291,7 +332,8 @@ function messageColumns(db: Database.Database, incoming: boolean): string {
   const personColumn = incoming ? 'Sender' : 'Receiver'
   const dateColumn = incoming ? 'ReceiveDate' : 'SendDate'
   const columns = incoming ? receivedColumns(db) : undefined
-  const hasSchedule = !incoming && (db.pragma('table_info(tbl_send)') as { name: string }[]).some(column => column.name === 'ScheduledDate')
+  const sentColumns = new Set(incoming ? [] : (db.pragma('table_info(tbl_send)') as { name: string }[]).map(column => column.name))
+  const hasSchedule = sentColumns.has('ScheduledDate')
   return `MessageKey,
       ${hasSchedule ? 'ScheduledDate' : 'NULL AS ScheduledDate'},
       ${columns?.has('NativeKey') ? 'NativeKey,' : ''}
@@ -304,10 +346,10 @@ function messageColumns(db: Database.Database, incoming: boolean): string {
       COALESCE(MessageBody, '') AS RichBody,
       COALESCE(MessageText, '') AS MessageText,
       COALESCE(FilePath, '') AS FilePath,
-      ${incoming ? "COALESCE(CoolFile2SessionID, '')" : "''"} AS CoolFile2SessionID,
+      ${incoming || sentColumns.has('CoolFile2SessionID') ? "COALESCE(CoolFile2SessionID, '')" : "''"} AS CoolFile2SessionID,
       COALESCE(LinkURL, '') AS LinkURL,
       ${columns?.has('ReferenceList') ? 'ReferenceList' : 'NULL AS ReferenceList'},
-      ${columns?.has('CCList') ? 'CCList' : 'NULL AS CCList'},
+      ${columns?.has('CCList') || sentColumns.has('CCList') ? 'CCList' : 'NULL AS CCList'},
       ${incoming ? "''" : "COALESCE(ReceiverKey, '')"} AS ReceiverKey,
       ${incoming ? "''" : "COALESCE(AnswerBack, '')"} AS AnswerBack`
 }
@@ -457,7 +499,7 @@ export function readSurveyMessages(dbPath:string):Message[] {
 }
 
 export function readInboxHighKey(dbPath: string, initializeShared = false): number {
-  return readDatabase(resolve(dbPath), db => Number(db.prepare('SELECT COALESCE(MAX(MessageKey), 0) FROM tbl_recv').pluck().get()), initializeShared || hasSharedInbox(dbPath))
+  return readDatabase(resolve(dbPath), db => Number(db.prepare('SELECT COALESCE(MAX(MessageKey), 0) FROM tbl_recv').pluck().get()), initializeShared)
 }
 
 export function readNewestReceivedMessageKey(dbPath: string): number {
@@ -555,21 +597,26 @@ function imageSource(tag: string): string {
   return source
 }
 
+export function decodeMessageRichContent(value: unknown, direction: MessageDirection): MessageRichContent {
+  const images: string[] = []
+  const maxBodyBytes = direction === 'send' ? MAX_SENT_RICH_BODY_BYTES : MAX_RICH_BODY_BYTES
+  const html = richMessageHtml(value, maxBodyBytes).replace(/<img\b[^>]*>/gi, tag => {
+    const source = imageSource(tag)
+    if (!source) return ''
+    const index = images.push(source) - 1
+    const width = photoWidth(tag.match(/\swidth\s*=\s*["']?(\d+)(?=["'\s/>])/i)?.[1])
+    return `<img${width ? ` width="${width}"` : ''} data-message-image="${index}"${tag.includes(' data-cool-emoticon="1"') ? ' data-cool-emoticon="1"' : ''}>`
+  })
+  return { html, images }
+}
+
 export function readMessageRichContent(dbPath: string, messageKey: number, direction: MessageDirection = 'recv'): MessageRichContent {
   const images: string[] = []
   if (!dbPath || !existsSync(dbPath)) return { html: '', images }
   return readDatabase(dbPath, (db) => {
     const table = direction === 'send' ? 'tbl_send' : 'tbl_recv'
     const row = db.prepare(`SELECT MessageBody FROM ${table} WHERE MessageKey = ?`).get(messageKey) as { MessageBody?: unknown } | undefined
-    const maxBodyBytes = direction === 'send' ? MAX_SENT_RICH_BODY_BYTES : MAX_RICH_BODY_BYTES
-    const html = richMessageHtml(row?.MessageBody, maxBodyBytes).replace(/<img\b[^>]*>/gi, tag => {
-      const source = imageSource(tag)
-      if (!source) return ''
-      const index = images.push(source) - 1
-      const width = photoWidth(tag.match(/\swidth\s*=\s*["']?(\d+)(?=["'\s/>])/i)?.[1])
-      return `<img${width ? ` width="${width}"` : ''} data-message-image="${index}"${tag.includes(' data-cool-emoticon="1"') ? ' data-cool-emoticon="1"' : ''}>`
-    })
-    return { html, images }
+    return decodeMessageRichContent(row?.MessageBody, direction)
   })
 }
 

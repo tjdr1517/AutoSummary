@@ -289,7 +289,7 @@ export class AttachmentAutoSaver {
 
   async checkAvailability(message: Message, paths: string[], account: { host: string; officeId: string }, scope: string, isCurrent: () => boolean): Promise<void> {
     const pending = message.attachments.map((_, index) => index)
-      .filter(index => !paths[index] && !this.isExpired(message, index, scope))
+      .filter(index => !paths[index])
     if (!pending.length || !message.fileSessionId || message.direction !== 'recv') return
     let names: Set<string>
     try {
@@ -309,6 +309,9 @@ export class AttachmentAutoSaver {
     if (!isCurrent()) return
     for (const index of pending) {
       const file = message.attachments[index]
+      if (names.has(file.name) && this.isExpired(message, index, scope)) {
+        this.update(recordKey(message, file, index, scope), message, file, index, '', 'pending', '')
+      }
       if (!names.has(file.name) && !this.isExpired(message, index, scope) && !this.localPath(message, index, scope)) {
         this.update(recordKey(message, file, index, scope), message, file, index, '', 'expired', MISSING_SERVER_FILE)
       }
@@ -346,7 +349,6 @@ export class AttachmentAutoSaver {
       await access(source, constants.R_OK)
       return
     }
-    if (!source && this.isExpired(message, index, scope)) throw new AttachmentExpiredError()
     const staging = join(dirname(target), randomUUID() + '.coolcalendar-part')
     try {
       let downloadedSize: number | undefined
@@ -374,7 +376,7 @@ export class AttachmentAutoSaver {
     return message.attachments.some((attachment, index) => {
       const record = this.history.records[recordKey(message, attachment, index, scope)]
       if (record?.status === 'pending') return true
-      return record?.status === 'failed' && !this.isExpired(message, index, scope) && this.retryDue(record)
+      return (record?.status === 'failed' || record?.status === 'expired') && this.retryDue(record)
     })
   }
 
@@ -395,14 +397,13 @@ export class AttachmentAutoSaver {
         const attachment = message.attachments[index]
         const key = recordKey(message, attachment, index, scope)
         const previous = this.history.records[key]
-        if (this.isExpired(message, index, scope)) { result.skipped++; continue }
         if (previous?.status === 'complete' && previous.downloaded && sameSize(previous.destination, previous.actualSize ?? attachment.size)) {
           result.skipped += 1
           continue
         }
         // A basename/size match (including inferred localPath) is not proof of
         // attachment identity. Only this message/session's completed record is.
-        if (onlyIndex === undefined && previous?.status === 'failed' && !this.retryDue(previous)) { result.skipped += 1; continue }
+        if (onlyIndex === undefined && (previous?.status === 'failed' || previous?.status === 'expired') && !this.retryDue(previous)) { result.skipped += 1; continue }
         let destination = ''
         try {
           mkdirSync(config.attachmentSaveDir, { recursive: true })
@@ -435,8 +436,8 @@ export class AttachmentAutoSaver {
     const previous = this.history.records[key]
     this.history.records[key] = {
       actualSize,
-      attempts: status === 'failed' ? (previous?.attempts || 0) + 1 : status === 'complete' ? 0 : previous?.attempts,
-      notifiedError: status === 'failed' ? error : status === 'complete' ? undefined : previous?.notifiedError,
+      attempts: status === 'failed' || status === 'expired' ? (previous?.attempts || 0) + 1 : status === 'complete' ? 0 : previous?.attempts,
+      notifiedError: status === 'failed' || status === 'expired' ? error : status === 'complete' ? undefined : previous?.notifiedError,
       messageKey: message.key,
       attachmentIndex,
       sessionId: message.fileSessionId,

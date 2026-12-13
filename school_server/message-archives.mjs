@@ -6,6 +6,10 @@ export function installMessageArchives(db) {
       owner TEXT NOT NULL REFERENCES users(id), mailbox TEXT NOT NULL, id TEXT NOT NULL,
       name TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(owner,mailbox,id), UNIQUE(owner,mailbox,name)
     );
+    CREATE TABLE IF NOT EXISTS mail_folder_settings (
+      owner TEXT NOT NULL, mailbox TEXT NOT NULL, id TEXT NOT NULL, position INTEGER, icon TEXT, color TEXT,
+      PRIMARY KEY(owner,mailbox,id)
+    );
     CREATE TABLE IF NOT EXISTS mail_copies (
       id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL REFERENCES users(id), mailbox TEXT NOT NULL,
       ref TEXT NOT NULL, direction TEXT NOT NULL, message TEXT NOT NULL, rich TEXT NOT NULL,
@@ -33,7 +37,13 @@ const digest = /^[a-f0-9]{64}$/
 
 export function messageArchiveRoutes({ db, requireThat, actor, body, transaction, send }) {
   function folders(owner, box) {
-    return [{ id: important, name: '중요' }, ...db.prepare('SELECT id,name FROM mail_folders WHERE owner=? AND mailbox=? ORDER BY rowid').all(owner,box)]
+    const rows = db.prepare('SELECT id,name FROM mail_folders WHERE owner=? AND mailbox=? ORDER BY rowid').all(owner,box)
+    const settings = new Map(db.prepare('SELECT id,position,icon,color FROM mail_folder_settings WHERE owner=? AND mailbox=?').all(owner,box).map(s => [s.id,s]))
+    const all = [rows.find(f => f.id === important) ?? { id: important, name: '중요' }, ...rows.filter(f => f.id !== important)]
+    return all.sort((a,b) => (settings.get(a.id)?.position ?? Infinity) - (settings.get(b.id)?.position ?? Infinity)).map(folder => {
+      const style = settings.get(folder.id)
+      return style?.icon ? {...folder,icon:style.icon,color:style.color} : folder
+    })
   }
   function catalog(owner, box) {
     const all = folders(owner, box).map(f => ({...f, items: []}))
@@ -44,9 +54,12 @@ export function messageArchiveRoutes({ db, requireThat, actor, body, transaction
     }
     return all
   }
-  function createFolder(owner, box, name, importing) {
+  function folderName(name) {
     requireThat(typeof name === 'string' && name.trim() && name.trim().length <= 40, '보관함 이름을 1~40자로 입력해 주세요.')
-    name = name.trim().normalize('NFC')
+    return name.trim().normalize('NFC')
+  }
+  function createFolder(owner, box, name, importing) {
+    name = folderName(name)
     const existing = folders(owner, box).find(f => f.name.toLowerCase() === name.toLowerCase())
     if (existing) {
       requireThat(importing, '같은 이름의 보관함이 있습니다.', 409)
@@ -112,6 +125,49 @@ export function messageArchiveRoutes({ db, requireThat, actor, body, transaction
       const row = db.prepare('SELECT rich FROM mail_copies WHERE owner=? AND mailbox=? AND id=?').get(owner,box,Number(part.slice(8)))
       requireThat(row,'보관한 쪽지를 찾을 수 없습니다.',404)
       send(res,JSON.parse(row.rich))
+    } else if (req.method === 'POST' && ['create-folder','order-folders','rename-folder','delete-folder'].includes(part)) {
+      const input = await body(req)
+      requireThat(actor(req).id === owner && input && typeof input === 'object','보관함을 다시 선택해 주세요.')
+      transaction(() => {
+        const all = folders(owner,box)
+        if (part === 'order-folders') {
+          const current = all.map(f => f.id)
+          requireThat(JSON.stringify(current) === JSON.stringify(input.previous),'보관함 순서가 변경되었습니다. 다시 시도해 주세요.',409)
+          requireThat(Array.isArray(input.ids) && input.ids.length === current.length && new Set(input.ids).size === current.length && input.ids.every(id => current.includes(id)),'보관함 순서를 확인해 주세요.')
+          const put = db.prepare('INSERT INTO mail_folder_settings(owner,mailbox,id,position) VALUES(?,?,?,?) ON CONFLICT(owner,mailbox,id) DO UPDATE SET position=excluded.position')
+          input.ids.forEach((id,i) => put.run(owner,box,id,i))
+          return
+        }
+        function saveStyle(id) {
+          requireThat(['star','archive','bookmark','calendar','tasks','mail'].includes(input.icon) && ['blue','purple','green','orange','red','gray'].includes(input.color),'아이콘과 색상을 다시 선택해 주세요.')
+          db.prepare('INSERT INTO mail_folder_settings(owner,mailbox,id,icon,color) VALUES(?,?,?,?,?) ON CONFLICT(owner,mailbox,id) DO UPDATE SET icon=excluded.icon,color=excluded.color').run(owner,box,id,input.icon,input.color)
+        }
+        if (part === 'create-folder') {
+          saveStyle(createFolder(owner,box,input.name,false))
+          if (typeof input.mailboxLabel === 'string' && input.mailboxLabel.trim()) db.prepare('INSERT OR IGNORE INTO mail_accounts VALUES(?,?,?)').run(owner,box,input.mailboxLabel.trim().slice(0,255))
+          return
+        }
+        requireThat(typeof input.id === 'string','보관함을 다시 선택해 주세요.')
+        const folder = all.find(f => f.id === input.id)
+        requireThat(folder,'보관함을 찾을 수 없습니다.',404)
+        requireThat(folder.name === input.previousName,'다른 PC에서 보관함 이름이 변경되었습니다.',409)
+        if (part === 'rename-folder') {
+          if (input.icon !== undefined || input.color !== undefined) {
+            requireThat((folder.icon ?? null) === input.previousIcon && (folder.color ?? null) === input.previousColor,'다른 PC에서 보관함 모양이 변경되었습니다.',409)
+            saveStyle(folder.id)
+          }
+          const name = folderName(input.name)
+          requireThat(!all.some(f => f.id !== folder.id && f.name.toLowerCase() === name.toLowerCase()),'같은 이름의 보관함이 있습니다.',409)
+          db.prepare('INSERT INTO mail_folders VALUES(?,?,?,?) ON CONFLICT(owner,mailbox,id) DO UPDATE SET name=excluded.name').run(owner,box,folder.id,name)
+        } else {
+          requireThat(folder.id !== important,'기본 보관함은 유지해야 합니다.')
+          db.prepare('DELETE FROM mail_filings WHERE folder=? AND copy_id IN (SELECT id FROM mail_copies WHERE owner=? AND mailbox=?)').run(folder.id,owner,box)
+          db.prepare('DELETE FROM mail_copies WHERE owner=? AND mailbox=? AND NOT EXISTS (SELECT 1 FROM mail_filings WHERE copy_id=mail_copies.id)').run(owner,box)
+          db.prepare('DELETE FROM mail_folder_settings WHERE owner=? AND mailbox=? AND id=?').run(owner,box,folder.id)
+          db.prepare('DELETE FROM mail_folders WHERE owner=? AND mailbox=? AND id=?').run(owner,box,folder.id)
+        }
+      })
+      send(res,catalog(owner,box))
     } else if (req.method === 'POST' && ['save','import'].includes(part)) {
       const input = await body(req,32*1024*1024)
       requireThat(actor(req).id === owner && input && typeof input === 'object','계정을 다시 확인해 주세요.')
@@ -122,7 +178,7 @@ export function messageArchiveRoutes({ db, requireThat, actor, body, transaction
         if (part === 'import') {
           requireThat(digest.test(input.operation),'이전할 보관 기록이 올바르지 않습니다.')
           if (!db.prepare('INSERT OR IGNORE INTO mail_archive_imports VALUES(?,?,?)').run(owner,box,input.operation).changes) return
-          const folder = createFolder(owner,box,input.folderName,true)
+          const folder = input.defaultFolder ? important : createFolder(owner,box,input.folderName,true)
           if (input.ref) db.prepare('INSERT OR IGNORE INTO mail_filings(copy_id,folder) VALUES(?,?)').run(copyId(owner,box,input),folder)
           return
         }

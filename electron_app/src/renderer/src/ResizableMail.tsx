@@ -3,7 +3,7 @@ import { Children, useEffect, useRef, useState, type CSSProperties, type ReactNo
 const MIN_WIDTH = 270
 const MAX_WIDTH = 620
 const key = 'coolcalendar:mail-list-width'
-export function ResizableMail({reading, children}: {reading: boolean; children: ReactNode}): React.JSX.Element {
+export function ResizableMail({mode, children}: {mode: 'list' | 'reading' | 'wide'; children: ReactNode}): React.JSX.Element {
   const container = useRef<HTMLDivElement>(null)
   const drag = useRef<{x:number;width:number}|null>(null)
   const [maximum,setMaximum] = useState(MAX_WIDTH)
@@ -21,7 +21,7 @@ export function ResizableMail({reading, children}: {reading: boolean; children: 
   const actual=Math.min(width,maximum)
   function save(next:number):void { try { localStorage.setItem(key,String(next)) } catch { /* Width can still be changed without local storage. */ } }
   const parts=Children.toArray(children)
-  return <div ref={container} className={`unified-mail ${reading?'reading':''}`} style={{'--mail-list-width':`${actual}px`} as CSSProperties}>
+  return <div ref={container} className={`unified-mail${mode !== 'list' ? ' reading' : ''}${mode === 'wide' ? ' wide' : ''}`} style={{'--mail-list-width':`${actual}px`} as CSSProperties}>
     {parts[0]}
     <div className="mail-resizer" role="separator" aria-label="쪽지 목록 너비" aria-orientation="vertical" tabIndex={0} aria-valuemin={MIN_WIDTH} aria-valuemax={maximum} aria-valuenow={Math.round(actual)} title="드래그 또는 방향키로 목록 너비 조절 · 두 번 클릭해 기본 너비"
       onPointerDown={e=>{if(e.button!==0)return;e.preventDefault();e.currentTarget.focus();drag.current={x:e.clientX,width:actual};e.currentTarget.setPointerCapture(e.pointerId)}}

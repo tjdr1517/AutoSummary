@@ -1,7 +1,7 @@
 .recipient-block {
   display: grid;
-  gap: 6px;
-  margin-bottom: 16px;
+  gap: 4px;
+  margin-top: 4px;
   min-width: 0;
   color: var(--text);
   font-size: 13px;
@@ -12,21 +12,20 @@
 .recipient-label { flex: none; font-size: 12px; font-weight: 650; }
 .recipient-inline { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
 .recipient-inline .recipient-label, .received-recipients-empty { color: var(--muted-bright); }
-.recipient-inline ul { display: flex; flex-wrap: wrap; gap: 2px 0; }
+.recipient-inline ul { display: flex; flex-wrap: wrap; gap: 2px 0; min-width: 0; user-select: text; }
 .recipient-inline li:not(:last-child)::after { content: '·'; padding: 0 7px; color: var(--muted); }
-.received-recipients { min-width: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.received-recipients { min-width: 0; }
 .received-recipients summary {
-  display: flex; align-items: center; gap: 8px; padding: 7px 10px; min-height: 34px;
-  box-sizing: border-box; cursor: pointer; list-style: none; border-radius: 8px;
+  display: flex; align-items: center; gap: 12px; width: fit-content; min-height: 24px;
+  cursor: pointer; list-style: none; border-radius: 4px;
 }
 .received-recipients summary::-webkit-details-marker { display: none; }
 .received-recipients summary:hover { background: var(--surface-soft); }
 .received-recipients summary:focus-visible, .recipient-search:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.received-recipients summary > svg, .recipient-chevron { color: var(--muted-bright); }
-.recipient-chevron { display: grid; place-items: center; margin-left: auto; }
+.recipient-chevron { display: grid; place-items: center; margin-left: -8px; color: var(--muted-bright); }
 .received-recipients[open] .recipient-chevron { transform: rotate(180deg); }
-.recipient-count { padding: 1px 7px; border-radius: 10px; background: var(--surface-hover); font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.recipient-panel { padding: 8px 10px; border-top: 1px solid var(--line); }
+.recipient-count { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.recipient-panel { margin-block: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
 .recipient-search {
   display: flex; align-items: center; gap: 7px; padding: 0 8px; margin-bottom: 6px;
   border: 1px solid var(--line); background: var(--surface-soft); border-radius: 6px; color: var(--muted-bright);

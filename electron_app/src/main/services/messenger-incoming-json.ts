@@ -11,6 +11,7 @@ function text(value: unknown): string {
 }
 
 function number(value: unknown): number {
+  if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value)
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
 }
 
@@ -72,15 +73,17 @@ export function parseJsonMemos(command: number, payload: Buffer, userKey: number
   let start = hasWideBom ? 2 : hasUtf8Bom ? 3 : 0
   const stride = wide ? 2 : 1
   while ([32, 9, 10, 13].includes(json[start]) && (!wide || json[start + 1] === 0)) start += stride
-  if (json[start] !== 123 && !((command === 10 || command === 62) && json[start] === 91)) {
+  if (json[start] !== 123 && json[start] !== 91) {
     if (!compressed) return undefined
     throw new Error('압축을 푼 쪽지의 문서 형식을 확인할 수 없습니다.')
   }
   let value: unknown
   try { value = JSON.parse(json.toString(wide ? 'utf16le' : 'utf8', start).replace(/[\0\s]+$/, '')) }
   catch { throw new Error('쪽지 목록의 JSON 문서를 읽을 수 없습니다.') }
-  const rows = command === 8 || command === 9 ? [value] : command === 10 && !Array.isArray(value) ? object(value)?.msg : value
-  if (!Array.isArray(rows)) return []
+  // Live and queued deliveries can carry the same record. Normalize the
+  // envelope before applying the per-message recipient check in memo().
+  const wrapped = object(value)?.msg
+  const rows = Array.isArray(value) ? value : Array.isArray(wrapped) ? wrapped : [object(wrapped) ?? value]
   const memos: IncomingMemo[] = []
   for (const row of rows) {
     const incoming = memo(row, userKey, fallbackDate)

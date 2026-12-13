@@ -12,6 +12,7 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import * as notificationStyle from '../src/shared/notification-style.ts'
 import * as messageRich from '../src/shared/message-rich.ts'
+import * as filenames from '../src/shared/message-filename.ts'
 import * as messageDrafts from '../src/shared/message-drafts.ts'
 import * as messageSchedule from '../src/shared/message-schedule.ts'
 import * as messengerIncomingJson from '../src/main/services/messenger-incoming-json.ts'
@@ -21,6 +22,7 @@ const serviceDependencies = {
   '../../shared/notification-style': notificationStyle,
   '../../shared/message-schedule': messageSchedule,
   '../../shared/message-rich': messageRich,
+  '../../shared/message-filename': filenames,
   '../../shared/message-drafts': messageDrafts,
   './messenger-incoming-json': messengerIncomingJson
 }
@@ -272,17 +274,67 @@ test('attachments with identical names/sizes save separately; missing completed 
 })
 
 
-function mockOutgoingSession() {
+test('duplicate display names remain unique across rename, staging, restore and reordering', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'outgoing-source-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const assets = load('message-compose-assets', { electron: {} })
+  const originals = ['a.txt', 'b.txt', 'c.txt'].map((name, i) => {
+    const path = join(root, name)
+    writeFileSync(path, Buffer.alloc(120, i))
+    return path
+  })
+  const items = await assets.chooseMessageAssets(null, 'file', originals)
+  const ids = Array.from(items, item => item.id)
+  const names = { [ids[0]]: '자료.txt', [ids[1]]: '자료.TXT', [ids[2]]: '자료 (2).txt' }
+  for (const item of items) await assets.stageDraftAsset(root, item)
+  assets.discardMessageAssets(ids)
+  for (const id of ids) await assets.restoreDraftAsset(root, id)
+  const files = await assets.messageAttachments(ids, names)
+  assert.deepEqual(Array.from(files, f => f.name), ['자료.txt', '자료 (3).TXT', '자료 (2).txt'])
+  assert.deepEqual(Array.from(files, f => f.originalPath), originals)
+  assert.deepEqual(Array.from(files, f => readFileSync(f.path)[0]), [0, 1, 2])
+  const reversed = await assets.messageAttachments([...ids].reverse(), names)
+  assert.deepEqual(Array.from(reversed, f => f.name), ['자료 (2).txt', '자료.TXT', '자료 (3).txt'])
+  assert.deepEqual(Array.from(reversed, f => readFileSync(f.path)[0]), [2, 1, 0])
+  await assert.rejects(assets.messageAttachments(ids, { [ids[1]]: 'bad|name' }), /이름/)
+  const longName = '가'.repeat(246) + '😀.txt'
+  const unique = filenames.uniqueMessageFilenames([longName, longName, '가', '가'.normalize('NFD'), 'A', 'a'])
+  assert.equal(new Set(unique.map(s => s.normalize().toLowerCase())).size, 6)
+  assert.ok(unique.every(s => s.isWellFormed() && filenames.validMessageFilename(s)))
+})
+
+test('a forward never substitutes another same-sized attachment for a renamed upload', t => {
+  const root = mkdtempSync(join(tmpdir(), 'forward-source-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const path = join(root, 'a.txt'), record = join(root, 'record.json')
+  const sourcePath = join(root, 'alias.txt')
+  writeFileSync(sourcePath, 'fake')
+  writeFileSync(path, 'real')
+  const { resolveMessageAttachmentPaths } = load('messages', { './received-recipients': load('received-recipients'), './shared-inbox': { sentSourcesPath: () => record } })
+  const resolve = () => resolveMessageAttachmentPaths([{ name:'alias.txt', sourcePath, size:4 }], 'send', [], [], { session:'abc', dbPath:'test', verify:true })[0]
+  writeFileSync(record, JSON.stringify([{ name:'alias.txt', path, sha256:createHash('sha256').update('real').digest('hex') }]))
+  assert.equal(resolve(), path)
+  writeFileSync(path, 'edit')
+  assert.equal(resolve(), '')
+  rmSync(path)
+  assert.equal(resolve(), '')
+  writeFileSync(record, '{')
+  assert.equal(resolve(), '')
+})
+
+function mockOutgoingSession(upload) {
   const calls = [], frames = []
   let notifyWrite, refreshCount = 0
   const written = new Promise(resolve => { notifyWrite = resolve })
   const { CoolMessengerSession } = load('coolmessenger-protocol', {
-    '../../shared/message-rich': {},
-    './message-compose-assets': { messageAttachments: async () => [] },
-    './message-upload': {},
+    '../../shared/message-rich': messageRich,
+    './message-compose-assets': { messageAttachments: async () => upload ? [{name:'fixture.txt',size:47}] : [] },
+    './message-upload': { uploadMessageFiles: upload },
     './messenger-database': { MessengerDatabase: class {
       async run(action, ...args) {
         calls.push({ action, args })
+        if (action === 'logDelivery') return
+        if (action === 'saveOutgoingReceipt') return true
         if (action === 'readMember') return { K_MemberID: args[1], MemberID: 'test-id', MemberName: '테스트' }
         if (action === 'reserveOutgoingMessage') return 42
         if (action === 'setOutgoingMemoId' || action === 'deleteReservedOutgoingMessage') return true
@@ -293,7 +345,7 @@ function mockOutgoingSession() {
     'node:net': {},
     'node:child_process': {}
   })
-  const session = new CoolMessengerSession('mock.db', () => {}, () => { refreshCount++ })
+  const session = new CoolMessengerSession('mock.db', () => {}, () => { refreshCount++ }, {host:'127.0.0.1'})
   session.currentUserKey = 1
   session.waitForLogin = async () => {}
   session.mainSocket = {
@@ -311,6 +363,102 @@ function mockOutgoingSession() {
 }
 
 const memoInput = { clientSendId: 'test-request-id', title: '단체 안내', body: '본문 확인' }
+test('receipt routing prefix, blank display name and malformed receipt are distinguished', async () => {
+  const { session, calls } = mockOutgoingSession()
+  session.loggedIn = true
+  const int = n => { const b = Buffer.alloc(4); b.writeInt32BE(n); return b }
+  const wide = s => Buffer.from(s + '\0','utf16le')
+  for (const [prefix, name, stamp] of [[int(1),'', '2026/12/12 12:30:00 (토)'], [Buffer.alloc(0),'사용자','2026/12/12 12:30:01 (Sat)'], [int(1),'사용자','bad']]) {
+    session.handleMainPacket(Buffer.concat([int(11),Buffer.alloc(12),prefix,int(55),wide('test'),wide(name),int(950),wide('82'),wide(stamp)]),{})
+  }
+  assert.deepEqual(calls.filter(c=>c.action==='saveOutgoingReceipt').map(c=>[c.args[1].memoId,c.args[1].memberKey,c.args[1].localKey]), [[950,55,82],[950,55,82]])
+  assert.equal(calls.filter(c=>c.action==='logDelivery' && c.args[1].stage==='invalidReceipt').length,1)
+})
+test('newer drafts cannot evict an in-flight or uncertain send', async () => {
+  const { session } = mockOutgoingSession()
+  let attempts = 0
+  const gate = Promise.withResolvers()
+  session.performSendMessage = async input => {
+    attempts++
+    if (input === memoInput) return gate.promise
+    return { sent: true }
+  }
+  const first = session.sendMessage(memoInput)
+  for (let i = 0; i < 105; i++) await session.sendMessage({ ...memoInput, clientSendId: 'draft-id-' + i })
+  assert.equal(session.sendMessage(memoInput), first)
+  gate.reject(new Error('발송 결과 확인 필요: 연결 끊김'))
+  await assert.rejects(first, /발송 결과 확인 필요/)
+  for (let i = 105; i < 210; i++) await session.sendMessage({ ...memoInput, clientSendId: 'draft-id-' + i })
+  assert.equal(session.sendMessage(memoInput), first)
+  assert.equal(attempts, 211)
+})
+
+test('live and queued memo envelopes retain valid recipients, including CC, and exclude other accounts', () => {
+  const row = { senderIdentity: 3, msgIdentity: 54, message: '내용', recipient: { re: [{ k: 1 }], cc: [{ k: 2 }] } }
+  const other = { ...row, msgIdentity: 55, recipient: { re: [{ k: 4 }] } }
+  for (const command of [8, 9, 10, 62]) {
+    for (const value of [row, { msg: row }, [other, {}, row], { msg: [other, row] }]) {
+      const payload = Buffer.from(JSON.stringify(value))
+      for (const bytes of [payload, require('node:zlib').deflateSync(payload)]) {
+        assert.deepEqual(messengerIncomingJson.parseJsonMemos(command, bytes, 2, '').map(item => item.memoId), [54])
+        assert.deepEqual(messengerIncomingJson.parseJsonMemos(command, bytes, 7, ''), [])
+      }
+    }
+  }
+})
+
+test('single and group send preserve files and nonempty HTML for new, reply and forward memos', async () => {
+  for (const recipientKeys of [[2], [2,3,4]]) {
+    for (const prefix of ['', 'Re: ', 'FW: ']) {
+      for (const fileOnly of [false, true]) {
+        const { session, written, frames, calls, ack } = mockOutgoingSession(async () => ({sessionId:'session', filePath:'|1|47;47|dir|a.txt|119|'}))
+        const body = fileOnly ? '[첨부파일]' : '서식 & 전달'
+        const content = fileOnly ? [] : [{ type:'text', text:body, marks:[{type:'bold'}] }]
+        const input = { ...memoInput, recipientKeys, title:prefix+'테스트', body, attachmentIds:['file'], richBody:{type:'doc',content:[{type:'paragraph',content}]} }
+        const pending = session.sendMessage(input)
+        await written
+        ack(42, 331)
+        assert.equal((await pending).recipientCount, recipientKeys.length)
+        assert.equal(frames.length, 1)
+        const args = calls.find(c => c.action === 'reserveOutgoingMessage').args
+        assert.equal(args[2], input.title)
+        assert.equal(args[3], body)
+        const html = require('node:zlib').inflateSync(Buffer.from(args[4], 'base64')).toString('utf16le')
+        assert.ok(html.includes(fileOnly ? body : '<b>서식 &amp; 전달</b>'))
+        assert.equal(args[6].sessionId, 'session')
+      }
+    }
+  }
+})
+for (const outcome of ['complete', 'server failure', 'connection replaced']) {
+  test(`no memo before attachment upload finishes: ${outcome}`, async () => {
+    const started = Promise.withResolvers(), gate = Promise.withResolvers()
+    const {session, calls, frames, ack, written} = mockOutgoingSession(async () => {
+      started.resolve()
+      await gate.promise
+      return {sessionId:'fixture-session', filePath:'fixture.txt'}
+    })
+    const input = {...memoInput, recipientKeys:[2], attachmentIds:['fixture']}
+    const pending = session.sendMessage(input)
+    await started.promise
+    assert.equal(session.sendMessage(input), pending)
+    assert.equal(frames.length, 0)
+    assert.equal(calls.some(c => c.action === 'reserveOutgoingMessage'), false)
+    if (outcome === 'connection replaced') session.mainSocket = {}
+    if (outcome === 'server failure') gate.reject(new Error('upload rejected'))
+    else gate.resolve()
+    if (outcome === 'complete') {
+      await written
+      ack(42, 321)
+      assert.equal((await pending).memoId, 321)
+      assert.equal(frames.length, 1)
+    } else {
+      await assert.rejects(pending, /upload rejected|연결이 변경/)
+      assert.equal(frames.length, 0)
+      assert.equal(calls.some(c => c.action === 'reserveOutgoingMessage'), false)
+    }
+  })
+}
 test('a server reservation carries the selected time as a delay, once for each memo', async () => {
   for (const recipientKeys of [[2], [2, 3]]) {
     const { session, written, frames, calls, ack } = mockOutgoingSession()
@@ -399,7 +547,7 @@ for (const count of [1, 2, 116]) {
     ack(42, 123)
     assert.equal((await sent).recipientCount, count)
     assert.equal((await sent).memoId, 123)
-    assert.deepEqual(calls.filter(c => c.action === 'setOutgoingMemoId').map(c => c.args), [['mock.db', 42, 123]])
+    assert.deepEqual(calls.filter(c => c.action === 'setOutgoingMemoId').map(c => c.args), [['mock.db', 42, 123, calls.find(c => c.action === 'reserveOutgoingMessage').args[6].copyToken]])
     await assert.rejects(session.performSendMessage({ ...input, recipientKeys: [] }), /한 명 이상/)
     await assert.rejects(session.performSendMessage({ ...input, recipientKeys: [1, 2] }), /본인에게/)
     assert.equal(frames.length, 1)
@@ -414,14 +562,49 @@ test('a late group ACK updates only the reserved outbox record without resending
   await written
   t.mock.timers.tick(12_000)
   await assert.rejects(sent, /발송 결과 확인 필요/)
+  assert.equal(refreshCount(), 1, 'make the unresolved reservation visible')
+  assert.deepEqual(calls.filter(c => c.action === 'logDelivery').map(c => c.args[1].stage), ['prepare','reserved','submitted','unknown'])
   assert.equal(session.sendMessage(input), sent)
   assert.ok(!calls.some(c => c.action === 'deleteReservedOutgoingMessage'))
   ack(42, 123)
   ack(42, 456)
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(refreshCount(), 1)
-  assert.deepEqual(calls.filter(c => c.action === 'setOutgoingMemoId').map(c => c.args), [['mock.db', 42, 123]])
+  assert.equal(refreshCount(), 2, 'refresh after late ACK too')
+  assert.equal((await session.sendMessage(input)).memoId, 123)
+  assert.deepEqual(calls.filter(c => c.action === 'setOutgoingMemoId').map(c => c.args), [['mock.db', 42, 123, calls.find(c => c.action === 'reserveOutgoingMessage').args[6].copyToken]])
   assert.equal(frames.length, 1)
+})
+
+test('a worker interruption after acceptance retries only the local ACK write', async () => {
+  const { session, ack, frames, written } = mockOutgoingSession()
+  const run = session.database.run.bind(session.database)
+  let attempts = 0
+  session.database.run = async (op,...args) => {
+    if (op === 'setOutgoingMemoId' && ++attempts === 1) throw new Error('메시지 DB 작업이 중단되었습니다.')
+    return run(op,...args)
+  }
+  const input = {...memoInput,recipientKeys:[12]}
+  const pending = session.sendMessage(input)
+  await written
+  ack(42,234)
+  assert.equal((await pending).memoId,234)
+  assert.equal((await session.sendMessage(input)).memoId,234)
+  assert.equal(attempts,2)
+  assert.equal(frames.length,1)
+})
+
+test('a local ACK conflict reports the known server number and never repeats the packet', async () => {
+  const { session, ack, frames, written, calls } = mockOutgoingSession()
+  const run = session.database.run.bind(session.database)
+  session.database.run = async (op,...args) => op === 'setOutgoingMemoId' ? false : run(op,...args)
+  const input = {...memoInput,recipientKeys:[12]}
+  const pending = session.sendMessage(input)
+  await written
+  ack(42,235)
+  await assert.rejects(pending,/서버 접수 번호 #235/)
+  assert.ok(calls.some(c=>c.action==='logDelivery' && c.args[1].stage==='ackError'))
+  assert.equal(session.sendMessage(input),pending)
+  assert.equal(frames.length,1)
 })
 
 test('a rejected group send removes its reservation without reporting success', async () => {
@@ -430,7 +613,10 @@ test('a rejected group send removes its reservation without reporting success', 
   await written
   ack(42, 0)
   await assert.rejects(sent, /거부/)
-  assert.deepEqual(calls.filter(c => c.action === 'deleteReservedOutgoingMessage').map(c => c.args), [['mock.db', 42]])
+  assert.equal(calls.filter(c => c.action === 'logDelivery').at(-1).args[1].stage, 'failed')
+  const token = calls.find(c => c.action === 'reserveOutgoingMessage').args[6].copyToken
+  assert.match(token, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(calls.filter(c => c.action === 'deleteReservedOutgoingMessage').map(c => c.args), [['mock.db', 42, token]])
   assert.ok(!calls.some(c => c.action === 'setOutgoingMemoId'))
   assert.equal(frames.length, 1)
 })
@@ -504,7 +690,7 @@ test('attachment download uses verified server names, real sizes and noncontiguo
   assert.equal(saver.isExpired(gone, 0), false)
   assert.equal(saver.isExpired(gone, 1), true)
   await saver.checkAvailability(gone, ['local.txt', ''], account, '', () => true)
-  assert.equal(requests, 2)
+  assert.equal(requests, 3)
   sessionStatus = 0xf005
   await saver.checkAvailability(message, ['', ''], account, '', () => true)
   assert.equal(saver.isExpired(message, 0), false)
@@ -548,7 +734,19 @@ test('attachment download uses verified server names, real sizes and noncontiguo
   saver = new AttachmentAutoSaver()
   assert.equal(saver.isExpired(missing, 0), true)
   await assert.rejects(saver.downloadOne(missing, 0, config, 'test'), /보관 기한/)
-  assert.equal(requests, afterExpiry)
+  assert.equal(requests, afterExpiry + 1)
+  {
+    // A real sender or file service may publish its listing after the memo is visible.
+    // Check the reader's recovery on the SAME memo after the file becomes available.
+    const fresh = {...missing, key: 60}
+    await saver.checkAvailability(fresh, ['', ''], account, '', () => true)
+    entries.push({id:7, name:'first.txt', body:Buffer.from('ready now')})
+    noFileData = false
+    saver = new AttachmentAutoSaver()
+    await saver.checkAvailability(fresh, ['', ''], account, '', () => true)
+    const saved = await saver.downloadOne(fresh, 0, config, 'test')
+    assert.equal(readFileSync(saved, 'utf8'), 'ready now')
+  }
 })
 
 
@@ -780,6 +978,16 @@ test('draft windows isolate accounts and consume a draft only after confirmed de
   assert.equal(result.memoId, 10)
   assert.equal(manager.list(scope).length, 0)
   manager.close(win.webContents)
+  for (const resend of [true, false]) {
+    manager.open(scope, { resend, forward: !resend, original: { key:5, direction:'send', receipts:[], attachments:[{name:'missing.txt'}] } })
+    const context = await manager.load(win.webContents, async () => ({ html:'', images:[], paths:[''] }))
+    manager.save(win.webContents, draft)
+    const forward = { ...draft, clientSendId:context.id }
+    await assert.rejects(manager.send(win.webContents, forward, () => assert.fail('missing attachment sent')), /원본 첨부파일/)
+    assert.equal(manager.list(scope)[0].uncertain, undefined) // blocked before changing the draft
+    await manager.send(win.webContents, { ...forward, acknowledgeMissingFiles:true }, async () => ({ sent:true, memoId:11 }))
+    manager.close(win.webContents)
+  }
   manager.open(scope, { fresh:true })
   const { id: second } = await manager.load(win.webContents)
   manager.save(win.webContents, draft)

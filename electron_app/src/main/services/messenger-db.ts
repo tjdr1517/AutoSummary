@@ -1,7 +1,10 @@
 import Database from 'better-sqlite3'
 import { receivedMessageText } from './messages'
 import { receivedColumns, storedRecipientKeys, storedRecipientList } from './received-recipients'
-import { hasSharedInbox, openSharedInbox } from './shared-inbox'
+import { canonicalSender, hasSharedInbox, openSharedInbox, sharedInboxPath, sentSourcesPath } from './shared-inbox'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import type { SentSource } from './message-upload'
 
 export interface ReceiptRow {
   MessageKey: number
@@ -23,13 +26,15 @@ export interface OutgoingRow {
   AnswerBack: string
 }
 
-export interface IncomingReceipt {
+export type IncomingReceipt = {
   memberKey: number
   memberId: string
   memberName: string
-  memoId: number
   receivedAt: string
-}
+} & (
+  | { memoId: number; localKey?: number; queueId?: never }
+  | { queueId: number; localKey: number; memoId?: never }
+)
 
 export interface IncomingMemo {
   recipientKeys: number[]
@@ -46,6 +51,12 @@ export interface IncomingMemo {
   filePath: string
   fileSessionId: string
   linkUrl?: string
+}
+
+export function hasMemoIdentity(memo: IncomingMemo): boolean {
+  return Number.isSafeInteger(memo?.memoId) && memo.memoId > 0 &&
+    Number.isSafeInteger(memo.senderKey) && memo.senderKey > 0 &&
+    Number.isSafeInteger(memo.unread) && memo.unread >= 0
 }
 
 export function initializeMessengerMailbox(dbPath: string): void {
@@ -100,29 +111,49 @@ export function syncMessengerMembers(dbPath: string, members: MemberRow[]): void
   }
 }
 
-export function saveIncomingMemos(dbPath: string, memos: IncomingMemo[], managed = false): boolean {
-  const db = managed ? new Database(dbPath, { fileMustExist: true }) : openSharedInbox(dbPath, { delivery: true })
+export function saveIncomingMemos(dbPath: string, memos: IncomingMemo[], managed = false, nativeCopy = false, timeout = 5000): boolean {
+  const db = managed || nativeCopy ? new Database(dbPath, { fileMustExist: true, timeout }) : openSharedInbox(dbPath, { delivery: true, timeout })
   let directory: Database.Database | undefined
   try {
-    db.pragma('busy_timeout = 5000')
+    db.function('canonical_sender', { deterministic: true }, canonicalSender)
     const columns = receivedColumns(db)
     const lists = (['ReferenceList', 'CCList'] as const).filter(field => columns.has(field))
     const identityColumns = ['MessageKey', ...lists].join(', ')
     const existing = db.prepare(`
       SELECT ${identityColumns} FROM tbl_recv
-      WHERE MemoID = ? AND SenderKey IN (?, ?, ?)
+      WHERE MemoID = ? AND MemoID > 0 AND SenderKey IS NOT NULL AND canonical_sender(SenderKey) = ?
+    `)
+    // A native key can arrive first with no body, or a short live delivery can
+    // precede the complete offline packet. Fill gaps without replacing edits.
+    const fields = ['Title', 'MessageBody', 'MessageText', 'FilePath', 'CoolFile2SessionID', 'LinkURL'].filter(field => columns.has(field))
+    const enrich = db.prepare(`
+      UPDATE tbl_recv SET ${fields.map(field => `${field} = COALESCE(NULLIF(${field}, ''), NULLIF(@${field}, ''), ${field})`).join(', ')}
+      WHERE MessageKey = @key AND (${fields.map(field => `(COALESCE(${field}, '') = '' AND @${field} <> '')`).join(' OR ')})
     `)
     const update = lists.length ? db.prepare(`
       UPDATE tbl_recv SET ${lists.map(field => `${field} = ?`).join(', ')} WHERE MessageKey = ?
     `) : undefined
     const memberQuery = 'SELECT MemberID, MemberName FROM tbl_member WHERE K_MemberID = ?'
     let member = managed ? db.prepare(memberQuery) : undefined
-    if (!managed && memos.some(memo => !memo.senderId || !memo.senderName)) {
+    if (!managed && !nativeCopy && memos.some(memo => !memo.senderId || !memo.senderName)) {
       try {
         directory = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 100 })
         member = directory.prepare(memberQuery)
       } catch { /* An unavailable address book must not prevent delivery. */ }
     }
+    // A desktop read can precede both the delayed copy and an independent
+    // native insert. Carry that read into the native transaction itself. The
+    // app may log out before there is another combined mailbox query.
+    let localRead: Database.Statement | undefined
+    if (nativeCopy) {
+      member = db.prepare(memberQuery)
+      if (hasSharedInbox(dbPath)) {
+        directory = new Database(sharedInboxPath(dbPath), { readonly: true, fileMustExist: true, timeout })
+        localRead = directory.prepare(`SELECT 1 FROM tbl_recv WHERE MemoID = ? AND MemoID > 0
+          AND SenderKey = ? AND PendingRead IS NOT NULL AND IsUnRead = 0`)
+      }
+    }
+    const markCopy = localRead ? db.prepare('UPDATE tbl_recv SET IsUnRead = 0 WHERE MessageKey = ? AND IsUnRead > 0') : undefined
     const upsert = managed ? memberUpsert(db) : undefined
     const extraColumns = ['MessageCategory', 'LinkURL', ...lists].filter(field => columns.has(field))
     const insert = db.prepare(`
@@ -133,16 +164,23 @@ export function saveIncomingMemos(dbPath: string, memos: IncomingMemo[], managed
     return db.transaction(() => {
       let changed = false
       for (const memo of memos) {
-        if (memo.memoId <= 0 || memo.senderKey <= 0 || memo.unread < 0) throw new Error('수신 쪽지의 식별자가 올바르지 않습니다.')
+        if (!hasMemoIdentity(memo)) throw new Error('수신 쪽지의 식별자가 올바르지 않습니다.')
         const senderKey = `|1|${memo.senderKey}|`
         if (memo.senderId || memo.senderName) upsert?.run(memo.senderKey, memo.senderId, memo.senderName)
         const recipients = { ReferenceList: memo.recipientKeys, CCList: memo.ccKeys }
         const listValues = lists.map(field => storedRecipientList([...new Set(recipients[field])]))
-        const copies = existing.all(memo.memoId, senderKey, senderKey.slice(1), String(memo.senderKey)) as
+        const wasRead = Boolean(localRead?.get(memo.memoId, senderKey))
+        const copies = existing.all(memo.memoId, senderKey) as
           Array<{ MessageKey: number; ReferenceList: string | null; CCList: string | null }>
         if (copies.length) {
           const newKeys = new Set(lists.flatMap(field => recipients[field]))
+          const content = {
+            Title: memo.title, MessageBody: memo.richBody, MessageText: memo.text || receivedMessageText(memo.richBody),
+            FilePath: memo.filePath, CoolFile2SessionID: memo.fileSessionId, LinkURL: memo.linkUrl || ''
+          }
           for (const copy of copies) {
+            if (wasRead && markCopy?.run(copy.MessageKey).changes) changed = true
+            if (enrich.run({ ...content, key: copy.MessageKey }).changes) changed = true
             const oldKeys = new Set(lists.flatMap(field => storedRecipientKeys(copy[field])))
             if (update && newKeys.size > oldKeys.size && [...oldKeys].every(key => newKeys.has(key))) {
               update.run(...listValues, copy.MessageKey)
@@ -162,7 +200,7 @@ export function saveIncomingMemos(dbPath: string, memos: IncomingMemo[], managed
         const name = memo.senderName || sender?.MemberName || String(memo.senderKey)
         const extraValues = columns.has('LinkURL') ? [memo.linkUrl || '', ...listValues] : listValues
         insert.run(memo.richBody, memo.title, id ? `${name}(${id})` : name, senderKey,
-          memo.receivedAt, memo.filePath, memo.fileSessionId, memo.unread,
+          memo.receivedAt, memo.filePath, memo.fileSessionId, wasRead ? 0 : memo.unread,
           memo.text || receivedMessageText(memo.richBody), memo.memoId, ...extraValues)
         changed = true
       }
@@ -189,7 +227,7 @@ export function readReceiptRow(dbPath: string, messageKey: number): ReceiptRow {
   }
 }
 
-export function readMember(dbPath: string, memberKey: number, allowMissingId = false): MemberRow {
+export function readMember(dbPath: string, memberKey: number, allowMissingId = false, directoryName?: string): MemberRow {
   const db = new Database(dbPath, { readonly: true, fileMustExist: true })
   try {
     const row = db.prepare(`
@@ -197,6 +235,9 @@ export function readMember(dbPath: string, memberKey: number, allowMissingId = f
         COALESCE(MemberName, '') AS MemberName
       FROM tbl_member WHERE K_MemberID = ?
     `).get(memberKey) as MemberRow | undefined
+    // Gentoo may not have run under this account since a colleague joined.
+    // Only the live directory's exact numeric key can supply a missing recipient.
+    if (directoryName && !row?.MemberID) return { K_MemberID: memberKey, MemberID: '', MemberName: directoryName }
     if (!row || (!allowMissingId && !row.MemberID)) throw new Error('현재 사용자의 쿨메신저 정보를 확인할 수 없습니다.')
     return row
   } finally {
@@ -235,11 +276,11 @@ function outgoingReceiverKeys(value: string): number[] {
   return result
 }
 
-function parseAnswerBack(value: string): Array<{ memberKey: number; receivedAt: string }> {
+export function parseAnswerBack(value: string): Array<{ memberKey: number; receivedAt: string }> {
   const parts = String(value || '').split('|').filter(Boolean)
   const count = Math.max(0, Number(parts[0]) || 0)
   const receipts: Array<{ memberKey: number; receivedAt: string }> = []
-  for (let index = 0; index < count; index += 1) {
+  for (let index = 0; index < count && 2 + index * 2 < parts.length; index += 1) {
     const memberKey = Number(parts[1 + index * 2])
     const receivedAt = String(parts[2 + index * 2] || '').trim()
     if (Number.isInteger(memberKey) && memberKey > 0 && receivedAt) receipts.push({ memberKey, receivedAt })
@@ -247,46 +288,86 @@ function parseAnswerBack(value: string): Array<{ memberKey: number; receivedAt: 
   return receipts
 }
 
-export function saveOutgoingReceipt(dbPath: string, receipt: IncomingReceipt): boolean {
-  const db = new Database(dbPath, { fileMustExist: true })
+export function saveOutgoingReceipt(dbPath: string, input: IncomingReceipt | IncomingReceipt[], timeout = 5000): boolean {
+  let changed = false
+  for (const receipt of Array.isArray(input) ? input : [input]) {
+    if (applyOutgoingReceipt(dbPath, receipt, timeout).stage === 'confirmed') changed = true
+  }
+  return changed
+}
+
+type ReceiptResult = { stage: 'confirmed' | 'duplicate' | 'unmatched' | 'early'; memoId?: number }
+
+export function applyOutgoingReceipt(dbPath: string, receipt: IncomingReceipt, timeout: number): ReceiptResult {
+  const unmatched = { stage: 'unmatched' } as const
+  if (!Number.isSafeInteger(receipt.memberKey) || receipt.memberKey <= 0) return unmatched
+  const db = new Database(dbPath, { fileMustExist: true, timeout })
   try {
-    db.pragma('busy_timeout = 5000')
-    return db.transaction(() => {
-      const row = db.prepare(`
-        SELECT MessageKey, COALESCE(ReceiverKey, '') AS ReceiverKey,
-          COALESCE(AnswerBack, '') AS AnswerBack
-        FROM tbl_send WHERE MemoID = ? ORDER BY MessageKey DESC LIMIT 1
-      `).get(receipt.memoId) as { MessageKey: number; ReceiverKey: string; AnswerBack: string } | undefined
-      if (!row || !outgoingReceiverKeys(row.ReceiverKey).includes(receipt.memberKey)) return false
+    return db.transaction((): ReceiptResult => {
+      const cc = (db.pragma('table_info(tbl_send)') as { name: string }[]).some(c => c.name === 'CCList')
+      const fields = `SELECT MessageKey, MemoID, COALESCE(ReceiverKey, '') AS ReceiverKey,
+        ${cc ? 'CCList' : 'NULL AS CCList'}, COALESCE(AnswerBack, '') AS AnswerBack FROM tbl_send`
+      type Candidate = { MessageKey: number; MemoID: number; ReceiverKey: string; CCList: string | null; AnswerBack: string }
+      const intended = (row: Candidate) => storedRecipientKeys(row.ReceiverKey).includes(receipt.memberKey)
+        || storedRecipientKeys(row.CCList).includes(receipt.memberKey)
+      let row: Candidate | undefined
+      if (receipt.queueId !== undefined) {
+        // An offline report has its own server ID, not the original memo ID.
+        // Never use it as an ACK or match by subject, proximity or recipient alone.
+        if (!Number.isSafeInteger(receipt.queueId) || receipt.queueId <= 0 ||
+            !Number.isSafeInteger(receipt.localKey) || receipt.localKey <= 0) return unmatched
+        const sent = db.prepare(`${fields} WHERE MessageKey = ? AND length(SendDate) >= 19
+          AND datetime(replace(substr(SendDate,1,19), '/', '-')) <= datetime(?, '+5 seconds')`)
+          .get(receipt.localKey, receipt.receivedAt.slice(0, 19).replaceAll('/', '-')) as Candidate | undefined
+        if (!sent || !intended(sent) || !Number.isSafeInteger(sent.MemoID) ||
+            sent.MemoID < 0 || sent.MemoID >= receipt.queueId) return unmatched
+        // The original ACK may still be waiting for the official DB lock.
+        // Keep the report in the bounded retry queue until the ACK is durable.
+        if (sent.MemoID === 0) return { stage: 'early' }
+        row = sent
+      } else {
+        if (!Number.isSafeInteger(receipt.memoId) || receipt.memoId <= 0) return unmatched
+        const rows = db.prepare(`${fields} WHERE MemoID = ?`)
+        const known = rows.all(receipt.memoId) as Candidate[]
+        if (!known.length) {
+          // A live receipt may race the server ACK. Wait without inventing acceptance.
+          const waiting = (rows.all(0) as Candidate[]).some(candidate =>
+            intended(candidate) && (!receipt.localKey || candidate.MessageKey === receipt.localKey))
+          return waiting ? { stage: 'early' } : unmatched
+        }
+        const matches = known.filter(intended)
+        row = matches.length === 1 ? matches[0] : matches.find(candidate => candidate.MessageKey === receipt.localKey)
+        if (!row) return unmatched
+      }
       const receipts = parseAnswerBack(row.AnswerBack)
-      if (receipts.some((item) => item.memberKey === receipt.memberKey)) return false
+      if (receipts.some(item => item.memberKey === receipt.memberKey)) return { stage: 'duplicate', memoId: row.MemoID }
       receipts.push({ memberKey: receipt.memberKey, receivedAt: receipt.receivedAt })
-      const answerBack = `|${receipts.length}|${receipts.map((item) => `${item.memberKey}|${item.receivedAt}|`).join('')}`
-      return db.prepare('UPDATE tbl_send SET AnswerBack = ? WHERE MessageKey = ?').run(answerBack, row.MessageKey).changes > 0
-    })()
+      const answerBack = `|${receipts.length}|${receipts.map(item => `${item.memberKey}|${item.receivedAt}|`).join('')}`
+      db.prepare('UPDATE tbl_send SET AnswerBack = ? WHERE MessageKey = ?').run(answerBack, row.MessageKey)
+      return { stage: 'confirmed', memoId: row.MemoID }
+    }).immediate()
   } finally {
     db.close()
   }
 }
 
-export function setLocallyRead(dbPath: string, row: ReceiptRow): void {
+export function setLocallyRead(dbPath: string, row: ReceiptRow, timeout = 3000): void {
   const shared = hasSharedInbox(dbPath)
-  const db = shared ? openSharedInbox(dbPath, { view: true }) : new Database(dbPath, { fileMustExist: true })
+  const db = shared ? openSharedInbox(dbPath, { view: true, timeout }) : new Database(dbPath, { fileMustExist: true, timeout })
   try {
-    db.pragma('busy_timeout = 3000')
     if (shared) {
       db.transaction(() => {
-        const current = db.prepare('SELECT NativeKey FROM temp.tbl_recv WHERE MessageKey = ? AND MemoID = ? AND SenderKey = ? AND IsUnRead = ?')
-          .get(row.MessageKey, row.MemoID, row.SenderKey, row.IsUnRead) as {NativeKey: number | null} | undefined
+        const current = db.prepare('SELECT NativeKey FROM temp.tbl_recv WHERE MessageKey = ? AND MemoID = ? AND SenderKey = ?')
+          .get(row.MessageKey, row.MemoID, row.SenderKey) as {NativeKey: number | null} | undefined
         if (!current) return
-        db.prepare('UPDATE main.tbl_recv SET IsUnRead = 0, PendingRead = ? WHERE MessageKey = ?').run(current.NativeKey === null ? 1 : null, row.MessageKey)
-        if (current.NativeKey !== null) db.prepare('UPDATE gentoo.tbl_recv SET IsUnRead = 0 WHERE MessageKey = ? AND MemoID = ?').run(current.NativeKey, row.MemoID)
+        db.prepare('UPDATE main.tbl_recv SET IsUnRead = 0, PendingRead = ? WHERE MessageKey = ?').run(current.NativeKey === null ? 1 : 0, row.MessageKey)
+        if (current.NativeKey !== null) db.prepare('UPDATE gentoo.tbl_recv SET IsUnRead = 0 WHERE MemoID = ? AND canonical_sender(SenderKey) = ? AND IsUnRead > 0').run(row.MemoID, row.SenderKey)
       }).immediate()
     } else {
       db.prepare(`
         UPDATE tbl_recv SET IsUnRead = 0
-        WHERE MessageKey = ? AND MemoID = ? AND IsUnRead = ?
-      `).run(row.MessageKey, row.MemoID, row.IsUnRead)
+        WHERE MessageKey = ? AND MemoID = ? AND IsUnRead = ? AND SenderKey = ?
+      `).run(row.MessageKey, row.MemoID, row.IsUnRead, row.SenderKey)
     }
   } finally {
     db.close()
@@ -300,9 +381,16 @@ export function reserveOutgoingMessage(
   body: string,
   compressedBody: string,
   sendDate: string,
-  attachment: { sessionId: string; filePath: string } = { sessionId: '', filePath: '' },
+  attachment: { sessionId: string; filePath: string; sources?: SentSource[]; copyToken?: string } = { sessionId: '', filePath: '' },
   scheduledDate = ''
 ): number {
+  // Persist the upload identity before submission, even if the acknowledgement
+  // is delayed. A renamed attachment may have no file at its displayed path.
+  if (attachment.sessionId && attachment.sources?.length) {
+    const path = sentSourcesPath(dbPath, attachment.sessionId)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify(attachment.sources), { flag: 'wx', mode: 0o600 })
+  }
   const db = new Database(dbPath, { fileMustExist: true })
   try {
     db.pragma('busy_timeout = 5000')
@@ -332,7 +420,7 @@ export function reserveOutgoingMessage(
         `\r\n${body}`
       )
       return messageKey
-    })()
+    }).immediate()
   } finally {
     db.close()
   }
@@ -351,10 +439,9 @@ export function deleteReservedOutgoingMessage(dbPath: string, messageKey: number
   }
 }
 
-export function setOutgoingMemoId(dbPath: string, messageKey: number, memoId: number): boolean {
-  const db = new Database(dbPath, { fileMustExist: true })
+export function setOutgoingMemoId(dbPath: string, messageKey: number, memoId: number, timeout = 5000): boolean {
+  const db = new Database(dbPath, { fileMustExist: true, timeout })
   try {
-    db.pragma('busy_timeout = 5000')
     const updated = db.prepare('UPDATE tbl_send SET MemoID = ? WHERE MessageKey = ? AND MemoID = 0').run(memoId, messageKey)
     if (updated.changes > 0) return true
     const row = db.prepare('SELECT COALESCE(MemoID, 0) AS MemoID FROM tbl_send WHERE MessageKey = ?').get(messageKey) as { MemoID: number } | undefined

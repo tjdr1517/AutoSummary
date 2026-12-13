@@ -14,11 +14,14 @@ export function messageImageIds(node: RichNode): string[] {
   return node.type === 'image' || node.type === 'emoticon' ? [String(node.attrs?.fileId || '')] : (node.content || []).flatMap(messageImageIds)
 }
 // Serialize an allowlisted document, never arbitrary HTML from the renderer.
-export function messageDocumentHtml(doc: RichNode, image: (id: string) => string): string {
+export function messageDocumentHtml(doc: RichNode, image: (id: string) => string, fallback = ''): string {
   let count = 0
+  let visible = false
   function render(node: RichNode, depth = 0): string {
     if (++count > 10000 || depth > 30) throw new Error('본문이 너무 복잡합니다.')
     if (!node || typeof node !== 'object') throw new Error('본문 형식이 올바르지 않습니다.')
+    if (node.type === 'image' || node.type === 'emoticon' || node.type === 'table' ||
+        ((node.type === 'text' || node.type === 'replyQuote') && String(node.text || '').trim())) visible = true
     if (node.type === 'replyQuote') {
       const quote = escapeMessageText(String(node.text || '')).replace(/\r\n?|\n/g, '<br>')
       return `<hr><blockquote style="margin:12px 0;padding-left:12px;border-left:3px solid #aeb5be">${quote}</blockquote>`
@@ -67,6 +70,9 @@ export function messageDocumentHtml(doc: RichNode, image: (id: string) => string
     if (tags[node.type]) return `<${tags[node.type]}${node.type === 'paragraph' ? ' style="margin:0 0 8px;"' : ''}>${children || '<br>'}</${tags[node.type]}>`
     throw new Error('지원하지 않는 본문 서식입니다.')
   }
-  const html = `<div style="font-family:맑은 고딕;font-size:14px;line-height:1.6;">${render(doc)}</div>`
-  return html
+  const content = render(doc)
+  // The native client derives the inbox preview from HTML, even when the
+  // message has a separate nonempty plain-text part.
+  const html = visible || !fallback ? content : escapeMessageText(fallback).replace(/\r\n?|\n/g, '<br>')
+  return `<div style="font-family:맑은 고딕;font-size:14px;line-height:1.6;">${html}</div>`
 }

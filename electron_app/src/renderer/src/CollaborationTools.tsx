@@ -183,24 +183,66 @@ export function MessageBody({body,users}:{body:string;users:SchoolUser[]}):React
   }))}</>
 }
 
-export function ChannelGroups({channels,render,attentionCounts={},onCreateChannel,onCreateDirect,createDirectDisabled=false,createChannelDisabled=false}:{channels:SchoolChannel[];render:(c:SchoolChannel)=>React.JSX.Element;attentionCounts?:Record<string,number>;onCreateChannel?:()=>void;onCreateDirect?:()=>void;createDirectDisabled?:boolean;createChannelDisabled?:boolean}):React.JSX.Element {
-  const [query,setQuery]=useState('')
-  const search = query.trim().toLocaleLowerCase('ko')
-  // Keep positions stable when messages arrive; sort a copy of the server snapshot.
-  const visible = channels.filter(c => !c.hidden && !c.archived && !c.announcements && c.name.toLocaleLowerCase('ko').includes(search))
-    .sort((a,b) => a.name.localeCompare(b.name,'ko',{numeric:true,sensitivity:'base'}) || a.id.localeCompare(b.id))
-  const groups = [
-    {id:'favorites',label:'즐겨찾기',items:visible.filter(c => !c.announcements && c.starred)},
-    {id:'channels',label:'학교 채널',items:visible.filter(c => !c.announcements && !c.starred && !c.direct)},
-    {id:'direct',label:'개인 대화',items:visible.filter(c => !c.announcements && !c.starred && c.direct)}
-  ]
+type ConversationTab = 'channels' | 'direct'
+
+interface ChannelGroupsProps {
+  channels: SchoolChannel[]
+  activeChannel?: SchoolChannel
+  render: (channel: SchoolChannel) => React.JSX.Element
+  attentionCounts?: Record<string, number>
+  onBrowseChannels?: () => void
+  onCreateChannel?: () => void
+  onCreateDirect?: () => void
+  createChannelDisabled?: boolean
+  createDirectDisabled?: boolean
+  children?: React.ReactNode
+}
+
+export function ChannelGroups({ channels, activeChannel, render, attentionCounts = {}, onBrowseChannels, onCreateChannel, onCreateDirect, createChannelDisabled, createDirectDisabled, children }: ChannelGroupsProps): React.JSX.Element {
+  const [tab, setTab] = useState<ConversationTab>('channels')
+  const [query, setQuery] = useState('')
+  const activeId = activeChannel?.id
+  const activeDirect = activeChannel?.direct
+  const isAnnouncement = activeChannel?.announcements
+  useEffect(() => {
+    if (activeId && !isAnnouncement) {
+      setTab(activeDirect ? 'direct' : 'channels')
+      setQuery('')
+    }
+  }, [activeId, activeDirect, isAnnouncement])
+
+  const direct = tab === 'direct'
+  const rooms = channels.filter(c => !c.hidden && !c.archived && !c.announcements)
+  const browse = direct ? undefined : onBrowseChannels
+  const search = browse ? '' : query.trim().toLocaleLowerCase('ko')
+  const visible = rooms.filter(c => Boolean(c.direct) === direct && c.name.toLocaleLowerCase('ko').includes(search))
+    .sort((a, b) => {
+      const priority = direct
+        ? (b.lastMessage?.createdAt || '').localeCompare(a.lastMessage?.createdAt || '')
+        : Number(Boolean(b.starred)) - Number(Boolean(a.starred))
+      return priority || a.name.localeCompare(b.name, 'ko', { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id)
+    })
+  const create = direct ? onCreateDirect : onCreateChannel
+  const createLabel = direct ? '새 개인 대화' : '새 대화 채널 만들기'
   return <>
-    <label className="channel-filter-wrap"><WorkIcon name="search" size={15}/><input className="channel-filter" aria-label="대화방 빠르게 찾기" placeholder="대화방 찾기" value={query} onChange={e=>setQuery(e.target.value)}/>{query && <button type="button" aria-label="대화방 검색 지우기" onClick={()=>setQuery('')}><WorkIcon name="close" size={14}/></button>}</label>
-    {groups.map(group => group.items.length || (group.id === 'channels' && onCreateChannel) || (group.id === 'direct' && onCreateDirect) ?
-      <details open key={group.id} className={`channel-group channel-group-${group.id}`}>
-        <summary><span className="channel-group-label">{group.label}</span>{group.items.some(c => c.unread > 0 || attentionCounts[c.id] > 0) && <i className="channel-unread-dot" aria-label="읽지 않은 대화 있음" />}{group.items.reduce((n,c)=>n+(attentionCounts[c.id]||0),0) > 0 && <b className="attention-badge" aria-label="이 그룹의 내 알림">{Math.min(99,group.items.reduce((n,c)=>n+(attentionCounts[c.id]||0),0))}</b>}{group.id === 'channels' && onCreateChannel && <button type="button" className="channel-group-create" aria-label="새 대화 채널 만들기" title="채널 만들기" disabled={createChannelDisabled} onClick={e=>{e.preventDefault();e.stopPropagation();onCreateChannel()}}><WorkIcon name="plus" size={16}/></button>}{group.id === 'direct' && onCreateDirect && <button type="button" className="channel-group-create" aria-label="새 개인 대화" title="개인·그룹 대화 시작" disabled={createDirectDisabled} onClick={e=>{e.preventDefault();e.stopPropagation();onCreateDirect()}}><WorkIcon name="plus" size={16}/></button>}</summary>
-        {group.items.map(render)}
-      </details> : null)}
-    {search && !visible.length && <p className="channel-group-hint" role="status">일치하는 대화방이 없습니다.</p>}
+    <div className="conversation-switch" role="group" aria-label="대화 목록 선택">
+      {(['channels', 'direct'] as const).map(id => {
+        const unread = rooms.filter(c => Boolean(c.direct) === (id === 'direct') && (c.unread > 0 || attentionCounts[c.id] > 0)).length
+        return <button key={id} type="button" aria-pressed={tab === id} onClick={() => { if (tab !== id) { setTab(id); setQuery('') } }}>
+          {id === 'direct' ? '개인 대화' : '학교 채널'}
+          {unread > 0 && <b aria-label={`읽지 않은 대화방 ${unread}개`}>{unread > 99 ? '99+' : unread}</b>}
+        </button>
+      })}
+    </div>
+    <div className="conversation-tools">
+      {browse ? <button type="button" className="channel-directory-trigger" onClick={browse}><WorkIcon name="search" size={15}/>학교 채널 찾기</button> :
+      <label className="channel-filter-wrap"><WorkIcon name="search" size={15}/><input className="channel-filter" aria-label="대화방 빠르게 찾기" placeholder={direct ? '개인 대화 찾기' : '학교 채널 찾기'} value={query} onChange={e => setQuery(e.target.value)}/>{query && <button type="button" aria-label="대화방 검색 지우기" onClick={()=>setQuery('')}><WorkIcon name="close" size={14}/></button>}</label>}
+      {create && <button type="button" className="channel-group-create" aria-label={createLabel} title={createLabel} disabled={direct ? createDirectDisabled : createChannelDisabled} onClick={create}><WorkIcon name="plus" size={17}/></button>}
+    </div>
+    <div className="conversation-list" key={tab}>
+      {visible.length > 0 && <div className={`channel-group channel-group-${tab}`}>{visible.map(render)}</div>}
+      {!visible.length && <p className="channel-group-hint" role="status">{search ? '일치하는 대화방이 없습니다.' : direct ? '아직 개인 대화가 없습니다.' : '표시할 학교 채널이 없습니다.'}</p>}
+      {!direct && children}
+    </div>
   </>
 }

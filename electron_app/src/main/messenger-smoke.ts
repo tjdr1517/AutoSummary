@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { MessengerDatabase } from './services/messenger-database'
-import { CoolMessengerSession, parseIncomingMemos } from './services/coolmessenger-protocol'
+import { CoolMessengerSession, parseIncomingDelivery, parseIncomingMemos } from './services/coolmessenger-protocol'
 import { initializeMessengerMailbox } from './services/messenger-db'
 import { readMessageCounts, readMessagePage, readReceivedMessagesAfter, readRecentMessages } from './services/messages'
 import { deflateSync } from 'node:zlib'
@@ -146,6 +146,28 @@ export async function runMessengerSmoke(directory: string): Promise<string[]> {
     const queueRow = (id: number, recipients = '72;', ccCount = 0): Buffer => Buffer.concat([number(71), wide(''), wide(''), wide('2030/01/01 10:02:00 (Tue)'),
       Buffer.from('{COMP}' + compressed + '\0'), wide('수신 테스트'), Buffer.from([133]), number(54),
       wide(recipients), number(ccCount), number(id), number(0)])
+    // Offline receipts are UTF-16 keys with a separate queue ID. They may
+    // surround ordinary compressed memos in one login frame.
+    const offline = (key: number, id: number, to = '72;', at = '2030/01/01 10:04:00 (Tue)') => Buffer.concat([
+      number(71), wide(''), wide(''), wide(at), wide(String(key)), wide(''), Buffer.from([0xe4]),
+      number(0), wide(to), number(0), number(id), number(0)
+    ])
+    const waiting = (...rows: Buffer[]) => Buffer.concat([number(10), Buffer.alloc(12), number(72), number(rows.length), number(1), ...rows])
+    const one = waiting(offline(1234, 300))
+    assert.deepEqual(parseIncomingMemos(one, 72), [])
+    assert.equal(parseIncomingDelivery(one, 72).receipts[0].localKey, 1234)
+    assert.equal(parseIncomingDelivery(one, 73).receipts.length, 0)
+    assert.throws(() => parseIncomingDelivery(one.subarray(0, -1), 72))
+    const mixed = parseIncomingDelivery(waiting(offline(2, 301), queueRow(302), offline(1, 303),
+      offline(1, 304, '73;'), offline(0, 305), offline(1, 306, '72;', 'bad'), queueRow(307)), 72)
+    assert.deepEqual(mixed.memos.map(m => m.memoId), [302, 307])
+    assert.deepEqual(mixed.receipts.map(r => [r.localKey, r.queueId, r.memoId]), [[2, 301, undefined], [1, 303, undefined]])
+    assert.equal(mixed.invalidReceipts, 3)
+    const burst = parseIncomingDelivery(waiting(...Array.from({ length: 256 }, (_, i) => offline(i + 1, 1000 + i))), 72)
+    assert.equal(burst.receipts.length, 256)
+    assert.equal(burst.memos.length, 0)
+    checks.push('messenger-offline-receipts-mixed-queue-and-burst')
+
     const queue = Buffer.concat([number(10), Buffer.alloc(12), number(72), number(2), number(1), queueRow(31), queueRow(32)])
     const pending = parseIncomingMemos(queue, 72)
     assert.equal(pending.length, 2)

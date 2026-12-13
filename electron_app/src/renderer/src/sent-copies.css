@@ -1,0 +1,21 @@
+.sent-copies-trigger { white-space: nowrap; }
+.sent-copies { min-height: 0; max-height: 68vh; overflow: auto; padding: 0 22px 22px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.sent-copies p, .copy-row span, .copy-members div span:last-child { color: var(--muted); }
+.sent-copies p { margin: 10px 0 14px; word-break: keep-all; }
+.sent-copies h3 { font-size: 17px; margin: 18px 0 0; }
+.copy-actions, .copy-members div { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.copy-actions { margin: 12px 0; }
+.copy-actions input { flex: 1; min-width: 0; border: 1px solid var(--line); color: var(--text); background: var(--panel); border-radius: 7px; padding: 8px; }
+.copy-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 10px; width: 100%; border: 0; border-top: 1px solid var(--line); text-align: left; cursor: pointer; background: transparent; color: var(--text); padding: 12px 6px; }
+.copy-row strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.copy-row:hover { background: var(--surface-soft); }
+.copy-row span { grid-column: 1 / -1; font-size: 12px; }
+.copy-row b { color: var(--accent); font-size: 12px; }
+.copy-empty { padding: 24px 0; text-align: center; }
+.copy-members, .copy-files, .copy-confirm { padding: 12px; border-radius: 8px; background: var(--surface-soft); margin: 12px 0; }
+.copy-members summary { cursor: pointer; font-weight: 600; }
+.copy-members div { padding-top: 5px; }
+.copy-plain { white-space: pre-wrap; }
+.sent-copies .message-body, .copy-plain { margin: 16px 0; overflow-wrap: anywhere; }
+.sent-copies [role=alert], .sent-copies .copy-remove, .copy-row b[data-warning=true] { color: var(--danger, #ab4020); }
+.copy-confirm button + button { margin-left: 8px; }

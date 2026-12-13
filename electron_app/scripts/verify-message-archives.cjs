@@ -55,7 +55,7 @@ async function verify() {
     CREATE TABLE tbl_member (K_MemberID INTEGER, MemberName TEXT);
     CREATE TABLE tbl_recv (MessageKey INTEGER PRIMARY KEY, MemoID INTEGER, IsUnRead INTEGER, Sender TEXT, SenderKey TEXT, Title TEXT, ReceiveDate TEXT, MessageText TEXT, FilePath TEXT, CoolFile2SessionID TEXT, LinkURL TEXT, MessageBody TEXT);
     CREATE TABLE tbl_send (MessageKey INTEGER PRIMARY KEY, MemoID INTEGER, Receiver TEXT, ReceiverKey TEXT, Title TEXT, SendDate TEXT, MessageText TEXT, FilePath TEXT, LinkURL TEXT, AnswerBack TEXT, MessageBody TEXT);
-    INSERT INTO tbl_send (MessageKey, Receiver, Title, MessageText) VALUES (140, '동료', '보낸 공문', '보낸 본문');
+    INSERT INTO tbl_send (MessageKey, Receiver, ReceiverKey, Title, MessageText) VALUES (140, '교사 가;교사 나', '2|21|22|', '보낸 공문', '보낸 본문');
   `)
   const insert = db.prepare("INSERT INTO tbl_recv (MessageKey, Sender, Title, MessageText) VALUES (?, '동료', ?, '받은 본문')")
   for (let i = 1; i <= 140; i++) insert.run(i, '받은 공문 ' + i)
@@ -81,7 +81,7 @@ async function verify() {
   const listLayout = () => run(`(async () => {
     await document.fonts.ready
     const panel = document.querySelector('.message-panel')
-    const selectors = ['h1', '.mailbox-shortcut', '.refresh-button', '.search-box', '.mailbox-filter-row', '.segmented', '.message-list-meta', '.message-row']
+    const selectors = ['h1', '.mailbox-shortcut', '.refresh-button', '.search-box', '.mailbox-filter-row', '.mail-type-filter', '.message-list', '.message-row']
     return Object.fromEntries(selectors.map(selector => {
       const { x, y } = panel.querySelector(selector).getBoundingClientRect()
       return [selector, [x, y]]
@@ -132,7 +132,13 @@ async function verify() {
     return
   }
   assert.equal(await run("[...document.querySelectorAll('#hub-mail-navigation button')].some(button => button.textContent === '쪽지 보관함')"), false)
-  await click('.read-filter button:nth-child(2)')
+  await click('.read-filter button[value="read"]')
+  await type('#message-search', '140')
+  await wait("document.querySelectorAll('.message-row').length === 1")
+  assert.equal(await run("document.querySelector('.message-row strong mark')?.textContent"), '140')
+  await run("document.querySelector('#message-search').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+  await wait("document.querySelectorAll('.message-row').length > 1 && !document.querySelector('.message-row mark')")
+  assert.ok(await run("document.activeElement === document.querySelector('#message-search') && document.querySelector('.read-filter [value=read]').ariaPressed === 'true'"))
   await type('#message-search', '140')
   await wait("document.querySelectorAll('.message-row').length === 1")
   assert.ok(await run(`document.querySelector('${shortcut}').getClientRects().length > 0 && document.querySelector('${shortcut}').textContent === '보관함'`))
@@ -172,7 +178,7 @@ async function verify() {
   await row('보낸 공문')
   await heading('보낸 공문')
   await click('.message-archive-trigger')
-  assert.deepEqual(await actionLabels(), ['전달', '보관', '일정 등록', '인쇄'])
+  assert.deepEqual(await actionLabels(), ['재전송', '전달', '보관', '일정 등록', '인쇄'])
   assert.deepEqual(await run("Array.from(document.querySelectorAll('.mail-archive-option input'), e => e.checked)"), [false, false])
   await click('.mail-archive-option input')
   await submit()
@@ -200,6 +206,7 @@ async function verify() {
     }
     await wait("document.querySelector('.message-row strong')?.textContent === '받은 공문 140'")
     const inboxLayout = await listLayout()
+    assert.ok(await run("['.message-panel', '.mailbox-filter-row', '.message-list'].every(s => { const el = document.querySelector(s); return el.scrollWidth <= el.clientWidth + 1 })"))
     await wait(`(() => {
       const first = document.querySelector('.message-row')
       const mark = first.querySelector('.mail-filing-mark')?.getBoundingClientRect()
@@ -209,6 +216,7 @@ async function verify() {
       return mark && sender.right <= mark.left && mark.right <= time.left && mark.top < time.bottom &&
         time.top < mark.bottom && mark.bottom <= title.top && sender.left === title.left
     })()`)
+    if (width === 'minimum') assert.equal(await run("document.querySelector('.message-panel').offsetWidth"), 270)
     await click(shortcut)
     await wait("document.querySelector('.message-row strong')?.textContent === '보낸 공문'")
     assert.deepEqual(await listLayout(), inboxLayout, 'Stable mailbox positions at ' + width + ' list width')
@@ -233,6 +241,7 @@ async function verify() {
   await heading('받은 공문 140')
   win.webContents.reload()
   await until(() => !win.webContents.isLoading() && run("!!document.querySelector('[aria-controls=hub-mail-navigation]')"), 'reload')
+  await click('.messenger-account-form .secondary')
   await click('[aria-controls=hub-mail-navigation]')
   await click(shortcut)
   await wait("document.querySelectorAll('.mail-folder-select option').length === 2 && document.querySelectorAll('.message-row').length === 1 && document.querySelector('.message-row strong').textContent === '보낸 공문'")
@@ -241,6 +250,60 @@ async function verify() {
   await nav('보낸 쪽지')
   await row('보낸 공문')
   await heading('보낸 공문')
+  await click('.message-resend')
+  const composer = await until(() => BrowserWindow.getAllWindows().find(w => w !== win && w.webContents.getURL().includes('compose')), 'resend window')
+  const draft = script => composer.webContents.executeJavaScript(script)
+  await until(() => draft("document.querySelector('.tiptap')?.textContent === '보낸 본문'"), 'editable original body')
+  assert.equal(await draft("document.querySelector('.compose-title-field input').value"), '보낸 공문')
+  assert.deepEqual(await draft("Array.from(document.querySelectorAll('.compose-recipient-chips button'), b => b.textContent)"), ['교사 가','교사 나'])
+  const closed = once(composer,'closed')
+  composer.close()
+  await closed
+  await nav('받은 쪽지')
+  await click(shortcut)
+  await click('.mail-folder-select button')
+  await wait("document.querySelector('.archive-manager') && document.querySelectorAll('[role=dialog]:has(.archive-manager, .archive-editor)').length === 1")
+  const originalZoom = win.webContents.getZoomFactor()
+  win.webContents.setZoomFactor(originalZoom * await run('innerWidth') / 580)
+  await wait("matchMedia('(max-width: 660px)').matches && !document.querySelector('.archive-editor').getClientRects().length")
+  await click('.archive-row-edit[aria-label="중요 수정"]')
+  await wait("document.querySelector('.archive-back').getClientRects().length && !document.querySelector('.archive-sidebar').getClientRects().length")
+  await click('.archive-back')
+  win.webContents.setZoomFactor(originalZoom)
+  await wait("document.querySelector('.archive-sidebar').getClientRects().length && document.querySelector('.archive-editor').getClientRects().length")
+  await click('.archive-row-edit[aria-label="중요 수정"]')
+  await wait("document.activeElement === document.querySelector('.archive-editor input') && document.activeElement.selectionEnd === 2")
+  assert.equal(await run("document.querySelector('.archive-editor [type=submit]').disabled"),true)
+  assert.equal(await run("!!document.querySelector('.archive-remove')"),false)
+  await type(nameInput, '주요 공문')
+  await submit()
+  await wait("document.querySelector('.mail-folder-select option')?.textContent === '주요 공문'")
+  await click('.archive-manager-tools button')
+  await type(nameInput,'연수 자료')
+  await click('.archive-appearance [aria-label="달력"]')
+  await click('.archive-appearance [aria-label="초록"]')
+  await submit()
+  await wait("document.querySelectorAll('.archive-row-edit').length === 3")
+  await click('.archive-list-head button')
+  await click('[title="연수 자료 위로 이동"]')
+  await wait("document.querySelectorAll('.archive-row-edit')[1].textContent.includes('연수 자료')")
+  await click('.archive-row-edit[aria-label="연수 자료 수정"]')
+  assert.equal(await run("document.querySelector('.archive-appearance [aria-label=초록]').getAttribute('aria-pressed')"),'true')
+  assert.equal(await run("document.querySelector('.archive-appearance [aria-label=달력]').getAttribute('aria-pressed')"),'true')
+  await click('.archive-remove')
+  await submit()
+  await wait("document.querySelectorAll('.archive-row-edit').length === 2")
+  await click('.archive-row-edit[aria-label="학년 업무 수정"]')
+  await click('.archive-remove')
+  await wait("document.activeElement?.textContent === '돌아가기'")
+  await click('.archive-editor .secondary')
+  await wait("document.activeElement === document.querySelector('.archive-editor input')")
+  await click('.archive-remove')
+  await submit()
+  await wait("document.querySelectorAll('.mail-folder-select option').length === 1")
+  await click('.modal:has(.archive-manager) .modal-head button')
+  await nav('받은 쪽지')
+  await row('받은 공문 140')
   const result = await run(`(async () => {
     const api = window.coolcalendar, connection = await api.school.connection()
     const scope = JSON.stringify([(await api.getSnapshot()).config.messageStateDbId,connection.serverUrl,connection.username.toLowerCase()])

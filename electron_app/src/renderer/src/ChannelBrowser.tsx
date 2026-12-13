@@ -1,13 +1,14 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type RefObject, type FormEvent } from 'react'
 import type { SchoolChannel } from '../../shared/school'
 import { Modal } from './components'
 import { schoolError, type SchoolState } from './school-hooks'
 import { WorkIcon } from './work-icons'
 
-export function ChannelBrowser({ school, onOpen }: { school: SchoolState; onOpen: (id: string) => void }): React.JSX.Element {
-  const [channels, setChannels] = useState<SchoolChannel[]>([]), [query, setQuery] = useState(''), [filter, setFilter] = useState<'all' | 'joined' | 'archived'>('all')
+export function ChannelBrowser({ school, onOpen, searchInput }: { searchInput: RefObject<HTMLInputElement | null>; school: SchoolState; onOpen: (id: string) => void }): React.JSX.Element {
+  const [channels, setChannels] = useState<SchoolChannel[]>([]), [query, setQuery] = useState(''), [filter, setFilter] = useState<'all' | 'available' | 'joined' | 'archived'>('all')
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(''), [error, setError] = useState(''), [retry, setRetry] = useState(0)
-  const [locked,setLocked]=useState<SchoolChannel|null>(null), [password,setPassword]=useState('')
+  const [preview, setPreview] = useState<SchoolChannel | null>(null), [password, setPassword] = useState('')
+  const [joinError, setJoinError] = useState('')
   useEffect(() => {
     let active = true
     if (!school.data?.capabilities?.channelOrganization) { setLoading(false); return }
@@ -15,24 +16,93 @@ export function ChannelBrowser({ school, onOpen }: { school: SchoolState; onOpen
     void window.coolcalendar.school.request<{ channels: SchoolChannel[] }>('browse-channels').then(result => { if (active) { setChannels(result.channels); setError('') } }).catch(reason => { if (active) setError(schoolError(reason)) }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [school.data, retry])
-  async function join(channel: SchoolChannel, entryPassword?: string): Promise<void> {
-    if (busy) return
-    if(channel.passwordProtected && entryPassword===undefined){setLocked(channel);setPassword('');setError('');return}
-    setBusy(channel.id); setError('')
-    try { await window.coolcalendar.school.request('join-channel', { channelId: channel.id, password: entryPassword }); setLocked(null);setPassword('');await school.refresh(); onOpen(channel.id) }
-    catch (reason) { setError(schoolError(reason)) } finally { setBusy('') }
+  function selectChannel(channel: SchoolChannel): void {
+    if (channel.joined) { onOpen(channel.id); return }
+    setPassword('')
+    setJoinError('')
+    setPreview(channel)
   }
-  const visible = channels.filter(channel => !channel.direct && (filter === 'archived' ? channel.archived : !channel.archived && (filter === 'all' || channel.joined)) && `${channel.name} ${channel.description}`.toLocaleLowerCase('ko').includes(query.trim().toLocaleLowerCase('ko')))
-  return <div className="channel-browser hub-page"><div className="hub-page-title"><div><span className="eyebrow">필요한 대화에 함께하세요</span><h1>채널 찾아보기</h1><p>공개 채널에 참여하면 왼쪽 목록에 추가됩니다. 비공개 채널은 초대받은 곳만 보입니다.</p></div></div>
+  async function join(channel: SchoolChannel): Promise<void> {
+    if (busy || channel.archived || !school.online) return
+    setBusy(channel.id); setJoinError('')
+    try {
+      await window.coolcalendar.school.request('join-channel', { channelId: channel.id, password: channel.passwordProtected ? password : undefined })
+      await school.refresh()
+      setPreview(null); setPassword('')
+      onOpen(channel.id)
+    } catch (reason) { setJoinError(schoolError(reason)) }
+    finally { setBusy('') }
+  }
+  const term = query.trim().toLocaleLowerCase('ko')
+  function updateQuery(value: string): void {
+    if (!term && value.trim()) setFilter('all')
+    setQuery(value)
+  }
+  const matches = channels.filter(channel => !channel.direct && !channel.announcements &&
+    `${channel.name} ${channel.description}`.toLocaleLowerCase('ko').includes(term))
+  const active = matches.filter(channel => !channel.archived)
+  const options = [
+    { id: 'all', label: '전체', empty: '표시할 채널이 없습니다', items: active },
+    { id: 'available', label: '참여 가능', empty: '새로 참여할 채널이 없습니다', items: active.filter(channel => !channel.joined) },
+    { id: 'joined', label: '참여 중', empty: '참여 중인 채널이 없습니다', items: active.filter(channel => channel.joined) },
+    ...(school.data?.capabilities?.channelManagement
+      ? [{ id: 'archived' as const, label: '보관됨', empty: '보관된 채널이 없습니다', items: matches.filter(channel => channel.archived) }] : [])
+  ] as const
+  const selected = options.find(option => option.id === filter) ?? options[0]
+  const visible = [...selected.items].sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }))
+  return <div className="channel-browser hub-page"><div className="directory-layout">
+    <header className="directory-heading"><h1>학교 채널 찾기</h1></header>
     {!school.data?.capabilities?.channelOrganization ? <p className="work-alert">학교 서버를 업데이트하면 채널 참여와 즐겨찾기를 사용할 수 있습니다.</p> : <>
-      <div className="channel-browser-controls"><label className="work-search"><WorkIcon name="search" size={18} /><input aria-label="채널 검색" placeholder="채널 이름이나 소개 검색" value={query} onChange={event => setQuery(event.target.value)} /></label><select aria-label="채널 목록 필터" value={filter} onChange={event => setFilter(event.target.value as typeof filter)}><option value="all">찾을 수 있는 채널</option><option value="joined">참여 중인 채널</option>{school.data?.capabilities?.channelManagement&&<option value="archived">보관된 채널</option>}</select></div>
-      {error && !locked && <div className="work-alert" role="alert">{error}<button className="button secondary small" onClick={() => setRetry(value => value + 1)}>다시 불러오기</button></div>}
+      <div className="channel-discovery-controls">
+        <div className="work-search directory-query">
+          <WorkIcon name="search" size={17}/>
+          <input ref={searchInput} aria-label="채널 검색" placeholder="채널 이름이나 소개 검색" value={query} onChange={event => updateQuery(event.target.value)}/>
+          {query && <button type="button" aria-label="검색어 지우기" onClick={() => { setQuery(''); searchInput.current?.focus() }}><WorkIcon name="close" size={15}/></button>}
+        </div>
+        <div className="directory-filters" role="tablist" aria-label="채널 목록">
+          {options.map((option, index) => <button key={option.id} id={`directory-tab-${option.id}`} role="tab" type="button"
+            aria-selected={selected.id === option.id} tabIndex={selected.id === option.id ? 0 : -1} aria-controls="directory-results"
+            onKeyDown={event => {
+              const next = { ArrowRight: (index + 1) % options.length, ArrowLeft: (index + options.length - 1) % options.length, Home: 0, End: options.length - 1 }[event.key]
+              if (next === undefined) return
+              event.preventDefault()
+              setFilter(options[next].id)
+              document.getElementById(`directory-tab-${options[next].id}`)?.focus()
+            }}
+            onClick={() => setFilter(option.id)}>{option.label}<span>{option.items.length}</span></button>)}
+        </div>
+      </div>
+      {error && !preview && <div className="work-alert" role="alert">{error}<button className="button secondary small" onClick={() => setRetry(value => value + 1)}>다시 불러오기</button></div>}
       {loading && !channels.length && <p role="status">채널을 불러오는 중…</p>}
-      <div className="channel-directory">{visible.map(channel => <article key={channel.id}><span className="directory-channel-symbol"><WorkIcon name={channel.visibility === 'school' ? 'hash' : 'lock'} size={23} /></span><div><h2>{channel.name}{channel.starred && <WorkIcon name="star" size={14} />}</h2><p>{channel.description || '소개가 없는 채널입니다.'}</p><small>{channel.visibility === 'school' ? '공개' : '비공개'} {channel.passwordProtected && '· 비밀번호 필요'} · {channel.memberIds.length}명 {channel.joined && '· 참여 중'}</small></div><button className={`button ${channel.joined ? 'secondary' : 'primary'} small`} disabled={Boolean(busy) || !school.online} onClick={() => channel.joined ? onOpen(channel.id) : void join(channel)}>{busy === channel.id ? '참여 중…' : channel.joined ? '열기' : '참여하기'}</button></article>)}</div>
-      {!loading && !visible.length && <div className="hub-quiet"><h3>일치하는 채널이 없습니다</h3><p>검색어나 목록 필터를 바꿔 보세요.</p></div>}
-      {locked && <Modal title="채널 참여" subtitle={locked.name} size="small" onClose={()=>{if(!busy){setLocked(null);setPassword('');setError('')}}}><form className="work-form" onSubmit={e=>{e.preventDefault();void join(locked,password)}}><label>참여 비밀번호<input data-autofocus type="password" autoComplete="off" required maxLength={128} value={password} onChange={e=>setPassword(e.target.value)}/></label>{error && <p className="work-form-error" role="alert">{error}</p>}<button className="button primary" disabled={Boolean(busy)||!school.online}>참여하기</button></form></Modal>}
+      <section className="discovery-section" role="tabpanel" id="directory-results" aria-labelledby={`directory-tab-${selected.id}`}>
+        {visible.length > 0 && <div className="channel-directory">{visible.map(channel => <article key={channel.id}>
+          <span className={`directory-channel-symbol ${channel.visibility === 'school' ? 'public' : ''}`} title={channel.visibility === 'school' ? '공개 채널' : '비공개 채널'}>
+            <WorkIcon name={channel.visibility === 'school' ? 'hash' : 'lock'} size={18}/>
+          </span>
+          <div className="directory-channel-info">
+            <h3><button type="button" className="directory-open" aria-label={`${channel.name} ${channel.joined ? '열기' : '미리보기'}`}
+              disabled={Boolean(busy) || !school.online} onClick={() => selectChannel(channel)}>{channel.name}</button>
+              {channel.starred && <span aria-label="즐겨찾기"><WorkIcon name="star" size={14}/></span>}
+              {selected.id === 'all' && !channel.joined && <small className="directory-available-label">참여 가능</small>}</h3>
+            {channel.description && <p>{channel.description}</p>}
+          </div>
+          <small className="directory-channel-meta">{channel.visibility === 'school' ? '공개' : '비공개'} · {channel.memberIds.length}명{channel.passwordProtected && ' · 비밀번호 필요'}<WorkIcon name="chevronRight" size={15}/></small>
+        </article>)}</div>}
+      {!loading && !error && !visible.length && <div className="hub-quiet" role="status"><h3>{term ? '검색 결과가 없습니다' : selected.empty}</h3>{term && <p>다른 채널 이름이나 소개로 검색해 보세요.</p>}</div>}
+      </section>
+      {preview && <Modal title={preview.name} subtitle={`${preview.visibility === 'school' ? '공개' : '비공개'} 채널 · ${preview.memberIds.length}명`} size="small"
+        onClose={() => { if (!busy) { setPreview(null); setPassword('') } }}>
+        <form className="work-form" onSubmit={event => { event.preventDefault(); void join(preview) }}>
+          {preview.description && <p className="directory-preview-description">{preview.description}</p>}
+          {preview.archived ? <p>보관된 채널입니다.</p> : <>
+            {preview.passwordProtected && <label>참여 비밀번호<input type="password" data-autofocus autoComplete="off" required maxLength={128} value={password} onChange={event => setPassword(event.target.value)}/></label>}
+            {joinError && <p className="work-form-error" role="alert">{joinError}</p>}
+            <footer className="work-form-actions"><button type="submit" className="button primary" disabled={Boolean(busy) || !school.online}>{busy ? '참여 중…' : '채널 참여'}</button></footer>
+          </>}
+        </form>
+      </Modal>}
     </>}
-  </div>
+  </div></div>
 }
 
 export function ChannelInvite({ channel, school, onClose }: { channel: SchoolChannel; school: SchoolState; onClose: () => void }): React.JSX.Element {

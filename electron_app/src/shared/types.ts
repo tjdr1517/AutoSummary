@@ -24,6 +24,7 @@ export interface MessageRichContent {
 }
 
 export interface MessageReceipt {
+  cc?: boolean
   memberKey: number
   recipient: string
   received: boolean
@@ -84,7 +85,16 @@ export function messageArchiveScope(dbId: string, connection?: { authenticated: 
   if (!dbId || !connection?.authenticated) return dbId
   return JSON.stringify([dbId, connection.serverUrl, connection.username.trim().toLowerCase()])
 }
+export type ArchiveIcon = 'star' | 'archive' | 'bookmark' | 'calendar' | 'tasks' | 'mail'
+export type ArchiveColor = 'blue' | 'purple' | 'green' | 'orange' | 'red' | 'gray'
+export type ArchiveFolderChange =
+  | { action: 'create'; name: string; icon: ArchiveIcon; color: ArchiveColor }
+  | { action: 'edit'; id: string; previousName: string; previousIcon: ArchiveIcon | null; previousColor: ArchiveColor | null; name: string; icon: ArchiveIcon; color: ArchiveColor }
+  | { action: 'delete'; id: string; previousName: string }
+  | { action: 'order'; previous: string[]; ids: string[] }
 export interface MessageArchiveFolder {
+  icon?: ArchiveIcon
+  color?: ArchiveColor
   id: string
   name: string
   items: { key: number; direction: MessageDirection; sequence: number; ref?: string }[]
@@ -249,7 +259,64 @@ export interface MessengerLoginInput extends MessengerAccount {
   remember: boolean
 }
 
+export interface SentCopy {
+  id: number
+  key: number
+  memoId: number | null
+  title: string
+  sentAt: string
+  scheduledFor: string
+  recalled: boolean
+  recipient: string
+  total: number
+  read: number
+}
+
+export interface SentCopyDetail extends SentCopy {
+  body: string
+  rich: MessageRichContent
+  files: { name: string; size: number }[]
+  members: { name: string; readAt: string | null }[]
+}
+
+export type SentCopyRequest =
+  | { action: 'list'; before?: number; memoId?: number }
+  | { action: 'open' | 'remove'; id: number }
+
+export interface SentCopyResult { items: SentCopy[]; more: boolean; detail?: SentCopyDetail }
+
+export interface DeliverySummary {
+  checkedAt: number
+  managed: boolean
+  localOnly: number
+  nativeOnly: number
+  unconfirmed: number
+  pending: number
+  stalled: number
+}
+
+export type DeliveryStage = 'received' | 'local' | 'official' | 'read' | 'wait' | 'error'
+  | 'prepare' | 'reserved' | 'submitted' | 'failed' | 'unknown' | 'accepted' | 'sent'
+  | 'receipt' | 'confirmed' | 'duplicate' | 'unmatched' | 'invalidReceipt' | 'early' | 'readWritten'
+  | 'invalidMemo' | 'invalidAck' | 'ackError' | 'audit' | 'copyError'
+
+export interface DeliveryEvent {
+  at: number
+  stage: DeliveryStage
+  key?: number
+  memoId?: number
+  member?: number
+  count?: number
+}
+
+export interface DeliveryReport extends DeliverySummary {
+  events: DeliveryEvent[]
+  discrepancies: { side: 'local' | 'official' | 'sent'; key: number; memoId: number }[]
+}
+
 export interface MessengerDirectory {
+  delivery?: DeliverySummary
+  deliveryCheckFailed?: boolean
   incomingMemoError?: string
   hasSavedPassword?: boolean
   account?: MessengerAccount
@@ -321,6 +388,7 @@ export interface MessageEmoticonPack { id: string; label: string; cover: string 
 export interface MessageEmoticon { id: string; label: string; dataUrl: string }
 
 export interface SendMessageInput {
+  acknowledgeMissingFiles?: boolean
   scheduledFor?: string
   richBody?: import('./school').RichNode
   attachmentIds?: string[]
@@ -380,8 +448,11 @@ export interface CoolCalendarApi {
   getOverlaySnapshot: () => Promise<OverlaySnapshot>
   refresh: () => Promise<AppSnapshot>
   getMessagePage: (request: MessagePageRequest) => Promise<MessagePage>
+  checkDelivery: () => Promise<DeliveryReport>
+  sentCopies: (scope: string, request: SentCopyRequest) => Promise<SentCopyResult>
   getMessageArchives: (scope: string) => Promise<MessageArchiveFolder[]>
   getArchivedMailboxes: () => Promise<{id:string; label:string}[]>
+  updateArchiveFolder: (scope: string, change: ArchiveFolderChange) => Promise<MessageArchiveFolder[]>
   saveMessageArchives: (scope: string, key: number, direction: MessageDirection, selection: MessageArchiveSelection) => Promise<MessageArchiveFolder[]>
   getSurveyMessages: () => Promise<Message[]>
   saveConfig: (patch: Partial<AppConfig>) => Promise<RendererConfig>

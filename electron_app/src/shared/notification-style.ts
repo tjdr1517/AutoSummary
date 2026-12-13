@@ -54,7 +54,7 @@ export interface PopupContent { title: string; body: string; kind: NotificationE
 
 export function sampleNotification(kind: NotificationExample, preview: boolean): { title: string; body: string } {
   switch (kind) {
-    case 'memo': return preview ? { title: '새 쪽지 · 김선생', body: '회의 자료를 보내드립니다.' } : { title: '쿨메신저 새 쪽지', body: '새 쪽지가 도착했습니다.' }
+    case 'memo': return preview ? { title: '교무.zip 새 쪽지 · 김선생', body: '회의 자료를 보내드립니다.' } : { title: '교무.zip 새 쪽지', body: '새 쪽지가 도착했습니다.' }
     case 'task': return preview ? { title: '새 업무 배정 · 학년 협의회 준비', body: '새 업무가 등록되었습니다.' } : { title: '새 업무 배정', body: '클릭하여 확인하세요.' }
     case 'chat': return preview ? { title: '새 대화 · 교무부', body: '김선생 · 회의는 오후 3시에 시작합니다.' } : { title: '새 대화', body: '클릭하여 확인하세요.' }
     case 'announcement': return preview ? { title: '새 학교 공지', body: '다음 주 교직원 회의 안내' } : { title: '새 학교 공지', body: '클릭하여 확인하세요.' }

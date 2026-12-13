@@ -20,11 +20,21 @@
 .hub-navigation button.active, .hub-channel-list button.active { background: #ffffff16; color: #fff; box-shadow: none; font-weight: 650; }
 .hub-navigation button.unread { color: #fff; font-weight: 650; }
 .hub-channel-list { margin-top: 14px; padding-top: 12px; border-top: 1px solid #ffffff14; }
+.hub-sidebar .hub-channel-list { overflow: hidden; min-height: 128px; }
+.conversation-switch { display: flex; gap: 2px; padding: 3px; border-radius: 7px; background: #0003; }
+.conversation-switch button { flex: 1; justify-content: center; gap: 4px; min-height: 30px; padding: 3px; font-size: 13px; }
+.conversation-switch button[aria-pressed=true] { background: #514b60; color: white; font-weight: 650; }
+.conversation-tools { display: flex; align-items: center; gap: 5px; padding: 6px 1px; }
+.conversation-tools .channel-filter-wrap { flex: 1; min-width: 0; margin: 0; }
+.hub-channel-list .channel-directory-trigger { flex: 1; min-width: 0; gap: 8px; border: 1px solid #ffffff1c; font-size: 13px; }
+.hub-channel-list .conversation-tools .channel-group-create { margin: 0; }
+.hub-channel-list > .conversation-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #766989 transparent; }
+.conversation-list > button { width: 100%; }
 .hub-mail-navigation { display: flex; flex-direction: column; gap: 2px; margin: 0 0 4px 20px; padding-left: 10px; border-left: 1px solid #ffffff35; }
 .hub-mail-navigation[hidden] { display: none; }
 .hub-navigation .hub-mail-navigation button { min-height: 29px; padding: 4px 8px; font-size: 13px; }
 .hub-navigation .hub-mail-navigation button.selected { background: #ffffff12; color: #fff; font-weight: 650; }
-.hub-navigation:has(.hub-mail-navigation:not([hidden])) { max-height: 40vh; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #766989 transparent; }
+.hub-navigation:has(.hub-mail-navigation:not([hidden])) { max-height: min(65vh, 100vh - 280px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #766989 transparent; }
 .hub-sidebar > .hub-navigation:has(.hub-mail-navigation:not([hidden])) { flex-shrink: 1; min-height: 180px; }
 .hub-channels-head, .hub-channel-divider { font-size: 12px; color: #d0c7df; }
 .channel-filter-wrap { display: flex; align-items: center; gap: 8px; padding: 0 10px; margin-bottom: 10px; border: 1px solid #ffffff1c; border-radius: 5px; color: #b9b3c5; }
@@ -48,6 +58,8 @@
   flex: 1; min-width: 0; margin: 0; font: inherit;
 }
 .hub-channel-list .channel-group > button { padding-left: 24px; }
+.channel-group-channels > button { position: relative; }
+.sidebar-favorite-star { position: absolute; inset-inline-start: 6px; top: 50%; transform: translateY(-50%); line-height: 1; color: #f4cf82; font-size: .9em; font-style: normal; }
 .direct-sidebar-row { display: flex; align-items: center; min-width: 0; }
 .hub-channel-list .direct-sidebar-row > button:first-child { flex: 1; min-width: 0; padding-left: 24px; }
 .hub-channel-list .direct-hide-button { min-height: 26px; width: 26px; padding: 0; justify-content: center; }
@@ -119,8 +131,7 @@
 .hub-profile b { font-size: 14px; }
 .hub-manage, .desktop-alert-toggle { font-size: 12px; }
 .hub-account-actions button { min-height: 30px; }
-.hub-breadcrumb, .hub-connection, .hub-connection button { font-size: 12px; }
-.hub-topbar { min-height: 48px; }
+.hub-breadcrumb { font-size: 12px; }
 .channel-work-tabs { gap: 24px; padding: 0 24px; overflow-x: auto; }
 .channel-work-tabs button { min-height: 46px; font-size: 14px; white-space: nowrap; }
 .channel-work-tabs button.active { border-bottom-width: 3px; }
@@ -375,12 +386,10 @@
   .channel-with-thread.has-thread > .channel-main { display: none; }
   .thread-panel { flex: 1; width: auto; border-left: 0; box-shadow: none; }
   .hub-task-detail { width: calc(100% - 218px); }
-  .hub-connection .school-search-button { font-size: 12px; padding: 7px; }
 }
 @media (max-width: 800px) {
   .hub-sidebar { width: 190px; }
   .hub-task-detail { width: calc(100% - 190px); }
-  .hub-connection { font-size: 0; }
   .hub-page { padding: 20px; }
   .channel-work-tabs { gap: 16px; padding: 0 18px; }
 }

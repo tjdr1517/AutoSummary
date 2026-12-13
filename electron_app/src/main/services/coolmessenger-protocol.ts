@@ -11,13 +11,16 @@ import type { IncomingMemo, IncomingReceipt, MemberRow } from './messenger-db'
 import { parseJsonMemos } from './messenger-incoming-json'
 import iconv from 'iconv-lite'
 import { KISA_SEED_CBC } from 'kisa-seed'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { Socket } from 'node:net'
 import { deflateSync } from 'node:zlib'
 import { powerMonitor } from 'electron'
 import type {
   ContactPresence,
+  DeliveryEvent,
+  DeliveryReport,
+  SentCopyRequest,
   MarkReadResult,
   MessengerAccount,
   MessengerContact,
@@ -63,6 +66,7 @@ interface PendingRecall {
   timer: NodeJS.Timeout
 }
 
+class AcceptedButNotSaved extends Error {}
 class DefiniteSendFailure extends Error {
   constructor(message: string) {
     super(message)
@@ -266,6 +270,21 @@ class BufferReader {
     return seconds
   }
 
+  // A queued read report uses a UTF-16 sender-local key where an ordinary
+  // memo has a zero-terminated compressed byte string. Only consume a full
+  // numeric key with its empty title and the report type marker.
+  queuedReceiptKey(): number | undefined {
+    let end = this.offset
+    while (end + 1 < this.buffer.length && end - this.offset < 20) {
+      const digit = this.buffer.readUInt16LE(end)
+      if (digit < 48 || digit > 57) break
+      end += 2
+    }
+    if (end === this.offset || end + 5 > this.buffer.length ||
+        this.buffer.readUInt32LE(end) !== 0 || this.buffer[end + 4] !== 0xe4) return
+    return Number(this.wide())
+  }
+
   narrow(): string {
     const end = this.buffer.indexOf(0, this.offset)
     if (end < 0) throw new Error('수신 쪽지 본문이 잘렸습니다.')
@@ -288,22 +307,33 @@ class BufferReader {
   }
 }
 
+function validReceiptDate(value: string): boolean {
+  return /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}(?: \((?:[A-Za-z]{3}|[일월화수목금토])\))?$/.test(value)
+}
+
+type DeliveryBatch = { memos: IncomingMemo[]; receipts: IncomingReceipt[]; invalidReceipts: number }
+
 export function parseIncomingMemos(frame: Buffer, userKey: number): IncomingMemo[] {
-  if (frame.length < 20 || userKey <= 0) return []
+  return parseIncomingDelivery(frame, userKey).memos
+}
+
+export function parseIncomingDelivery(frame: Buffer, userKey: number): DeliveryBatch {
+  const batch: DeliveryBatch = { memos: [], receipts: [], invalidReceipts: 0 }
+  if (frame.length < 20 || userKey <= 0) return batch
   const command = frame.readInt32BE(0)
   const payload = frame.subarray(16)
   // A single-recipient binary frame starts with the recipient key.
   const liveJson = command === 9 || (command === 8 && payload.readUInt32BE(0) !== userKey)
   if (liveJson || command === 62 || (command === 10 && payload.readUInt32BE(0) !== userKey)) {
     const memos = parseJsonMemos(command, payload, userKey, outgoingDate())
-    if (memos) return memos
+    if (memos) return { ...batch, memos }
   }
   const reader = new BufferReader(payload)
   if (command === 8 || command === 9) {
-    if (frame.length <= 48) return [] // A routing notification can arrive without a memo body.
+    if (frame.length <= 48) return batch // A routing notification can arrive without a memo body.
     const recipientKeys = command === 9 ? reader.memberKeys() : [reader.u32()]
     const ccKeys = command === 9 ? reader.memberKeys() : []
-    if (!recipientKeys.includes(userKey) && !ccKeys.includes(userKey)) return []
+    if (!recipientKeys.includes(userKey) && !ccKeys.includes(userKey)) return batch
     const senderKey = reader.u32()
     const senderId = reader.wide()
     const senderName = reader.wide()
@@ -323,24 +353,25 @@ export function parseIncomingMemos(frame: Buffer, userKey: number): IncomingMemo
     const memoId = reader.i32()
     const seconds = deliveredAt || sentAt
     const date = seconds > 946684800 && seconds <= Date.now() / 1000 + 86400 ? new Date(seconds * 1000) : new Date()
-    return [{
+    batch.memos.push({
       senderKey, senderId, senderName, memoId, unread, receivedAt: outgoingDate(date),
       title, recipientKeys, ccKeys, richBody: compressed && !body.startsWith('{COMP}') ? `{COMP}${body}` : body,
       text: fields.length === 3 ? fields[0] : '', fileSessionId: fields.at(-2)!, filePath: fields.at(-1)!
-    }]
+    })
+    return batch
   }
-  if (command !== 10 || reader.u32() !== userKey) return []
+  if (command !== 10 || reader.u32() !== userKey) return batch
   const count = reader.u32()
-  if (count === 0) return []
+  if (count === 0) return batch
   if (count > Math.floor(reader.remaining() / 32)) throw new Error('대기 쪽지 개수가 올바르지 않습니다.')
   reader.u32()
-  const memos: IncomingMemo[] = []
   for (let index = 0; index < count; index++) {
     const senderKey = reader.u32()
     const fileSessionId = reader.wide()
     const filePath = reader.wide()
     const receivedAt = reader.wide()
-    const richBody = reader.narrow()
+    const queuedKey = reader.queuedReceiptKey()
+    const richBody = queuedKey === undefined ? reader.narrow() : ''
     const title = reader.wide()
     reader.u8()
     const unread = reader.i32()
@@ -353,37 +384,44 @@ export function parseIncomingMemos(frame: Buffer, userKey: number): IncomingMemo
     const directCount = Math.max(0, allKeys.length - ccCount)
     const memoId = reader.i32()
     reader.u32()
-    memos.push({ senderKey, senderId: '', senderName: '', fileSessionId, filePath, receivedAt,
+    if (queuedKey !== undefined) {
+      if (senderKey > 0 && queuedKey > 0 && queuedKey <= 0x7fffffff && memoId > 0 &&
+          !fileSessionId && !filePath && !title && unread === 0 && validReceiptDate(receivedAt) &&
+          ccCount === 0 && allKeys.length === 1 && allKeys[0] === userKey) {
+        batch.receipts.push({ memberKey: senderKey, memberId: '', memberName: '', localKey: queuedKey, queueId: memoId, receivedAt })
+      } else batch.invalidReceipts++
+      continue
+    }
+    batch.memos.push({ senderKey, senderId: '', senderName: '', fileSessionId, filePath, receivedAt,
       richBody, title, unread, memoId, text: '', recipientKeys: allKeys.slice(0, directCount), ccKeys: allKeys.slice(directCount) })
   }
+
   if (reader.remaining() !== 0) throw new Error('대기 쪽지의 길이가 올바르지 않습니다.')
-  return memos
+  return batch
 }
 
-function parseIncomingReceipt(payload: Buffer): IncomingReceipt | undefined {
-  // The server may forward the original routing key or strip it before delivery.
-  for (const offset of [4, 0]) {
-    if (payload.length <= offset + 16) continue
-    try {
-      const reader = new BufferReader(payload.subarray(offset))
-      const memberKey = reader.u32()
-      const memberId = reader.wide().trim()
-      const memberName = reader.wide().trim()
-      const memoId = reader.i32()
-      const unreadValue = reader.wide().trim()
-      const receivedAt = reader.wide().trim()
-      if (
-        Number.isInteger(memberKey) && memberKey > 0 &&
-        memberId.length > 0 && memberId.length <= 200 &&
-        memberName.length > 0 && memberName.length <= 200 &&
-        Number.isInteger(memoId) && memoId > 0 &&
-        /^\d+$/.test(unreadValue) &&
-        /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}(?: \([A-Za-z]{3}\))?$/.test(receivedAt)
-      ) return { memberKey, memberId, memberName, memoId, receivedAt }
-    } catch {
-      // Try the alternate forwarded-payload layout.
-    }
-  }
+function parseIncomingReceipt(payload: Buffer, userKey: number): IncomingReceipt | undefined {
+  if (payload.length <= 16 || userKey <= 0) return
+  // A forwarded packet begins with our own routing key. Starting at byte
+  // four unconditionally also parses bare packets, mistaking the first two
+  // UTF-16 characters of a user ID for a perfectly valid numeric member key.
+  const offset = payload.readUInt32BE(0) === userKey ? 4 : 0
+  try {
+    const reader = new BufferReader(payload.subarray(offset))
+    const memberKey = reader.u32()
+    const memberId = reader.wide().trim()
+    const memberName = reader.wide().trim()
+    const memoId = reader.i32()
+    const unreadValue = reader.wide().trim()
+    const receivedAt = reader.wide().trim()
+    if (
+      Number.isInteger(memberKey) && memberKey > 0 &&
+      memberId.length <= 200 && memberName.length <= 200 &&
+      Number.isInteger(memoId) && memoId > 0 &&
+      /^\d+$/.test(unreadValue) && Number.isSafeInteger(Number(unreadValue)) &&
+      validReceiptDate(receivedAt)
+    ) return { memberKey, memberId, memberName, memoId, receivedAt, localKey: Number(unreadValue) || undefined }
+  } catch { return undefined }
   return undefined
 }
 
@@ -496,7 +534,7 @@ export class CoolMessengerSession {
   private readonly surveyMutations = new Map<number, Promise<SurveyView>>()
   private surveyQueue: Promise<unknown> = Promise.resolve()
   private surveyPending?: { command:number; resolve:(data:Buffer)=>void; reject:(error:Error)=>void; timer:NodeJS.Timeout }
-  private readonly database = new MessengerDatabase()
+  private readonly database: MessengerDatabase
   private dbGeneration = 0
   private readonly readRequests = new Map<string, Promise<MarkReadResult>>()
   private mainSocket?: Socket
@@ -509,9 +547,11 @@ export class CoolMessengerSession {
   private statusLoaded = false
   private stopped = false
   private reconnectTimer?: NodeJS.Timeout
+  private lastInboundAt = 0
   private heartbeatTimer?: NodeJS.Timeout
   private statusTimer?: NodeJS.Timeout
   private directoryTimer?: NodeJS.Timeout
+  private lastSenderRefresh = 0
   private idleTimer?: NodeJS.Timeout
   private resumeTimer?: NodeJS.Timeout
   private awaySettings = { enabled: true, idleSeconds: 5 * 60 }
@@ -522,6 +562,11 @@ export class CoolMessengerSession {
   private readonly pendingSends = new Map<number, PendingSend>()
   private readonly pendingRecalls = new Map<number, PendingRecall>()
   private readonly sendRequests = new Map<string, Promise<SendMessageResult>>()
+  private readonly confirmedSendIds: string[] = []
+  private rememberConfirmation(id: string): void {
+    this.confirmedSendIds.push(id)
+    if (this.confirmedSendIds.length > 100) this.sendRequests.delete(this.confirmedSendIds.shift()!)
+  }
   private readonly recallRequests = new Map<string, Promise<RecallMessageResult>>()
   private readonly handleSuspend = (): void => {
     this.mainSocket?.destroy()
@@ -544,7 +589,80 @@ export class CoolMessengerSession {
     private readonly onReceipt: () => void,
     private readonly credentials?: MessengerCredentials,
     private readonly managedMailbox = false
-  ) {}
+  ) {
+    const account = this.account
+    const owner = account && createHash('sha256')
+      .update(JSON.stringify([account.host.toLowerCase(), account.officeId.toLowerCase()])).digest('hex')
+    this.database = new MessengerDatabase(true, owner)
+  }
+
+  private replaying = false
+  private retryTimer?: NodeJS.Timeout
+  // A short lock or a receipt arriving before the ACK should not cost the
+  // full idle polling interval. Coalesce retries across a burst of packets.
+  private retryLocalWrites(): void {
+    if (this.retryTimer || this.stopped) return
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined
+      void this.replayDelivery()
+    }, 1150)
+  }
+  private checking?: Promise<DeliveryReport>
+
+  private trace(path: string, event: Omit<DeliveryEvent, 'at'>): void {
+    if (!path || this.stopped) return
+    void this.database.run('logDelivery', path, { ...event, at: Date.now() }).catch(() => {
+      if (!this.stopped && path === this.dbPath) this.setIncomingMemoError('쪽지 진단 기록을 저장하지 못했습니다.')
+    })
+  }
+
+  async sentCopies(request: SentCopyRequest) {
+    if (!this.account || this.stopped) throw new Error('쪽지함에 먼저 로그인해 주세요.')
+    const generation = this.dbGeneration
+    const result = await this.database.run('sentCopies', request, this.dbPath)
+    this.assertDatabase(generation)
+    return result
+  }
+
+  async checkDelivery(): Promise<DeliveryReport> {
+    if (!this.dbPath || !this.credentials || this.stopped) throw new Error('쪽지함에 먼저 로그인해 주세요.')
+    const generation = this.dbGeneration
+    if (this.checking) {
+      const report = await this.checking
+      this.assertDatabase(generation)
+      return report
+    }
+    const request = this.database.run('checkDelivery', this.dbPath, this.managedMailbox, true)
+    this.checking = request
+    try {
+      const report = await request
+      this.assertDatabase(generation)
+      const { events, discrepancies, ...delivery } = report
+      this.directory = { ...this.directory, delivery, deliveryCheckFailed: false }
+      this.publish()
+      return report
+    } catch {
+      if (generation === this.dbGeneration && !this.stopped) {
+        this.directory = { ...this.directory, deliveryCheckFailed: true }
+        this.publish()
+      }
+      throw new Error('쪽지함 대조에 실패했습니다. 잠시 후 다시 확인해 주세요.')
+    } finally {
+      if (this.checking === request) this.checking = undefined
+    }
+  }
+
+  // Startup and idle retries process pending writes only. A full mailbox
+  // comparison is requested explicitly from the diagnostics dialog.
+  private async replayDelivery(): Promise<void> {
+    if (!this.dbPath || this.stopped || this.replaying) return
+    this.replaying = true
+    const generation = this.dbGeneration
+    try {
+      if (await this.database.run('replayDelivery', this.dbPath) && generation === this.dbGeneration && !this.stopped) this.onReceipt()
+    } catch { if (!this.stopped) this.setIncomingMemoError('쪽지 저장 대기열을 확인하지 못했습니다. 자동으로 다시 시도합니다.') }
+    finally { this.replaying = false }
+  }
 
   start(): void {
     if (!this.credentials) return
@@ -553,7 +671,8 @@ export class CoolMessengerSession {
     this.updateIdlePresence()
     this.connectMain()
     this.directoryTimer = setInterval(() => void this.syncDirectory(), 30 * 60 * 1000)
-    this.idleTimer = setInterval(() => this.updateIdlePresence(), 5000)
+    void this.replayDelivery()
+    this.idleTimer = setInterval(() => { this.updateIdlePresence(); void this.replayDelivery() }, 5000)
     powerMonitor.on('suspend', this.handleSuspend)
     powerMonitor.on('resume', this.handleResume)
     powerMonitor.on('unlock-screen', this.handleResume)
@@ -564,6 +683,7 @@ export class CoolMessengerSession {
     this.stopped = true
     this.dbGeneration++
     this.database.dispose()
+    if (this.retryTimer) clearTimeout(this.retryTimer)
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     if (this.statusTimer) clearInterval(this.statusTimer)
@@ -586,7 +706,12 @@ export class CoolMessengerSession {
     if (this.dbPath === dbPath) return
     this.dbGeneration++
     this.dbPath = dbPath
+    this.checking = undefined
+    this.directory = { ...this.directory, delivery: undefined, deliveryCheckFailed: false }
+    this.sendRequests.clear()
+    this.confirmedSendIds.length = 0
     this.setIncomingMemoError('')
+    this.publish()
   }
 
   getSnapshot(): MessengerDirectory {
@@ -772,6 +897,12 @@ export class CoolMessengerSession {
     if (!socket || socket.destroyed || !userKey) throw new Error('쿨메신저 서버에 연결되어 있지 않습니다.')
     const member = await this.readCurrentMember(dbPath, userKey)
     this.assertDatabase(generation)
+    // The native client can read the message while login or directory lookup
+    // is pending. Revalidate the receipt token immediately before writing.
+    const current = await this.database.run('readReceiptRow', dbPath, messageKey)
+    this.assertDatabase(generation)
+    if (current.MemoID !== row.MemoID || current.SenderKey !== row.SenderKey) throw new Error('쪽지가 변경되었습니다. 목록을 새로고침해 주세요.')
+    if (current.IsUnRead === 0) return { marked: false, alreadyRead: true }
     if (this.mainSocket !== socket || socket.destroyed || this.currentUserKey !== userKey) throw new Error('쿨메신저 연결이 변경되었습니다. 다시 시도해 주세요.')
     const payload = Buffer.concat([
       uint32(senderKey(row.SenderKey)),
@@ -779,15 +910,15 @@ export class CoolMessengerSession {
       wideString(member.MemberID),
       wideString(member.MemberName),
       int32(row.MemoID),
-      wideString(String(row.IsUnRead)),
+      wideString(String(current.IsUnRead)),
       wideString(receiptTimestamp())
     ])
     await new Promise<void>((resolve, reject) => {
-      socket.write(encryptedFrame(11, payload), (error) => error ? reject(error) : setTimeout(resolve, 500))
+      socket.write(encryptedFrame(11, payload), (error) => error ? reject(error) : resolve())
     })
     // Persist to the source DB even if the selected DB changes after the receipt
     // has been sent; never mark a same-numbered message in the new DB as read.
-    await this.database.run('setLocallyRead', dbPath, row)
+    await this.database.run('setLocallyRead', dbPath, current)
     this.assertDatabase(generation)
     return { marked: true, alreadyRead: false }
   }
@@ -799,15 +930,23 @@ export class CoolMessengerSession {
     }
     const existing = this.sendRequests.get(clientSendId)
     if (existing) return existing
-    const request = this.performSendMessage(input, undefined, onProgress).catch(error => {
-      if (!String(error?.message || error).includes('발송 결과 확인 필요:') && this.sendRequests.get(clientSendId) === request) this.sendRequests.delete(clientSendId)
+    const path = this.dbPath
+    const generation = this.dbGeneration
+    this.trace(path, { stage: 'prepare', count: input.recipientKeys?.length })
+    const request = this.performSendMessage(input, undefined, onProgress).then(result => {
+      // Never evict an in-flight or uncertain request just because 100 newer
+      // drafts have been submitted. Only confirmed sends enter the rolling cache.
+      if (generation !== this.dbGeneration) return result
+      this.rememberConfirmation(clientSendId)
+      return result
+    }, error => {
+      if (!String(error?.message || error).includes('발송 결과 확인 필요:') && this.sendRequests.get(clientSendId) === request) {
+        this.sendRequests.delete(clientSendId)
+        if (!(error instanceof DefiniteSendFailure)) this.trace(path, { stage: 'failed' })
+      }
       throw error
     })
     this.sendRequests.set(clientSendId, request)
-    if (this.sendRequests.size > 100) {
-      const oldest = this.sendRequests.keys().next().value
-      if (oldest && oldest !== clientSendId) this.sendRequests.delete(oldest)
-    }
     return request
   }
 
@@ -839,6 +978,7 @@ export class CoolMessengerSession {
     if (!socket || socket.destroyed) throw new Error('쿨메신저 서버에 연결되어 있지 않습니다.')
     this.assertDatabase(generation)
     await this.sendRecall(socket, row.MemoID, row.receiverKeys)
+    await this.database.run('recallCopy', dbPath, row.MemoID).catch(() => this.trace(dbPath, { stage: 'copyError', memoId: row.MemoID }))
     return { recalled: true, alreadyRecalled: false, memoId: row.MemoID, recalledAt: new Date().toISOString() }
   }
 
@@ -890,9 +1030,11 @@ export class CoolMessengerSession {
 
     const userKey = this.currentUserKey
     const sender = await this.readCurrentMember(dbPath, userKey)
-    const recipients = await Promise.all(recipientKeys.map((recipientKey) => this.database.run('readMember', dbPath, recipientKey, this.managedMailbox)))
+    const names = new Map(this.directoryData.contacts.map(contact => [contact.key, contact.name]))
+    const recipients = await Promise.all(recipientKeys.map(key =>
+      this.database.run('readMember', dbPath, key, this.managedMailbox, names.get(key))))
     this.assertDatabase(generation)
-    const richHtml = surveyId ? `<div>${escapeMessageHtml(body)}</div><div id="CoolMessengerSurveyID" style="display:none" class="${surveyId}"></div>` : input.richBody ? messageDocumentHtml(input.richBody, messageImage) : undefined
+    const richHtml = surveyId ? `<div>${escapeMessageHtml(body)}</div><div id="CoolMessengerSurveyID" style="display:none" class="${surveyId}"></div>` : input.richBody ? messageDocumentHtml(input.richBody, messageImage, body) : undefined
     const files = await messageAttachments(input.attachmentIds, input.attachmentNames)
     const compressedBody = compressedMessageBody(body, richHtml)
     const assertActive = (): void => {
@@ -905,7 +1047,9 @@ export class CoolMessengerSession {
     }
     const attachment = files.length ? await uploadMessageFiles(this.credentials!.host, sender, recipients, files, assertActive, onProgress) : { sessionId: '', filePath: '' }
     assertActive()
-    const messageKey = await this.database.run('reserveOutgoingMessage', dbPath, recipients, title, body, compressedBody, outgoingDate(), attachment, input.scheduledFor ? outgoingDate(new Date(input.scheduledFor)) : '')
+    const copyToken = randomUUID()
+    const messageKey = await this.database.run('reserveOutgoingMessage', dbPath, recipients, title, body, compressedBody, outgoingDate(), { ...attachment, copyToken }, input.scheduledFor ? outgoingDate(new Date(input.scheduledFor)) : '')
+    this.trace(dbPath, { stage: 'reserved', key: messageKey, count: recipientKeys.length })
     let frame: Buffer
     try {
       this.assertDatabase(generation)
@@ -938,36 +1082,55 @@ export class CoolMessengerSession {
         delay
       ]), 1)
     } catch (error) {
-      await this.discardDefinitelyFailedOutgoing(dbPath, messageKey)
+      await this.discardDefinitelyFailedOutgoing(dbPath, messageKey, copyToken)
       throw error
     }
 
-    let memoId: number
+    const confirmed = (memoId: number): SendMessageResult => ({
+      sent: true, memoId, recipientCount: recipientKeys.length, sentAt: new Date().toISOString(),
+      ...(input.scheduledFor && { scheduledFor: input.scheduledFor })
+    })
     try {
-      memoId = await this.sendPacketAndWaitForAck(socket, dbPath, messageKey, frame)
+      return confirmed(await this.sendPacketAndWaitForAck(socket, dbPath, messageKey, copyToken, frame, memoId => {
+        if (generation !== this.dbGeneration || this.stopped) return
+        // A timeout already rejected the caller's promise. Future checks of
+        // the same request must see the eventual result without sending again.
+        const id = input.clientSendId.trim()
+        if (!surveyId && this.sendRequests.has(id)) {
+          this.sendRequests.set(id, Promise.resolve(confirmed(memoId)))
+          this.rememberConfirmation(id)
+        }
+        this.onReceipt()
+      }))
     } catch (error) {
       if (error instanceof DefiniteSendFailure) {
-        await this.discardDefinitelyFailedOutgoing(dbPath, messageKey)
+        this.trace(dbPath, { stage: 'failed', key: messageKey })
+        await this.discardDefinitelyFailedOutgoing(dbPath, messageKey, copyToken)
         throw error
       }
-      throw new Error(`발송 결과 확인 필요: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    return { sent: true, memoId, recipientCount: recipientKeys.length, sentAt: new Date().toISOString(), ...(input.scheduledFor && { scheduledFor: input.scheduledFor }) }
-  }
-
-  private async saveSendAck(dbPath: string, messageKey: number, memoId: number): Promise<void> {
-    try {
-      if (!await this.database.run('setOutgoingMemoId', dbPath, messageKey, memoId)) {
-        console.warn(`[CoolMessenger] 서버 발송은 성공했지만 로컬 MemoID를 확인하지 못했습니다. messageKey=${messageKey}, memoId=${memoId}`)
-      }
-    } catch (error) {
-      console.warn(`[CoolMessenger] 서버 발송은 성공했지만 로컬 MemoID 저장에 실패했습니다. messageKey=${messageKey}, memoId=${memoId}`, error)
+      if (!(error instanceof AcceptedButNotSaved)) this.trace(dbPath, { stage: 'unknown', key: messageKey })
+      if (generation === this.dbGeneration && !this.stopped) this.onReceipt()
+      throw new Error(`발송 결과 확인 필요: PC 기록 #${messageKey} · ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
-  private async discardDefinitelyFailedOutgoing(dbPath: string, messageKey: number): Promise<void> {
+  private async saveSendAck(dbPath: string, messageKey: number, memoId: number, copyToken: string): Promise<void> {
+    // Only retry persistence after worker interruption. The server already
+    // accepted the message and the outgoing packet must never be replayed.
+    const save = () => this.database.run('setOutgoingMemoId', dbPath, messageKey, memoId, copyToken)
+    const saved = await save().catch(async error => {
+      if (this.stopped || !/locked|busy|작업이 중단/.test(String(error))) return false
+      return save().catch(() => false)
+    })
+    if (!saved) {
+      this.trace(dbPath, { stage: 'ackError', key: messageKey, memoId })
+      throw new AcceptedButNotSaved(`서버 접수 번호 #${memoId}를 이 PC에 반영하지 못했습니다. 다시 보내지 마세요.`)
+    }
+  }
+
+  private async discardDefinitelyFailedOutgoing(dbPath: string, messageKey: number, copyToken: string): Promise<void> {
     try {
-      if (!await this.database.run('deleteReservedOutgoingMessage', dbPath, messageKey)) {
+      if (!await this.database.run('deleteReservedOutgoingMessage', dbPath, messageKey, copyToken)) {
         console.warn(`[CoolMessenger] 확정 실패한 발송 예약 행을 정리하지 못했습니다. messageKey=${messageKey}`)
       }
     } catch (error) {
@@ -975,7 +1138,7 @@ export class CoolMessengerSession {
     }
   }
 
-  private sendPacketAndWaitForAck(socket: Socket, dbPath: string, messageKey: number, frame: Buffer): Promise<number> {
+  private sendPacketAndWaitForAck(socket: Socket, dbPath: string, messageKey: number, copyToken: string, frame: Buffer, late: (memoId: number) => void): Promise<number> {
     if (socket.destroyed || this.mainSocket !== socket) {
       throw new DefiniteSendFailure('쪽지 패킷을 보내기 전에 쿨메신저 연결이 종료되었습니다.')
     }
@@ -992,18 +1155,24 @@ export class CoolMessengerSession {
       const pending: PendingSend = {
         timer,
         resolve: memoId => {
-          void this.saveSendAck(dbPath, messageKey, memoId).then(() => {
+          void this.saveSendAck(dbPath, messageKey, memoId, copyToken).then(() => {
             resolve(memoId)
-            if (timedOut && dbPath === this.dbPath) this.onReceipt()
-          })
+            if (timedOut) late(memoId)
+          }, reject)
         },
         reject: error => {
-          if (timedOut && error instanceof DefiniteSendFailure) void this.discardDefinitelyFailedOutgoing(dbPath, messageKey)
+          if (timedOut && error instanceof DefiniteSendFailure) {
+            this.trace(dbPath, { stage: 'failed', key: messageKey })
+            void this.discardDefinitelyFailedOutgoing(dbPath, messageKey, copyToken).then(() => {
+              if (!this.stopped && this.dbPath === dbPath) this.onReceipt()
+            })
+          }
           reject(error)
         }
       }
       this.pendingSends.set(messageKey, pending)
       try {
+        this.trace(dbPath, { stage: 'submitted', key: messageKey })
         socket.write(frame, (error) => {
           if (!error) return
           if (this.pendingSends.get(messageKey) !== pending) return
@@ -1081,6 +1250,7 @@ export class CoolMessengerSession {
     })
     socket.on('data', (chunk) => {
       if (this.mainSocket !== socket) return
+      this.lastInboundAt = Date.now()
       try {
         for (const encrypted of incoming.frames(chunk, () => this.loggedIn)) {
           const plain = seedDecrypt(encrypted)
@@ -1118,6 +1288,17 @@ export class CoolMessengerSession {
     socket.connect(MAIN_SERVER_PORT, credentials.host)
   }
 
+  private saveReceipt(dbPath: string, receipt: IncomingReceipt | IncomingReceipt[]): void {
+    const generation = this.dbGeneration
+    void this.database.run('saveOutgoingReceipt', dbPath, receipt).then(changed => {
+      if (this.stopped || generation !== this.dbGeneration) return
+      if (changed) this.onReceipt()
+      else this.retryLocalWrites()
+    }).catch(() => {
+      if (!this.stopped && generation === this.dbGeneration) this.setIncomingMemoError('읽음 회신을 저장하지 못했습니다. 쪽지함 저장 상태를 확인해 주세요.')
+    })
+  }
+
   private handleMainPacket(plain: Buffer, credentials: MessengerCredentials): void {
     const command = plain.readInt32BE(0)
     const payload = plain.subarray(16)
@@ -1126,32 +1307,46 @@ export class CoolMessengerSession {
       const dbPath = this.dbPath
       if (!this.loggedIn || !dbPath) return
       try {
-        const memos = parseIncomingMemos(plain, this.currentUserKey)
+        const { memos, receipts, invalidReceipts } = parseIncomingDelivery(plain, this.currentUserKey)
+        if (invalidReceipts) this.trace(dbPath, { stage: 'invalidReceipt', count: invalidReceipts })
         if (memos.length) {
+          if (!this.directory.syncing && Date.now() - this.lastSenderRefresh > 60_000 &&
+              memos.some(memo => !this.directoryData.contacts.some(contact => contact.key === memo.senderKey))) {
+            this.lastSenderRefresh = Date.now()
+            void this.syncDirectory()
+          }
           const generation = this.dbGeneration
-          void this.database.run('saveIncomingMemos', dbPath, memos, this.managedMailbox).then(changed => {
-            if (changed && !this.stopped && generation === this.dbGeneration) this.onReceipt()
+          const save = () => this.database.run('saveIncomingMemos', dbPath, memos, this.managedMailbox)
+          void save().catch(async error => {
+            if (!/database (?:table )?is (?:locked|busy)/i.test(String(error))) throw error
+            // Only retry the idempotent local insert, never the network send.
+            await new Promise(resolve => setTimeout(resolve, 1000))
+            if (this.stopped || generation !== this.dbGeneration) return false
+            return save()
+          }).then(changed => {
+            if (this.stopped || generation !== this.dbGeneration) return
+            if (changed) this.onReceipt()
+            else this.retryLocalWrites()
           }).catch(() => {
-            if (!this.stopped && generation === this.dbGeneration) this.setIncomingMemoError('받은 쪽지 중 일부를 이 PC에 저장하지 못했습니다.')
+            if (!this.stopped && generation === this.dbGeneration) {
+              this.onReceipt()
+              this.setIncomingMemoError('받은 쪽지 중 일부를 이 PC에 저장하지 못했습니다.')
+            }
           })
         }
+        if (receipts.length) this.saveReceipt(dbPath, receipts)
       } catch (reason) {
         const detail = reason instanceof Error ? reason.message : '수신 형식을 확인할 수 없습니다.'
+        this.trace(dbPath, { stage: 'invalidMemo' })
         this.setIncomingMemoError(`받은 쪽지 형식을 읽지 못했습니다. ${detail} (수신 코드 ${command}, ${payload.length}바이트)`)
       }
       return
     }
     if (command === 11) {
       if (!this.loggedIn || !this.dbPath) return
-      const receipt = parseIncomingReceipt(payload)
-      if (receipt) {
-        const generation = this.dbGeneration
-        void this.database.run('saveOutgoingReceipt', this.dbPath, receipt).then(changed => {
-          if (changed && !this.stopped && generation === this.dbGeneration) this.onReceipt()
-        }).catch(() => {
-          // A later server receipt can retry if the DB remains locked.
-        })
-      }
+      const receipt = parseIncomingReceipt(payload, this.currentUserKey)
+      if (receipt) this.saveReceipt(this.dbPath, receipt)
+      else this.trace(this.dbPath, { stage: 'invalidReceipt' })
       return
     }
     if (command === 107 && payload.length >= 8) {
@@ -1171,6 +1366,10 @@ export class CoolMessengerSession {
       return
     }
     if (command === 149) return
+    if (command === 56 && payload.length < 8) {
+      this.trace(this.dbPath, { stage: 'invalidAck' })
+      return
+    }
     if (command === 56 && payload.length >= 8) {
       const messageKey = payload.readInt32BE(0)
       const memoId = payload.readInt32BE(4)
@@ -1195,7 +1394,18 @@ export class CoolMessengerSession {
       this.loggedIn = true
       this.directory = { ...this.directory, error: '' }
       this.requestInitialStatus(credentials.officeId)
-      this.heartbeatTimer = setInterval(() => this.writeMain(1), 10_000)
+      const sessionSocket = this.mainSocket
+      this.heartbeatTimer = setInterval(() => {
+        if (!sessionSocket || sessionSocket !== this.mainSocket || sessionSocket.destroyed) return
+        // Writes can succeed indefinitely on a half-open connection. Allow two
+        // missed one-minute status replies plus a grace period for slow networks.
+        if (Date.now() - this.lastInboundAt >= 150_000) {
+          this.setConnectionError(new Error('쿨메신저 서버 응답이 없어 다시 연결합니다.'))
+          sessionSocket.destroy()
+          return
+        }
+        this.writeMain(1)
+      }, 10_000)
       this.statusTimer = setInterval(() => this.requestStatus(), 60_000)
       this.updateIdlePresence(true)
       this.publish()

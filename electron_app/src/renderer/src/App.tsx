@@ -1,3 +1,5 @@
+import { DeliveryDiagnostics } from './DeliveryDiagnostics'
+import { SentCopies } from './SentCopies'
 import { DraftList } from './MessageDrafts'
 import type { ComposeRequest, DraftSummary } from '../../shared/message-drafts'
 import { draftExpiresAt } from '../../shared/message-drafts'
@@ -11,7 +13,7 @@ import { createMessagePrintout } from './print-message'
 import { MessagePrintPreview } from './MessagePrintPreview'
 import { ReceivedMessageRecipients } from './ReceivedMessageRecipients'
 import { MessageAttachments } from './MessageAttachments'
-import { MessageArchivePicker } from './MessageArchivePicker'
+import { MessageArchivePicker, ArchiveManager, FolderMark } from './MessageArchivePicker'
 import { IMPORTANT_ARCHIVE, messageArchiveScope, type MessageArchiveFolder, type MessageArchiveSelection } from '../../shared/types'
 import { WorkIcon } from './work-icons'
 import { MessengerAccountModal } from './MessengerAccountModal'
@@ -20,9 +22,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AiEventSuggestion, AppConfig, CalendarEvent, Message, MessageAnalysis, MessageListFilter, MessagePage, MessageReadFilter, MessengerLoginInput } from '../../shared/types'
 import { AppUpdates } from './AppUpdates'
 import { DirectoryPanel } from './DirectoryPanel'
-import { AiEventSuggestionModal, CalendarBoard, EmptyState, EventEditor, SettingsModal, Toast, TrashModal, WindowControls } from './components'
+import { AiEventSuggestionModal, CalendarBoard, EventEditor, SettingsModal, Toast, TrashModal, WindowControls } from './components'
 import { dateInMonth, eventEndDate, eventTime, monthStart, occursOn, shiftMonth, shortDate, todayIso } from './date-utils'
 import { ResizableMail } from './ResizableMail'
+import { MessageListRow } from './MessageListRow'
+import { searchTermPattern } from './mail-search-highlight'
 import { useAppSnapshot } from './hooks'
 import { SchoolWorkspace, type HubView } from './SchoolHub'
 import { tasksAsEvents, useSchool } from './school-hooks'
@@ -104,8 +108,9 @@ export function MainApp(): React.JSX.Element {
     if (!event.filePath.startsWith('school-task:')) return false
     setSelectedTaskId(event.filePath.slice('school-task:'.length)); setView('tasks'); return true
   }
-  const [selectedDate, setSelectedDate] = useState(todayIso())
-  const [month, setMonth] = useState(monthStart(todayIso()))
+  const today = todayIso()
+  const [selectedDate, setSelectedDate] = useState(today)
+  const [month, setMonth] = useState(monthStart(today))
   const [messageSearchTerm, setMessageSearchTerm] = useState('')
   const [selectedMessageKey, setSelectedMessageKey] = useState<number | null>(null)
   const [selectedMessageDirection, setSelectedMessageDirection] = useState<Message['direction'] | null>(null)
@@ -115,6 +120,7 @@ export function MainApp(): React.JSX.Element {
   const [archiveId, setArchiveId] = useState<string | null>(null)
   const inboxBeforeArchive = useRef<{ readFilter: MessageReadFilter; messageFilter: MessageListFilter; query: string } | null>(null)
   const [archiveCatalog, setArchiveCatalog] = useState<{ scope: string; folders: MessageArchiveFolder[] } | null>(null)
+  const [managingFolders, setManagingFolders] = useState(false)
   const [archivePickerOpen, setArchivePickerOpen] = useState(false)
   const [archiveRevision, setArchiveRevision] = useState(0)
   useEffect(() => window.coolcalendar.on('mail-archives-changed', () => setArchiveRevision(value => value + 1)), [])
@@ -140,6 +146,8 @@ export function MainApp(): React.JSX.Element {
   }, [folders])
   const [messageFilter, setMessageFilter] = useState<MessageListFilter>('all')
   const [debouncedQuery, setDebouncedQuery] = useState('')
+  const searchTerm = debouncedQuery.trim()
+  const listPattern = useMemo(() => searchTerm ? searchTermPattern(searchTerm) : undefined, [searchTerm])
   const [messagePage, setMessagePage] = useState<MessagePage>(EMPTY_MESSAGE_PAGE)
   const [messagePageLoading, setMessagePageLoading] = useState(false)
   const [messagePageError, setMessagePageError] = useState('')
@@ -160,18 +168,20 @@ export function MainApp(): React.JSX.Element {
   const [recallingMessageKey, setRecallingMessageKey] = useState<number | null>(null)
   const [overlayVisible, setOverlayVisible] = useState(false)
   const [eventDetailOpen, setEventDetailOpen] = useState(false)
-  const [mailDetailOpen, setMailDetailOpen] = useState(false)
+  const [mailMode, setMailMode] = useState<'list' | 'reading' | 'wide'>('list')
   const [manualSuggestion, setManualSuggestion] = useState<AiEventSuggestion | null>(null)
   const [dismissedQueuedMessageKey, setDismissedQueuedMessageKey] = useState<number | null>(null)
   const markingRead = useRef(new Set<number>())
   const searchInput = useRef<HTMLInputElement>(null)
   const messageList = useRef<HTMLDivElement>(null)
-  const lastRowIndex = useRef(0)
+  const selectedPageGeneration = useRef(-1)
+  const readerFocus = useRef<HTMLButtonElement | 'previous' | 'next' | null>(null)
   const pendingNextRow = useRef<{ focus: Element; index: number; generation: number } | null>(null)
   const agendaStrip = useRef<HTMLElement>(null)
   const messageListEnd = useRef<HTMLDivElement>(null)
   const messagePageGeneration = useRef(0)
   const messagePageLoadingRef = useRef(false)
+  const messagesAtPageRequest = useRef<Message[] | undefined>(undefined)
   const loadedMessageCache = useRef(new Map<string, Message>())
   const messageSourceId = useRef('')
   const archiveScopeRef = useRef('')
@@ -226,15 +236,16 @@ export function MainApp(): React.JSX.Element {
 
   const openMailbox = useCallback((filter: MessageReadFilter, folderId: string | null = null): void => {
     if (!folderId) inboxBeforeArchive.current = null
+    setManagingFolders(false)
     setArchiveId(folderId); setArchivePickerOpen(false)
     setMailboxOpened(true); setView('messages'); setReadFilter(filter); setQuery(''); setDebouncedQuery(''); setMessageFilter('all')
-    setSelectedMessageKey(null); setSelectedMessageDirection(null); setMailDetailOpen(false)
+    setSelectedMessageKey(null); setSelectedMessageDirection(null); setMailMode('list')
   }, [])
 
   function switchInboxArchive(): void {
     if (!archiveId) {
       inboxBeforeArchive.current = { readFilter, messageFilter, query }
-      openMailbox('inbox', IMPORTANT_ARCHIVE)
+      openMailbox('inbox', folders?.[0]?.id ?? IMPORTANT_ARCHIVE)
       return
     }
     const previous = inboxBeforeArchive.current
@@ -246,13 +257,17 @@ export function MainApp(): React.JSX.Element {
     }
   }
   useEffect(() => window.coolcalendar.on('open-inbox', sourceId => {
-    if (sourceId && sourceId === messageSourceId.current) openMailbox('inbox')
+    if (sourceId && sourceId === messageSourceId.current) {
+      openMailbox('inbox')
+      setMessagePageReloadKey(current => current + 1)
+    }
   }), [openMailbox])
 
   useLayoutEffect(() => {
     if (!snapshot) return
     const sourceId = snapshot.config.messageStateDbId
     if (messageSourceId.current === sourceId && archiveScopeRef.current === archiveScope) return
+    setManagingFolders(false)
     archiveScopeRef.current = archiveScope
     messageSourceId.current = sourceId
     inboxBeforeArchive.current = null
@@ -261,11 +276,11 @@ export function MainApp(): React.JSX.Element {
     setArchivePickerOpen(false)
     loadedMessageCache.current.clear()
     visibleMessagesRef.current = []
-    markingRead.current.clear()
+    markingRead.current = new Set()
     setMessagePage(EMPTY_MESSAGE_PAGE)
     setSelectedMessageKey(null)
     setSelectedMessageDirection(null)
-    setMailDetailOpen(false)
+    setMailMode('list')
     setDraftsOpen(false)
     setSurveyComposeOpen(false)
     setManualSuggestion(null)
@@ -277,25 +292,29 @@ export function MainApp(): React.JSX.Element {
     if (!archiveScope || (!mailboxOpened && !school.connection?.authenticated)) return
     let active = true
     void window.coolcalendar.getMessageArchives(archiveScope).then(folders => {
-      if (active) setArchiveCatalog({ scope: archiveScope, folders })
+      if (active) {
+        setArchiveCatalog({ scope: archiveScope, folders })
+        if (archiveId && !folders.some(folder => folder.id === archiveId)) openMailbox('inbox', folders?.[0]?.id ?? IMPORTANT_ARCHIVE)
+      }
     }).catch(reason => { if (active) notify(userErrorMessage(reason), 'error') })
     return () => { active = false }
   }, [archiveScope, archiveId, archiveRevision, mailboxOpened, messagePageReloadKey, notify])
 
   useEffect(() => {
     const generation = ++messagePageGeneration.current
-    if (!mailboxOpened || !snapshot || (!archiveId && (!snapshot.config.dbPath || snapshot.dbError))) {
+    if (!mailboxOpened || !snapshot || (!archiveId && !snapshot.config.dbPath)) {
       setMessagePage(EMPTY_MESSAGE_PAGE)
       messagePageLoadingRef.current = false
       setMessagePageLoading(false)
       return
     }
+    messagesAtPageRequest.current = snapshot.messages
     messagePageLoadingRef.current = true
     setMessagePageLoading(true)
     setMessagePageError('')
     setNewMessageCount(0)
-    const recentInbox = !archiveId && readFilter === 'inbox' && messageFilter === 'all' && !debouncedQuery
-      ? snapshot.messages.filter(message => message.direction === 'recv').reverse()
+    const recentInbox = !archiveId
+      ? snapshot.messages.filter(message => matchesMessageView(message, readFilter, messageFilter, debouncedQuery, snapshot.analyses)).reverse()
       : []
     setMessagePage((current) => ({ ...EMPTY_MESSAGE_PAGE, counts: snapshot.messageCounts ?? current.counts, messages: recentInbox }))
     messageList.current?.scrollTo({ top: 0 })
@@ -321,6 +340,7 @@ export function MainApp(): React.JSX.Element {
   const loadMoreMessages = useCallback(async (): Promise<void> => {
     if (!snapshot || messagePageLoadingRef.current || !messagePage.hasMore || !messagePage.nextBeforeKey) return
     const generation = messagePageGeneration.current
+    messagesAtPageRequest.current = snapshot.messages
     messagePageLoadingRef.current = true
     setMessagePageLoading(true)
     setMessagePageError('')
@@ -386,21 +406,31 @@ export function MainApp(): React.JSX.Element {
 
   useEffect(() => {
     if (archiveId || !mailboxOpened || !snapshot || messagePageLoadingRef.current) return
+    // Replay arrivals during the query, without overwriting a newer page with
+    // the snapshot that was already available when the query started.
+    if (messagesAtPageRequest.current === snapshot.messages) return
+    messagesAtPageRequest.current = undefined
     const incoming = [...snapshot.messages].reverse().filter((message) => (
       matchesMessageView(message, readFilter, messageFilter, debouncedQuery, snapshot.analyses)
     ))
-    if (incoming.length === 0) return
-    for (const message of incoming) loadedMessageCache.current.set(messageIdentity(message), message)
+    // A read in Gentoo can remove the last item from the unread view. Update
+    // known rows even when no recent row still matches the active filter.
+    // Search also matches raw DB fields (including attachment paths). A
+    // shortened preview alone cannot invalidate a result from that query.
+    const changedFilter = new Set(snapshot.messages.filter(message => message.direction === 'recv' && (
+      (readFilter === 'unread' && !message.unread) || (readFilter === 'read' && message.unread)
+    )).map(messageIdentity))
+    for (const message of snapshot.messages) loadedMessageCache.current.set(messageIdentity(message), message)
     const currentMessages = visibleMessagesRef.current
     const known = new Set(currentMessages.map(messageIdentity))
     const newItems = currentMessages.length > 0 ? incoming.filter((message) => !known.has(messageIdentity(message)) && message.key > currentMessages[0].key) : []
     if (newItems.length > 0 && (messageList.current?.scrollTop ?? 0) > 80) {
       setNewMessageCount((current) => current + newItems.length)
     }
-    const merged = mergeMessages(currentMessages, incoming)
+    const merged = mergeMessages(currentMessages.filter(message => !changedFilter.has(messageIdentity(message))), incoming)
     visibleMessagesRef.current = merged
     setMessagePage((current) => ({ ...current, messages: merged }))
-  }, [archiveId, mailboxOpened, snapshot?.messages, snapshot?.analyses, readFilter, messageFilter, debouncedQuery])
+  }, [archiveId, mailboxOpened, messagePageLoading, snapshot?.messages, snapshot?.analyses, readFilter, messageFilter, debouncedQuery])
 
 
 
@@ -473,7 +503,7 @@ export function MainApp(): React.JSX.Element {
     const off = window.coolcalendar.on('composer-changed', refresh)
     const offSent = window.coolcalendar.on('composer-sent', payload => {
       const { scope, result } = payload as { scope: string; result: SendMessageResult }
-      if (scope === mailboxScope) notify(result.scheduledFor ? '쪽지 발송을 예약했습니다.' : '쪽지를 보냈습니다.', 'success')
+      if (scope === mailboxScope) notify(result.scheduledFor ? '쪽지 발송을 예약했습니다.' : '쿨메신저 서버가 쪽지를 접수했습니다.', 'success')
     })
     return () => { live = false; window.clearTimeout(expiryTimer); off(); offSent() }
   }, [mailboxScope, notify])
@@ -485,8 +515,12 @@ export function MainApp(): React.JSX.Element {
       const key = event.key.toLowerCase()
       if (command && key === 'f' && view === 'messages') {
         event.preventDefault()
-        searchInput.current?.focus()
-        searchInput.current?.select()
+        if (window.matchMedia('(max-width: 800px)').matches) setMailMode('list')
+        else if (mailMode === 'wide') setMailMode('reading')
+        requestAnimationFrame(() => {
+          searchInput.current?.focus()
+          searchInput.current?.select()
+        })
         return
       }
       if (command && key === 'r') { event.preventDefault(); void refreshAll(); return }
@@ -500,15 +534,18 @@ export function MainApp(): React.JSX.Element {
         setEventDetailOpen(false)
         setSelectedEventPath(null)
       }
-      if (event.key === 'Escape' && view === 'messages' && mailDetailOpen) {
-        setMailDetailOpen(false)
-        setSelectedMessageKey(null)
-        setSelectedMessageDirection(null)
+      if (event.key === 'Escape' && view === 'messages' && mailMode !== 'list') {
+        if (document.querySelector(':popover-open')) return
+        if (mailMode === 'wide' && !window.matchMedia('(max-width: 800px)').matches) {
+          setMailMode('reading')
+          return
+        }
+        backToList()
       }
     }
     window.addEventListener('keydown', listener)
     return () => window.removeEventListener('keydown', listener)
-  }, [mailDetailOpen, eventDetailOpen, launchComposer, refreshAll, snapshot?.directory.connected, view])
+  }, [mailMode, eventDetailOpen, launchComposer, refreshAll, snapshot?.directory.connected, view])
 
   const currentMailbox = messageSourceId.current === snapshot?.config.messageStateDbId && archiveScopeRef.current === archiveScope
   const messages = currentMailbox ? messagePage.messages : []
@@ -538,7 +575,7 @@ export function MainApp(): React.JSX.Element {
     setArchiveCatalog({ scope: archiveScope, folders: updated })
     if (archiveId) {
       if (!selection.folderIds.includes(archiveId)) {
-        setSelectedMessageKey(null); setSelectedMessageDirection(null); setMailDetailOpen(false)
+        setSelectedMessageKey(null); setSelectedMessageDirection(null); setMailMode('list')
       }
       setMessagePageReloadKey(current => current + 1)
     }
@@ -552,7 +589,48 @@ export function MainApp(): React.JSX.Element {
     : undefined
   const dayEvents = allCalendarEvents.filter((event) => occursOn(event, selectedDate))
   const { unread: unreadCount, read: readCount, sent: sentCount } = snapshot?.messageCounts ?? (currentMailbox ? messagePage.counts : EMPTY_MESSAGE_PAGE.counts)
-  const selectedMessageVisible = selectedMessage ? messages.some((message) => message.key === selectedMessage.key && message.direction === selectedMessage.direction) : true
+  const selectedIndex = selectedMessage ? messages.findIndex(item => messageIdentity(item) === messageIdentity(selectedMessage)) : -1
+  // An unread item can disappear while its body is still open.
+  const removedUnread = selectedIndex < 0 && readFilter === 'unread' && selectedMessage && selectedPageGeneration.current === messagePageGeneration.current
+  // The inbox is sorted by descending key. New arrivals can shift the old row's index.
+  const nextUnread = removedUnread ? messages.findIndex(item => item.key < selectedMessage.key) : -1
+  const unreadSlot = removedUnread && nextUnread < 0 ? messages.length : nextUnread
+  const previousIndex = (removedUnread ? unreadSlot : selectedIndex) - 1
+  const nextIndex = selectedIndex >= 0 ? selectedIndex + 1 : unreadSlot
+
+  useEffect(() => {
+    // In full-screen reading the list's intersection observer cannot request the next page.
+    if (view === 'messages' && mailMode !== 'list' && nextIndex >= messages.length && messagePage.hasMore && !messagePageLoading && !messagePageError) {
+      void loadMoreMessages()
+    }
+  }, [view, mailMode, nextIndex, messages.length, messagePage.hasMore, messagePageLoading, messagePageError, loadMoreMessages])
+
+  function backToList(): void {
+    readerFocus.current = messageList.current?.querySelector<HTMLButtonElement>('.message-row.selected, .message-row:focus') ?? null
+    setMailMode('list')
+    setSelectedMessageKey(null)
+    setSelectedMessageDirection(null)
+  }
+
+  useLayoutEffect(() => {
+    const list = messageList.current
+    if (!list || view !== 'messages') return
+    const focus = readerFocus.current
+    readerFocus.current = null
+    const row = focus instanceof HTMLButtonElement ? focus : list.querySelector<HTMLButtonElement>('.message-row.selected')
+    if (list.clientWidth) row?.scrollIntoView({ block: 'nearest' })
+    if (focus instanceof HTMLButtonElement) focus.focus({ preventScroll: true })
+    else if (focus) {
+      const toolbar = list.closest('.unified-mail')?.querySelector('.message-detail-header')
+      const button = toolbar?.querySelector<HTMLButtonElement>('.mail-' + focus + ':enabled') ?? toolbar?.querySelector<HTMLButtonElement>('.mail-paging button:enabled')
+      button?.focus({ preventScroll: true })
+    }
+  }, [mailMode, selectedMessageKey, selectedMessageDirection, view])
+
+  function openAdjacent(index: number, direction: 'previous' | 'next'): void {
+    readerFocus.current = direction
+    selectMessage(messages[index], '', mailMode === 'wide' ? 'wide' : 'reading')
+  }
 
   const selectDate = (date: string): void => {
     setSelectedDate(date)
@@ -571,9 +649,7 @@ export function MainApp(): React.JSX.Element {
     event.preventDefault()
     pendingNextRow.current = null
     const step = event.key === 'ArrowDown' ? 1 : -1
-    // In the unread filter the selected row disappears as soon as it is marked read.
-    const selected = index >= 0 ? index : messages.findIndex(item => item.key === selectedMessageKey && item.direction === selectedMessageDirection)
-    const next = selected >= 0 ? selected + step : lastRowIndex.current + (step < 0 ? -1 : 0)
+    const next = index >= 0 ? index + step : step > 0 ? nextIndex : previousIndex
     if (rows[next]) {
       rows[next].focus()
       rows[next].click()
@@ -583,17 +659,22 @@ export function MainApp(): React.JSX.Element {
     }
   }
 
-  const selectMessage = (message: Message, searchTerm = ''): void => {
+  const selectMessage = (message: Message, searchTerm = '', mode: 'wide' | 'reading' = 'reading'): void => {
+    selectedPageGeneration.current = messagePageGeneration.current
     setMessageSearchTerm(searchTerm)
     loadedMessageCache.current.set(messageIdentity(message), message)
     setSelectedMessageKey(message.key)
     setSelectedMessageDirection(message.direction)
-    setMailDetailOpen(true)
+    setMailMode(mode)
     if (!snapshot?.directory.connected || message.direction !== 'recv' || !message.unread || markingRead.current.has(message.key)) return
-    markingRead.current.add(message.key)
+    const pendingReads = markingRead.current
+    const generation = messagePageGeneration.current
+    pendingReads.add(message.key)
     void window.coolcalendar.markMessageRead(message.key)
       .then((result) => {
-        if (!result.marked) return
+        // An earlier unread-only filter must not remove rows from a newly
+        // opened inbox, archive, or another account with the same local keys.
+        if (!result.marked || pendingReads !== markingRead.current || generation !== messagePageGeneration.current) return
         const updated = { ...message, unread: false }
         loadedMessageCache.current.set(messageIdentity(updated), updated)
         setMessagePage((current) => ({
@@ -608,7 +689,7 @@ export function MainApp(): React.JSX.Element {
         }))
       })
       .catch((reason) => notify(reason instanceof Error ? reason.message : String(reason), 'error'))
-      .finally(() => markingRead.current.delete(message.key))
+      .finally(() => pendingReads.delete(message.key))
   }
 
   const openEvent = (event: CalendarEvent): void => {
@@ -704,8 +785,14 @@ export function MainApp(): React.JSX.Element {
     setEventDetailOpen(false)
   }
 
-  const resetMessageFilters = (): void => {
+  const clearMessageQuery = (): void => {
     setQuery('')
+    setDebouncedQuery('')
+    searchInput.current?.focus()
+  }
+
+  const resetMessageFilters = (): void => {
+    clearMessageQuery()
     setMessageFilter('all')
     setReadFilter(readFilter === 'sent' ? 'sent' : 'inbox')
   }
@@ -757,8 +844,10 @@ export function MainApp(): React.JSX.Element {
   const archiveButton = <button type="button" aria-haspopup="dialog" disabled={!folders}
     className={`button secondary message-archive-trigger${filedIn.length ? ' filed' : ''}`}
     title={filedIn.length ? filedIn.map(folder => folder.name).join(', ') : '보관함 선택'} onClick={() => setArchivePickerOpen(true)}>
-    <WorkIcon name="archive" size={15}/>{filedIn.length ? '보관됨' : '보관'}
+    <WorkIcon name="archive" size={16}/><span>{filedIn.length ? '보관됨' : '보관'}</span>
   </button>
+  const filtering = Boolean(searchTerm || messageFilter !== 'all')
+  const emptyUnread = !archiveId && readFilter === 'unread' && !unreadCount && !filtering && !snapshot.dbError
   const messageContent = !snapshot.config.dbPath && !(archiveId && serverBox) ? <div className="work-empty">
     <h2>{serverBox ? '받은 쪽지' : '쿨메신저에 로그인하세요'}</h2>
     <p>{serverBox ? '보관한 쪽지는 바로 열 수 있습니다. 새 쪽지를 주고받으려면 쿨메신저에 로그인하세요.' : snapshot.directory.error || '로그인하면 계정의 쪽지를 확인하고 보낼 수 있습니다.'}</p>
@@ -766,84 +855,126 @@ export function MainApp(): React.JSX.Element {
       {availableBoxes.length > 1 && <select aria-label="보관한 쪽지 계정" value={serverBox.id} onChange={event => setMailboxChoice(event.target.value)}>
         {availableBoxes.map(box => <option key={box.id} value={box.id}>{box.label}</option>)}
       </select>}
-      <button className="button primary mailbox-shortcut" onClick={() => openMailbox('inbox',IMPORTANT_ARCHIVE)}><WorkIcon name="archive" size={15}/>쪽지 보관함 열기</button>
+      <button className="button primary mailbox-shortcut" onClick={() => openMailbox('inbox', folders?.[0]?.id ?? IMPORTANT_ARCHIVE)}><WorkIcon name="archive" size={15}/>쪽지 보관함 열기</button>
     </>}
     <button className={serverBox ? 'button secondary' : 'button primary'} onClick={openMessengerAccount}>쿨메신저 로그인</button>
-  </div> : <ResizableMail reading={Boolean(selectedMessage && mailDetailOpen)}>
-<aside className="message-panel panel">
+  </div> : <ResizableMail mode={selectedMessage ? mailMode : 'list'}>
+      <aside className="message-panel panel" aria-label="쪽지 목록">
         <header className="panel-head">
           <h1>{archiveId ? '쪽지 보관함' : readFilter === 'sent' ? '보낸 쪽지' : '받은 쪽지'}</h1>
           <div className="mailbox-heading-actions">
+            {!archiveId && readFilter === 'sent' && snapshot.directory.accountActive && mailboxScope &&
+              <SentCopies key={'copies-' + mailboxScope} scope={mailboxScope}/>}
             {readFilter !== 'sent' && <button type="button" className="button secondary small mailbox-shortcut" onClick={switchInboxArchive}
               title={archiveId ? '받은 쪽지로 돌아가기' : '쪽지 보관함 열기'}>
               <WorkIcon name={archiveId ? 'chevronLeft' : 'archive'} size={15}/>{archiveId ? '받은 쪽지' : '보관함'}
             </button>}
-            <button className="icon-button refresh-button" disabled={loading || messagePageLoading} aria-busy={loading || messagePageLoading} onClick={() => void refreshAll()} title="새로고침"><span className={loading || messagePageLoading ? 'spinning' : ''} aria-hidden="true">↻</span></button>
+            <button className="icon-button refresh-button" disabled={loading || messagePageLoading} aria-busy={loading || messagePageLoading} onClick={() => void refreshAll()} title="새로고침" aria-label="쪽지 새로고침"><span className={loading || messagePageLoading ? 'spinning' : ''}><WorkIcon name="refresh" size={17}/></span></button>
           </div>
         </header>
         {!archiveId && readFilter !== 'sent' && snapshot.directory.incomingMemoError && <div className="directory-alert" role="status">{snapshot.directory.incomingMemoError}</div>}
-        <label className="search-box" htmlFor="message-search"><span aria-hidden="true">⌕</span><input ref={searchInput} id="message-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="사람, 제목, 내용, 첨부 검색" /><kbd aria-label="단축키 Control F">Ctrl F</kbd></label>
-        {archiveId ? <label className="mailbox-filter-row mail-folder-select">
-          <WorkIcon name={archiveId === IMPORTANT_ARCHIVE ? 'star' : 'archive'} size={17}/>
-          <select aria-label="쪽지 보관함 선택" value={archiveId} onChange={event => openMailbox('inbox', event.target.value)}>
-            {folders?.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
-          </select>
-        </label> : readFilter !== 'sent' && <div className="mailbox-filter-row read-filter" aria-label="읽음 상태 필터">
-          <button aria-pressed={readFilter === 'unread'} className={readFilter === 'unread' ? 'active' : ''} onClick={() => setReadFilter('unread')}>안 읽음 <span>{unreadCount}</span></button>
-          <button aria-pressed={readFilter === 'read'} className={readFilter === 'read' ? 'active' : ''} onClick={() => setReadFilter('read')}>읽음 <span>{readCount}</span></button>
-          <button aria-pressed={readFilter === 'inbox'} className={readFilter === 'inbox' ? 'active' : ''} onClick={() => setReadFilter('inbox')}>전체 <span>{unreadCount + readCount}</span></button>
-        </div>}
-        <div className="segmented" aria-label="메시지 종류 필터">
-          <button aria-pressed={messageFilter === 'all'} className={messageFilter === 'all' ? 'active' : ''} onClick={() => setMessageFilter('all')}>전체</button>
-          {!archiveId && snapshot.config.messageAnalysisEnabled && <><button aria-pressed={messageFilter === 'schedule'} disabled={readFilter === 'sent'} className={messageFilter === 'schedule' ? 'active' : ''} onClick={() => setMessageFilter('schedule')}>일정 후보</button>
-          <button aria-pressed={messageFilter === 'analyzed'} disabled={readFilter === 'sent'} className={messageFilter === 'analyzed' ? 'active' : ''} onClick={() => setMessageFilter('analyzed')}>정리됨</button></>}
-          <button aria-pressed={messageFilter === 'attachment'} className={messageFilter === 'attachment' ? 'active' : ''} onClick={() => setMessageFilter('attachment')}>첨부</button>
+        <div className="search-box" role="search">
+          <WorkIcon name="search" size={17}/>
+          <input ref={searchInput} id="message-search" aria-label="쪽지 검색" aria-keyshortcuts="Control+f"
+            value={query} placeholder="사람, 제목, 내용, 첨부파일 검색"
+            onChange={event => { setQuery(event.target.value); setMessageSearchTerm('') }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return
+              if (event.key === 'Escape' && query) {
+                event.stopPropagation()
+                clearMessageQuery()
+              } else if (event.key === 'ArrowDown' && query === debouncedQuery) {
+                event.preventDefault()
+                messageList.current?.querySelector<HTMLButtonElement>('.message-row')?.focus()
+              }
+            }}/>
+          {query ? <button type="button" aria-label="검색어 지우기" title="검색어 지우기 (Esc)" onClick={clearMessageQuery}><WorkIcon name="close" size={16}/></button>
+            : <kbd aria-hidden="true">Ctrl F</kbd>}
+        </div>
+        <div className="mailbox-filter-row">
+          {archiveId ? <div className="mail-folder-select">
+            <FolderMark folder={folders?.find(folder => folder.id === archiveId)}/>
+            <select aria-label="쪽지 보관함 선택" value={archiveId} onChange={event => openMailbox('inbox', event.target.value)}>
+              {folders?.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+            </select>
+            {school.connection?.authenticated && folders && <button type="button" className="icon-button" title="보관함 관리" aria-label="보관함 관리" onClick={() => setManagingFolders(true)}><WorkIcon name="settings" size={17}/></button>}
+          </div> : readFilter === 'sent' ? <span>전체 {sentCount.toLocaleString('ko-KR')}개</span> :
+            <div className="read-filter" role="group" aria-label="읽음 상태" data-large={unreadCount + readCount >= 1000}>
+              <button value="inbox" aria-pressed={readFilter === 'inbox'} onClick={() => setReadFilter('inbox')}>전체 <span>{(unreadCount + readCount).toLocaleString('ko-KR')}</span></button>
+              <button value="unread" aria-pressed={readFilter === 'unread'} onClick={() => setReadFilter('unread')}>안 읽음 <span>{unreadCount.toLocaleString('ko-KR')}</span></button>
+              <button value="read" aria-pressed={readFilter === 'read'} onClick={() => setReadFilter('read')}>읽음 <span>{readCount.toLocaleString('ko-KR')}</span></button>
+            </div>}
+          {!archiveId && readFilter !== 'sent' && snapshot.config.messageAnalysisEnabled
+            ? <select className="mail-type-filter" aria-label="쪽지 종류" value={messageFilter} onChange={event => setMessageFilter(event.target.value as MessageListFilter)}>
+                <option value="all">모든 종류</option>
+                <option value="attachment">첨부파일</option>
+                <option value="schedule">일정 후보</option>
+                <option value="analyzed">정리됨</option>
+              </select>
+            : <button className="mail-type-filter" aria-pressed={messageFilter === 'attachment'} title="첨부파일이 있는 쪽지만 보기"
+                onClick={() => setMessageFilter(messageFilter === 'attachment' ? 'all' : 'attachment')}><WorkIcon name="paperclip" size={15}/>첨부</button>}
         </div>
         {!archiveId && snapshot.dbError && <div className="inline-alert"><b>DB를 읽지 못했습니다</b><span>{snapshot.dbError}</span><button onClick={() => setSettingsOpen(true)}>경로 설정</button></div>}
         {error && <div className="inline-alert error-alert" role="alert"><b>새로고침하지 못했습니다</b><span>{userErrorMessage(error)}</span><button onClick={() => void refreshAll()}>다시 시도</button></div>}
-        <div className="message-list-meta"><span aria-live="polite">{messages.length.toLocaleString('ko-KR')}개 {messagePage.hasMore ? '불러옴' : '표시'}</span>{(query || messageFilter !== 'all') && <button onClick={resetMessageFilters}>필터 초기화</button>}</div>
+        {filtering && <div className="message-list-meta">
+          <span role="status">{messagePageLoading && !messages.length ? '불러오는 중…' :
+            `${searchTerm ? '검색 결과' : '필터 결과'} ${messages.length.toLocaleString('ko-KR')}개${messagePage.hasMore ? ' 이상' : ''}`}</span>
+          <button onClick={resetMessageFilters}>전체 보기</button>
+        </div>}
         <div className="message-list" ref={messageList} tabIndex={-1} onKeyDown={navigateMessageList} aria-busy={messagePageLoading} onScroll={(event) => { if (event.currentTarget.scrollTop < 24 && newMessageCount > 0) setNewMessageCount(0) }}>
           {newMessageCount > 0 && <div className="new-message-notice-wrap"><button className="new-message-notice" onClick={showNewestMessages}>새 메시지 {newMessageCount}개 <span aria-hidden="true">↑</span></button></div>}
           {messages.length === 0 && messagePageLoading
             ? <div className="message-page-status"><span className="spinner" />메시지를 불러오는 중…</div>
-            : messages.length === 0 ? <div className="message-empty">{archiveId && !query && messageFilter === 'all' && !messagePageError
-              ? <EmptyState title="아직 보관한 쪽지가 없습니다" detail="쪽지를 열고 ‘보관’을 눌러 이 보관함에 추가하세요." />
-              : <EmptyState title="표시할 메시지가 없습니다" detail={messagePageError || '검색어나 필터를 바꿔 보세요.'} />}{(query || messageFilter !== 'all') && <button className="button secondary small" onClick={resetMessageFilters}>모든 메시지 보기</button>}</div> : messages.map((message, index) => {
-            const analysis = message.direction === 'recv' ? snapshot.analyses[message.key] : undefined
-            const linkedEvent = message.direction === 'recv' ? linkedEventsByMessage.get(message.key) : undefined
-            const rowFolders = archiveId ? undefined : foldersFor(message)
-            const filingLabel = rowFolders?.length ? '보관됨 · ' + rowFolders.map(folder => folder.name).join(', ') : ''
-            return <button key={`${message.direction}-${message.key}`} draggable={!message.archiveScope && message.direction === 'recv'} className={`message-row ${message.unread ? 'unread' : ''} ${message.key === selectedMessageKey && message.direction === selectedMessageDirection ? 'selected' : ''}`} onDragStart={(event) => { event.dataTransfer.setData('application/x-coolcalendar-message', String(message.key)); event.dataTransfer.effectAllowed = 'copy' }} onClick={() => {
-              pendingNextRow.current = null
-              lastRowIndex.current = index
-              if (readFilter === 'unread') messageList.current?.focus({ preventScroll: true })
-              selectMessage(message)
-            }}>
-              <span className="avatar">{message.direction === 'send' ? '→' : (message.peer || '?').slice(0, 1)}</span>
-              <span className="message-copy">
-                <span className="message-meta">
-                  <b>{messagePeerLabel(message)}</b>
-                  <span className="mail-row-stamp">
-                    {filingLabel && <span className="mail-filing-mark" role="img" title={filingLabel} aria-label={filingLabel}>
-                      <WorkIcon name={rowFolders?.some(folder => folder.id === IMPORTANT_ARCHIVE) ? 'star' : 'bookmark'} size={14}/>
-                    </span>}
-                    <time>{formatMessageTime(message.whenText)}</time>
-                  </span>
-                </span>
-                <strong>{message.title || '(제목 없음)'}</strong>
-                <small>{analysis?.summary || message.body || '내용 없음'}</small>
-                <span className="message-badges">{message.scheduledFor && <i title={new Date(message.scheduledFor).toLocaleString('ko-KR')}>예약 발송</i>}{analysis?.hasActionItem && <i>할 일</i>}{linkedEvent ? <i className="accent">일정 등록됨</i> : analysis?.shouldCreateEvent && <i className="accent">일정 후보</i>}{message.attachments.length > 0 && <i>첨부 {message.attachments.length}</i>}</span>
-              </span>
-              {message.direction === 'send' && <span className={`message-direction-badge ${message.recalled ? 'recalled' : ''}`}>{message.recalled ? '회수됨' : `수신 ${message.receipts.filter((receipt) => receipt.received).length}/${message.receipts.length}`}</span>}
-            </button>
-          })}
+            : messages.length === 0 ? <div className="message-empty" role="status">
+                {messagePageError ? <p>{messagePageError}</p>
+                  : filtering ? <>
+                    <WorkIcon name={searchTerm ? 'search' : messageFilter === 'attachment' ? 'paperclip' : 'inbox'} size={24}/>
+                    <b>{searchTerm ? '검색 결과가 없습니다' : '조건에 맞는 쪽지가 없습니다'}</b>
+                    <p>검색어나 필터를 바꿔 보세요.</p>
+                  </> : archiveId ? <>
+                    <WorkIcon name="archive" size={24}/>
+                    <b>아직 보관한 쪽지가 없습니다</b>
+                    <p>쪽지에서 ‘보관’을 눌러 추가하세요.</p>
+                  </> : emptyUnread ? <>
+                    <WorkIcon name="inbox" size={24}/>
+                    <b>안 읽은 쪽지가 없습니다</b>
+                    <button className="button secondary small" onClick={() => setReadFilter('inbox')}>받은 쪽지 전체 보기</button>
+                  </> : <b>표시할 쪽지가 없습니다</b>}
+              </div>
+            : messages.map(message => <MessageListRow key={messageIdentity(message)}
+                message={message} peer={messagePeerLabel(message)} today={today} pattern={listPattern}
+                selected={message.key === selectedMessageKey && message.direction === selectedMessageDirection}
+                analysis={message.direction === 'recv' ? snapshot.analyses[message.key] : undefined}
+                linked={message.direction === 'recv' && linkedEventsByMessage.has(message.key)}
+                folders={archiveId ? undefined : foldersFor(message)}
+                onSelect={() => {
+                  pendingNextRow.current = null
+                  if (readFilter === 'unread') messageList.current?.focus({ preventScroll: true })
+                  selectMessage(message)
+                }}/>)}
           <div ref={messageListEnd} className="message-page-status" aria-live="polite">
             {messages.length > 0 && messagePageLoading && <><span className="spinner" />이전 메시지를 불러오는 중…</>}
-            {!messagePageLoading && messagePageError && <button onClick={() => messages.length > 0 ? void loadMoreMessages() : setMessagePageReloadKey((current) => current + 1)}>다시 불러오기</button>}
+            {!messagePageLoading && messagePageError && <button onClick={() => messagePage.hasMore && messagePage.nextBeforeKey ? void loadMoreMessages() : setMessagePageReloadKey((current) => current + 1)}>다시 불러오기</button>}
           </div>
         </div>
       </aside>
-<aside key={selectedMessage ? messageIdentity(selectedMessage) : 'empty'} className="unified-message-detail" aria-label="쪽지 내용"><button className="mail-back button secondary small" onClick={() => setMailDetailOpen(false)}>← 쪽지 목록</button>{selectedMessage && !selectedMessageVisible && <button className="detail-context-note" onClick={revealSelectedMessage}>현재 필터에 없는 쪽지입니다. 목록에서 보기</button>}{selectedMessage ? <MessageDetail searchTerm={messageSearchTerm} key={messageIdentity(selectedMessage)} archiveButton={archiveButton} analysisEnabled={snapshot.config.messageAnalysisEnabled} message={selectedMessage} analysis={selectedAnalysis} linkedEvent={selectedLinkedEvent} analyzing={analyzing} recalling={recallingMessageKey === selectedMessage.key} connected={snapshot.directory.connected} onReply={() => replyToMessage(selectedMessage)} onForward={() => launchComposer({ original: selectedMessage, forward: true })} onRecall={() => void recallMessage(selectedMessage)} onAnalyze={() => void analyze()} onReviewSuggested={() => selectedAnalysis && setManualSuggestion({ messageKey: selectedMessage.key, analysis: selectedAnalysis })} onOpenLinkedEvent={() => selectedLinkedEvent && openEvent(selectedLinkedEvent)} onSchedule={() => setEditor({ message: selectedMessage })} /> : <EmptyState title="동료의 쪽지를 열어 보세요" detail="쪽지 내용을 확인하고 답장하거나 일정으로 등록할 수 있어요." />}</aside></ResizableMail>
+      <aside key={selectedMessage ? messageIdentity(selectedMessage) : 'empty'} className="unified-message-detail" aria-label="쪽지 내용">
+        {selectedMessage ? <MessageDetail searchTerm={searchTerm || messageSearchTerm} key={messageIdentity(selectedMessage)}
+          wide={mailMode === 'wide'} onToggleWidth={() => setMailMode(mode => mode === 'wide' ? 'reading' : 'wide')}
+          onBack={backToList} onReveal={selectedIndex < 0 ? revealSelectedMessage : undefined}
+          onPrevious={messages[previousIndex] ? () => openAdjacent(previousIndex, 'previous') : undefined}
+          onNext={messages[nextIndex] ? () => openAdjacent(nextIndex, 'next') : undefined}
+          archiveButton={archiveButton} analysisEnabled={snapshot.config.messageAnalysisEnabled} message={selectedMessage}
+          analysis={selectedAnalysis} linkedEvent={selectedLinkedEvent} analyzing={analyzing} recalling={recallingMessageKey === selectedMessage.key}
+          connected={snapshot.directory.connected} onReply={() => replyToMessage(selectedMessage)} canResend={Boolean(mailboxScope)}
+          onResend={() => launchComposer({ original: selectedMessage, resend: true, fresh: true })}
+          onForward={() => launchComposer({ original: selectedMessage, forward: true })}
+          onRecall={() => void recallMessage(selectedMessage)} onAnalyze={() => void analyze()}
+          onReviewSuggested={() => selectedAnalysis && setManualSuggestion({ messageKey: selectedMessage.key, analysis: selectedAnalysis })}
+          onOpenLinkedEvent={() => selectedLinkedEvent && openEvent(selectedLinkedEvent)} onSchedule={() => setEditor({ message: selectedMessage })} />
+          : <div className="mail-reading-empty"><WorkIcon name="mail" size={32}/><p>목록에서 쪽지를 선택하세요.</p></div>}
+      </aside>
+    </ResizableMail>
   const calendarContent = <div className="unified-calendar"><section className="calendar-column">
         {snapshot.eventError && <div className="calendar-inline-alert inline-alert error-alert" role="alert"><b>일정 폴더를 읽지 못했습니다</b><span>{snapshot.eventError}</span><button onClick={() => setSettingsOpen(true)}>경로 설정</button></div>}
         <CalendarBoard
@@ -886,6 +1017,17 @@ export function MainApp(): React.JSX.Element {
       mail={{ searchScope: snapshot.directory.mailboxLocked ? '' : localSource, connected: snapshot.directory.connected, accountId: snapshot.directory.accountActive ? snapshot.directory.account?.officeId : undefined, unread: unreadCount, sent: sentCount, filter: readFilter, archiveId, onSelect: openMailbox, onOpen: openSourceMessage, directoryContent: currentMailbox && snapshot.directory.accountActive ? <DirectoryPanel key={mailboxScope} directory={snapshot.directory} onMessage={keys => launchComposer(keys.length === 1 ? { recipientKey: keys[0] } : { recipientKeys: keys, fresh: true })}/> : <><h1>조직도</h1><div className="work-empty"><p>조직도를 보려면 쿨메신저에 로그인해 주세요.</p><button className="button primary" onClick={() => openMessengerAccount()}>쿨메신저 로그인</button></div></>, onCompose: composeMessage, onNewMessage: () => mailboxScope ? launchComposer({ fresh: true }) : openMessengerAccount(), hasComposer: drafts.some(item => item.open), draftCount: drafts.length, onDrafts: mailboxScope ? () => setDraftsOpen(true) : undefined, onConnect: openMessengerAccount, onLogout: () => void logoutCoolMessenger(), loggingOut: messengerLoggingOut }}
       messageContent={messageContent} surveyContent={<SurveyInbox key={snapshot.config.messageStateDbId} connected={snapshot.directory.connected} refreshKey={messagePageReloadKey} onCompose={()=>setSurveyComposeOpen(true)} onConnect={openMessengerAccount}/>} calendarContent={calendarContent} selectedId={selectedTaskId} onSelect={setSelectedTaskId} />
 
+    {managingFolders && folders && <ArchiveManager initialId={archiveId} key={archiveScope} folders={folders} onClose={() => setManagingFolders(false)} onUpdate={async change => {
+      const updated = await window.coolcalendar.updateArchiveFolder(archiveScope, change)
+      if (archiveScope !== archiveScopeRef.current) return updated
+      setArchiveCatalog({ scope: archiveScope, folders: updated })
+      setArchiveRevision(value => value + 1)
+      if (change.action === 'delete' && archiveId === change.id) {
+        setArchiveId(updated[0].id)
+        setSelectedMessageKey(null); setSelectedMessageDirection(null); setMailMode('list')
+      }
+      return updated
+    }}/>}
     {archivePickerOpen && selectedMessage && folders && <MessageArchivePicker key={archiveScope + messageIdentity(selectedMessage)} folders={folders}
       selectedIds={filedIn.map(folder => folder.id)} onClose={() => setArchivePickerOpen(false)} onSave={saveArchiveSelection}/>}
     {messengerLoginMode && <MessengerAccountModal hasSavedPassword={snapshot.directory.hasSavedPassword} account={snapshot.directory.account} initial={messengerLoginMode === 'initial'} onClose={() => setMessengerLoginMode(null)} onLogin={loginCoolMessenger} />}
@@ -899,7 +1041,9 @@ export function MainApp(): React.JSX.Element {
     />}
     {currentMailbox && surveyComposeOpen && <SurveyComposer directory={snapshot.directory} onClose={()=>setSurveyComposeOpen(false)} onSent={()=>{void refreshAll();setView('surveys')}}/>}
     {currentMailbox && draftsOpen && <DraftList items={drafts} onOpen={id => launchComposer({ id })} onNew={() => launchComposer({ fresh: true })} onClose={() => setDraftsOpen(false)} onRemove={id => void window.coolcalendar.drafts.remove(mailboxScope, id).catch(reason => notify(String(reason), 'error'))}/>}
-    {settingsOpen && <SettingsModal key={schoolAlerts.scope} schoolAlerts={schoolSession ? schoolAlerts.preferences : undefined} onSaveSchoolAlerts={schoolAlerts.setPreferences} config={snapshot.config} mailboxLocked={snapshot.directory.mailboxLocked} onClose={() => setSettingsOpen(false)} onSaved={(config: AppConfig) => {
+    {settingsOpen && <SettingsModal key={schoolAlerts.scope} schoolAlerts={schoolSession ? schoolAlerts.preferences : undefined} onSaveSchoolAlerts={schoolAlerts.setPreferences} config={snapshot.config} mailboxLocked={snapshot.directory.mailboxLocked}
+      deliveryDiagnostics={snapshot.directory.accountActive && <DeliveryDiagnostics key={mailboxScope} directory={snapshot.directory}/>}
+      onClose={() => setSettingsOpen(false)} onSaved={(config: AppConfig) => {
       document.documentElement.dataset.theme = config.uiTheme
       document.documentElement.dataset.font = config.uiFontFamily
       document.documentElement.dataset.density = config.messageDensity
@@ -911,39 +1055,94 @@ export function MainApp(): React.JSX.Element {
   </div>
 }
 
-function MessageDetail({ searchTerm, message, archiveButton, analysisEnabled, analysis, linkedEvent, analyzing, recalling, onRecall, onAnalyze, onReviewSuggested, onOpenLinkedEvent, onSchedule, connected, onReply, onForward }: {
+function MessageDetail({ wide, onToggleWidth, onBack, onPrevious, onNext, onReveal, searchTerm, message, archiveButton, analysisEnabled, analysis, linkedEvent, analyzing, recalling, onRecall, onAnalyze, onReviewSuggested, onOpenLinkedEvent, onSchedule, connected, onReply, onForward, onResend, canResend }: {
+  onPrevious?: () => void; onNext?: () => void
+  wide: boolean; onToggleWidth: () => void; onBack: () => void; onReveal?: () => void
   searchTerm: string; archiveButton: React.ReactNode
-  message: Message; analysisEnabled: boolean; analysis?: MessageAnalysis; linkedEvent?: CalendarEvent; analyzing: boolean; recalling: boolean; onRecall: () => void; onAnalyze: () => void; onReviewSuggested: () => void; onOpenLinkedEvent: () => void; onSchedule: () => void; connected: boolean; onReply: () => void; onForward: () => void
+  message: Message; analysisEnabled: boolean; analysis?: MessageAnalysis; linkedEvent?: CalendarEvent; analyzing: boolean; recalling: boolean; onRecall: () => void; onAnalyze: () => void; onReviewSuggested: () => void; onOpenLinkedEvent: () => void; onSchedule: () => void; connected: boolean; onReply: () => void; onForward: () => void; onResend: () => void; canResend: boolean
 }): React.JSX.Element {
   const hasReceivedRecipient = message.receipts.some((receipt) => receipt.received)
   const singleRecipient = message.direction === 'recv' && message.recipients?.length === 1 && !message.ccRecipients?.length
     ? message.recipients[0] : undefined
   const [printBody, setPrintBody] = useState<HTMLDivElement | null>(null)
   const [printout, setPrintout] = useState<HTMLElement | null>(null)
+  const files = useRef<HTMLDetailsElement>(null)
+  const received = message.direction === 'recv'
+  const peer = messagePeerLabel(message)
+  const expandLabel = wide ? '목록과 함께 보기 (Esc)' : '넓게 보기'
+  const timestamp = message.whenText.replace(/^(\d{4})[/-](\d{2})[/-](\d{2})[ T](\d{2}:\d{2})(?::\d{2})?/, '$1.$2.$3  $4')
+
+  function showFiles(): void {
+    if (!files.current) return
+    files.current.open = true
+    files.current.querySelector('summary')?.focus({ preventScroll: true })
+    files.current.scrollIntoView({ block: 'nearest' })
+  }
+
   return <div className="detail-content message-detail-content">
-    <header className="message-detail-header"><div className="message-sender"><span className="avatar" aria-hidden="true">{messagePeerLabel(message).slice(0, 1)}</span><div><h2>{messagePeerLabel(message)}</h2><small className="mail-sender-meta"><span>{message.whenText}</span>{singleRecipient && <span className="mail-single-recipient">{message.whenText && <span aria-hidden="true">· </span>}받는 사람 {singleRecipient.name}</span>}</small>{message.scheduledFor && <small className="mail-schedule-time">예약 발송 · {new Date(message.scheduledFor).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })}</small>}</div></div>
-    <div className="mail-action-bar" role="group" aria-label="쪽지 작업">
-      <div className="mail-action-group">
-        {message.direction === 'recv' && <button type="button" className="button primary" disabled={!connected} title={connected ? '보낸 사람에게 답장' : '쪽지 로그인 후 답장할 수 있습니다'} onClick={onReply}><WorkIcon name="reply" size={15}/>답장</button>}
-        <button type="button" className="button secondary message-forward" disabled={!connected} title={connected ? '다른 사람에게 쪽지 전달' : '쪽지 로그인 후 전달할 수 있습니다'} onClick={onForward}><WorkIcon name="forward" size={15}/>전달</button>
-        {archiveButton}
+    <header className="message-detail-header">
+      <button type="button" className="mail-back" aria-label="쪽지 목록" title="쪽지 목록" onClick={onBack}><WorkIcon name="chevronLeft" size={19}/></button>
+      <div className="mail-action-bar" role="group" aria-label="쪽지 작업">
+        <div className="mail-action-group">
+          {received
+            ? <button type="button" className="button primary" disabled={!connected} title={connected ? '보낸 사람에게 답장' : '쪽지 로그인 후 답장할 수 있습니다'} onClick={onReply}><WorkIcon name="reply" size={16}/>답장</button>
+            : <button type="button" className="button primary message-resend" disabled={!canResend} title="기존 받는 사람과 내용으로 새 쪽지 작성" onClick={onResend}><WorkIcon name="send" size={16}/>재전송</button>}
+          <button type="button" className="button secondary message-forward" disabled={!connected} title={connected ? '다른 사람에게 쪽지 전달' : '쪽지 로그인 후 전달할 수 있습니다'} onClick={onForward}><WorkIcon name="forward" size={16}/><span>전달</span></button>
+          {archiveButton}
+        </div>
+        {linkedEvent
+          ? <button type="button" className="button secondary" title="등록된 일정 보기" onClick={onOpenLinkedEvent}><WorkIcon name="calendar" size={16}/><span>일정 보기</span></button>
+          : <button type="button" className="button secondary" title="일정 등록" onClick={onSchedule}><WorkIcon name="calendar" size={16}/><span>일정 등록</span></button>}
+        <button type="button" className="button message-print" title="인쇄" aria-haspopup="dialog" disabled={!printBody}
+          onClick={() => printBody && setPrintout(createMessagePrintout(message, peer, printBody))}><WorkIcon name="printer" size={16}/><span>인쇄</span></button>
       </div>
-      {!linkedEvent && <button type="button" className="button secondary" onClick={onSchedule}><WorkIcon name="calendar" size={15}/>일정 등록</button>}
-      <button type="button" className="button message-print" aria-haspopup="dialog" disabled={!printBody} onClick={() => printBody && setPrintout(createMessagePrintout(message, messagePeerLabel(message), printBody))}><WorkIcon name="printer" size={15}/>인쇄</button>
-    </div></header>
+      <div className="mail-paging" role="group" aria-label="쪽지 이동">
+        <button type="button" className="mail-previous" title="이전 쪽지" aria-label="이전 쪽지" disabled={!onPrevious} onClick={onPrevious}><WorkIcon name="chevronUp" size={18}/></button>
+        <button type="button" className="mail-next" title="다음 쪽지" aria-label="다음 쪽지" disabled={!onNext} onClick={onNext}><WorkIcon name="chevronDown" size={18}/></button>
+      </div>
+      <button type="button" className="mail-expand" aria-label={expandLabel} title={expandLabel} onClick={onToggleWidth}>
+        <WorkIcon name={wide ? 'shrink' : 'expand'} size={16}/>
+      </button>
+    </header>
     {printout && <MessagePrintPreview printout={printout} title={message.title || '(제목 없음)'} onClose={() => setPrintout(null)} />}
-    <div className="message-reading-scroll">
-      {message.direction === 'recv' && !singleRecipient && <ReceivedMessageRecipients key={`recipients:${message.key}`} recipients={message.recipients} ccRecipients={message.ccRecipients} />}
-      <section className="detail-section message-detail-body"><h3>{message.title || '(제목 없음)'}</h3><FormattedMessageBody key={`${message.direction}:${message.key}`} message={message} searchTerm={searchTerm} onBodyReady={setPrintBody}/></section>
+    <div className="message-reading-scroll" tabIndex={0} role="region" aria-label="쪽지 본문과 첨부파일">
+      {onReveal && <button className="detail-context-note" onClick={onReveal}>현재 필터에 없는 쪽지입니다. 목록에서 보기</button>}
+      {!message.archiveScope && received && message.inOfficialInbox === false && <div className="detail-context-note" role="status">교무.zip에 저장된 쪽지입니다. 이 PC의 쿨메신저 받은 쪽지함에서는 아직 확인되지 않았습니다.</div>}
+      <section className="detail-section message-detail-body">
+        <div className="mail-envelope">
+          <div className="mail-subject">
+            <h3>{message.title || '(제목 없음)'}</h3>
+            {message.attachments.length > 0 && <button type="button" className="mail-jump-files" title="첨부파일로 이동"
+              aria-label={`첨부파일 ${message.attachments.length}개로 이동`} onClick={showFiles}>
+              <WorkIcon name="paperclip" size={15}/>첨부 {message.attachments.length}
+            </button>}
+          </div>
+          <div className="mail-sender-meta">
+            <div className="mail-party"><span>{received ? '보낸 사람' : '받는 사람'}</span><span className="mail-peer">{peer}</span></div>
+            {timestamp && <time title={message.whenText}>{timestamp}</time>}
+            {singleRecipient && <div className="mail-party mail-single-recipient"><span>받는 사람</span>{singleRecipient.name}</div>}
+          </div>
+          {received && !singleRecipient && <ReceivedMessageRecipients key={`recipients:${message.key}`} recipients={message.recipients} ccRecipients={message.ccRecipients} />}
+          {message.scheduledFor && <div className="mail-schedule-time">예약 발송 · {new Date(message.scheduledFor).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })}</div>}
+        </div>
+        <FormattedMessageBody key={`${message.direction}:${message.key}`} message={message} searchTerm={searchTerm} onBodyReady={setPrintBody}/>
+      </section>
       {message.surveyId && <MessageSurvey key={`survey:${message.direction}:${message.key}`} message={message}/>}
-      {(message.attachments.length > 0 || message.linkUrl) && <MessageAttachments key={`${message.direction}:${message.key}`} message={message} />}
+      {(message.attachments.length > 0 || message.linkUrl) && <MessageAttachments key={`${message.direction}:${message.key}`} message={message} filesRef={files} />}
       {analysisEnabled && !message.archiveScope && message.direction === 'recv' && <details key={`summary:${message.key}`} className={`ai-card message-summary ${analysis?.error ? 'has-error' : ''}`}>
-        <summary className="message-summary-toggle"><span className="message-summary-label"><span className="summary-mark">요약</span><b>메시지 정리</b></span><span className="message-summary-meta">{analyzing ? '정리 중…' : analysis?.error ? '정리 실패' : analysis ? '요약 있음' : ''}<span className="summary-expand">펼치기</span><span className="summary-collapse">접기</span><span className="summary-chevron" aria-hidden="true">⌄</span></span></summary>
+        <summary className="message-summary-toggle"><span className="message-summary-label"><b>쪽지 정리</b></span><span className="message-summary-meta">{analyzing ? '정리 중…' : analysis?.error ? '정리 실패' : analysis ? '요약 있음' : ''}<span className="summary-expand">펼치기</span><span className="summary-collapse">접기</span><span className="summary-chevron" aria-hidden="true">⌄</span></span></summary>
         {analysis ? <>{analysis.error ? <p className="form-error">{analysis.error}</p> : <><p>{analysis.summary || '요약 내용이 없습니다.'}</p><div className="analysis-grid"><span><small>할 일</small><b>{analysis.hasActionItem ? '있음' : '없음'}</b></span><span><small>날짜 후보</small><b>{analysis.dueDate || '없음'} {analysis.dueTime}</b></span></div>{analysis.reason && <details><summary>정리 기준</summary><p>{analysis.reason}</p></details>}</>}</> : <p>핵심 내용과 일정 후보를 간단히 정리할 수 있습니다.</p>}
         <button className="button ai-button" disabled={analyzing} onClick={onAnalyze}>{analyzing ? <><span className="spinner" /> 정리 중…</> : analysis ? '다시 정리' : '메시지 정리'}</button>
       </details>}
       {message.direction === 'send' && <MessageReceiptCard message={message} />}
-      {!message.archiveScope && <footer className="detail-actions">{message.direction === 'recv' ? <>{linkedEvent ? <button className="button primary" onClick={onOpenLinkedEvent}>등록된 일정 보기</button> : <>{analysis?.shouldCreateEvent && !analysis.autoCreatedEventPath && <button className="button secondary" disabled={analyzing} onClick={onReviewSuggested}>일정 후보 확인</button>}</>}</> : <button className="button recall-button" disabled={recalling || message.recalled || hasReceivedRecipient} title={hasReceivedRecipient ? '받는 사람이 쪽지를 수신하여 회수할 수 없습니다.' : undefined} onClick={onRecall}>{message.recalled ? '회수됨' : hasReceivedRecipient ? '수신 완료 · 회수 불가' : recalling ? '회수 중…' : '쪽지 회수'}</button>}</footer>}
+      {!message.archiveScope && !linkedEvent && received && analysis?.shouldCreateEvent && !analysis.autoCreatedEventPath &&
+        <footer className="detail-actions"><button className="button secondary" disabled={analyzing} onClick={onReviewSuggested}>일정 후보 확인</button></footer>}
+      {!message.archiveScope && !received && <footer className="detail-actions">
+        <button className="button recall-button" disabled={!message.memoId || recalling || message.recalled || hasReceivedRecipient}
+          title={hasReceivedRecipient ? '받는 사람이 쪽지를 수신하여 회수할 수 없습니다.' : undefined} onClick={onRecall}>
+          {message.recalled ? '회수됨' : hasReceivedRecipient ? '읽음 확인 · 회수 불가' : recalling ? '회수 중…' : '쪽지 회수'}
+        </button>
+      </footer>}
     </div>
   </div>
 }
@@ -951,12 +1150,13 @@ function MessageDetail({ searchTerm, message, archiveButton, analysisEnabled, an
 function MessageReceiptCard({ message }: { message: Message }): React.JSX.Element {
   const receivedCount = message.receipts.filter((receipt) => receipt.received).length
   return <section className={`sent-message-card receipt-card ${message.recalled ? 'recalled' : ''}`}>
-    <header><div><b>{message.recalled ? '회수된 쪽지' : '수신 확인'}</b><span>{message.recalled ? '쿨메신저에 쪽지 회수 요청을 전송했습니다.' : `${receivedCount}명 수신 · ${message.receipts.length - receivedCount}명 미수신`}</span></div><strong>{receivedCount}/{message.receipts.length}</strong></header>
+    <header><div><b>{message.recalled ? '회수된 쪽지' : message.memoId > 0 ? `서버 접수 #${message.memoId} · 읽음 확인` : '서버 접수 미확인'}</b><span>{message.recalled ? '쿨메신저에 쪽지 회수 요청을 전송했습니다.' : `${receivedCount}명 읽음 · ${message.receipts.length - receivedCount}명 미확인`}</span></div><strong>{receivedCount}/{message.receipts.length}</strong></header>
+    {!message.recalled && <p className="delivery-hint">PC #{message.key} · {!message.memoId || message.memoId < 0 ? '접수 번호가 없습니다. 중복 발송을 피하려면 재전송 전에 수신자에게 확인하세요.' : !message.receipts.length || receivedCount < message.receipts.length ? '미확인은 읽음 회신이 없는 상태입니다. 실제 전달 여부는 알 수 없습니다.' : '모든 수신자의 읽음 회신이 도착했습니다.'}</p>}
     {message.receipts.length > 0 ? <div className="receipt-table">
-      <div className="receipt-table-head"><span>받는 사람</span><span>수신 날짜</span></div>
+      <div className="receipt-table-head"><span>받는 사람</span><span>읽은 날짜</span></div>
       {message.receipts.map((receipt) => <div className={`receipt-row ${receipt.received ? 'received' : ''}`} key={receipt.memberKey}>
-        <span className="receipt-person" title={receipt.recipient}><i aria-label={receipt.received ? '수신함' : '미수신'}>{receipt.received ? '✓' : ''}</i><b>{receipt.recipient}</b></span>
-        <time title={receipt.receivedAt}>{receipt.receivedAt ? receipt.receivedAt.replace(/\s*\([A-Za-z]{3}\)\s*$/, '') : '미수신'}</time>
+        <span className="receipt-person" title={receipt.recipient}><i aria-label={receipt.received ? '읽음' : '미확인'}>{receipt.received ? '✓' : ''}</i><b>{receipt.cc && '참조 · '}{receipt.recipient}</b></span>
+        <time title={receipt.receivedAt}>{receipt.receivedAt ? receipt.receivedAt.replace(/\s*\((?:[A-Za-z]{3}|[일월화수목금토])\)\s*$/, '') : '미확인'}</time>
       </div>)}
     </div> : <p className="receipt-empty">수신자 정보를 확인할 수 없습니다.</p>}
   </section>
@@ -971,9 +1171,4 @@ function EventDetail({ event, sourceMessage, onOpenSource, onEdit, onTrash, onCo
     <section className="event-meta"><span><small>시작</small><b>{event.date} {eventTime(event)}</b></span>{event.endDate && <span><small>종료</small><b>{eventEndDate(event)} {!event.allDay && event.endTimeText}</b></span>}</section>
     <footer className="detail-actions"><button className="button primary" onClick={onEdit}>일정 편집</button><button className="button danger" onClick={onTrash}>휴지통으로 이동</button></footer>
   </div>
-}
-
-function formatMessageTime(value: string): string {
-  const match = value.match(/(\d{2}:\d{2})/)
-  return match?.[1] || value.slice(-8) || ''
 }

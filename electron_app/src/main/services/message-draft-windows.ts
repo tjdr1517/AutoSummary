@@ -13,6 +13,7 @@ interface SavedDraft {
   id: string
   original?: ComposeRequest['original']
   forward?: boolean
+  resend?: boolean
   forwardMissingFiles?: string[]
   recipientKey?: number
   recipientKeys?: number[]
@@ -101,12 +102,13 @@ export class MessageDraftWindows {
   open(scope: string, request: ComposeRequest): void {
     this.current(scope)
     directory(scope)
+    if (request.resend && request.original?.direction !== 'send') throw new Error('재전송할 보낸 쪽지를 열어 주세요.')
     if (request.forward && !request.original) throw new Error('전달할 쪽지를 다시 열어 주세요.')
     const live = [...this.sessions.values()].filter(s => s.scope === scope && !s.finished).sort((a, b) => a.focused - b.focused)
     const original = request.original
     const existing = request.id ? live.find(s => s.saved.id === request.id)
       : request.fresh ? undefined : original ? live.find(({ saved }) => saved.original?.key === original.key &&
-        saved.original.direction === original.direction && saved.original.archiveScope === original.archiveScope && Boolean(saved.forward) === Boolean(request.forward))
+        saved.original.direction === original.direction && saved.original.archiveScope === original.archiveScope && Boolean(saved.forward) === Boolean(request.forward) && Boolean(saved.resend) === Boolean(request.resend))
       : request.recipientKey ? live.find(s => !s.saved.original && s.saved.recipientKey === request.recipientKey) : live.at(-1)
     if (existing) {
       if (existing.window.isMinimized()) existing.window.restore()
@@ -114,10 +116,10 @@ export class MessageDraftWindows {
       return
     }
     const saved: SavedDraft = request.id ? readDraft(scope, request.id) : {
-      id: randomUUID(), original, forward: request.forward, recipientKey: request.forward ? undefined : request.recipientKey,
-      recipientKeys: !original && request.recipientKeys ? [...new Set(request.recipientKeys)] : undefined, updated: Date.now()
+      id: randomUUID(), original, resend: request.resend, forward: request.forward, recipientKey: request.forward ? undefined : request.recipientKey,
+      recipientKeys: request.resend && original ? [...new Set(original.receipts.filter(receipt => !receipt.cc).map(receipt => receipt.memberKey))] : !original && request.recipientKeys ? [...new Set(request.recipientKeys)] : undefined, updated: Date.now()
     }
-    const window = this.create(saved.forward ? '쪽지 전달' : saved.original ? '쪽지 답장' : '새 쪽지')
+    const window = this.create(saved.resend ? '쪽지 재전송' : saved.forward ? '쪽지 전달' : saved.original ? '쪽지 답장' : '새 쪽지')
     const sender = window.webContents
     const s: Session = { window, scope, saved, assets: new Set(), focused: Date.now(), ready: false, sending: false, finished: false }
     this.sessions.set(sender, s)
@@ -169,7 +171,7 @@ export class MessageDraftWindows {
       s.assets.add(id)
     }
     let forwardContent: ForwardContent | undefined
-    if (s.saved.forward && s.saved.original && !s.saved.draft) {
+    if ((s.saved.forward || s.saved.resend) && s.saved.original && !s.saved.draft) {
       const original = s.saved.original
       const { html, images, paths } = await getForwardSource(original)
       this.check(sender)
@@ -196,7 +198,7 @@ export class MessageDraftWindows {
     const { config, directory } = this.snapshot()
     s.ready = true
     return { id: s.saved.id, mailboxId: s.scope, directory, appearance: { uiTheme: config.uiTheme, uiFontFamily: config.uiFontFamily, uiFontScale: config.uiFontScale },
-      recipientKey: s.saved.recipientKey, recipientKeys: s.saved.recipientKeys, original: s.saved.original, forward: s.saved.forward, forwardContent, forwardMissingFiles: s.saved.forwardMissingFiles,
+      recipientKey: s.saved.recipientKey, recipientKeys: s.saved.recipientKeys, original: s.saved.original, forward: s.saved.forward, resend: s.saved.resend, forwardContent, forwardMissingFiles: s.saved.forwardMissingFiles,
       draft: s.saved.draft, assets: restored, uncertain: Boolean(s.saved.uncertain), pinned: s.window.isAlwaysOnTop() }
   }
   async stage(sender: WebContents, items: MessageComposeAsset[]): Promise<MessageComposeAsset[]> {
@@ -246,6 +248,9 @@ export class MessageDraftWindows {
     this.check(sender)
     if (s.sending || s.finished || s.saved.uncertain || input.clientSendId !== s.saved.id || !s.saved.draft ||
       [...(input.attachmentIds || []), ...(input.richBody ? messageImageIds(input.richBody) : [])].some(id => !s.assets.has(id))) throw new Error('이 초안의 전송 상태를 확인해 주세요.')
+    if (s.saved.forwardMissingFiles?.length && input.acknowledgeMissingFiles !== true) {
+      throw new Error('불러오지 못한 원본 첨부파일을 확인해 주세요.')
+    }
     s.saved.uncertain = true
     try { writeDraft(s) } catch (error) { s.saved.uncertain = false; throw error }
     s.sending = true

@@ -1,6 +1,7 @@
 import type { ReportUpload } from '../../shared/upload-progress'
 import { Socket } from 'node:net'
 import { open } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
 import { KISA_SEED_CBC } from 'kisa-seed'
 import type { MemberRow } from './messenger-db'
@@ -9,7 +10,8 @@ const KEY = Buffer.from('      1197667669'), IV = Buffer.from('0123456789012345'
 const i32 = (n: number): Buffer => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b }
 const i64 = (n: number): Buffer => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b }
 const wide = (s: string): Buffer => Buffer.from(s + '\0', 'utf16le')
-interface UploadFile { sourcePath?: string; path: string; name: string; size: number; modified: number }
+interface UploadFile { sourcePath?: string; originalPath?: string; path: string; name: string; size: number; modified: number }
+export type SentSource = { path: string; name: string; sha256: string }
 
 class FileConnection {
   private socket = new Socket()
@@ -88,7 +90,7 @@ function sessionInfo(payload: Buffer): { host: string; port: number; session: st
   if (!/^[a-z0-9.-]+$/i.test(host) || port < 1 || port > 65535 || !/^[a-z0-9_-]+$/i.test(session)) throw new Error('파일 서버 세션이 올바르지 않습니다.')
   return { host, port, session }
 }
-export async function uploadMessageFiles(host: string, sender: MemberRow, recipients: MemberRow[], files: UploadFile[], assertActive: () => void, onProgress?: ReportUpload): Promise<{ sessionId: string; filePath: string }> {
+export async function uploadMessageFiles(host: string, sender: MemberRow, recipients: MemberRow[], files: UploadFile[], assertActive: () => void, onProgress?: ReportUpload): Promise<{ sessionId: string; filePath: string; sources: SentSource[] }> {
   const total = files.reduce((sum, file) => sum + file.size, 0)
   // The server reserves storage using an unsigned 32-bit byte count.
   if (!Number.isSafeInteger(total) || total > 0xffffffff) throw new Error('쿨메신저 파일 서버는 한 쪽지에 4GiB 미만의 첨부파일을 전송할 수 있습니다. 파일을 나누어 보내 주세요.')
@@ -106,6 +108,7 @@ export async function uploadMessageFiles(host: string, sender: MemberRow, recipi
     await connection.request(0x201, Buffer.concat([wide(target.session), wide(sender.MemberID), wide(sender.MemberName), i32(recipients.length), ...recipients.map(person => wide(person.MemberID)), i64(total), i32(0), wide(files.map(file => file.sourcePath || file.path).join('|') + '|')]))
     await connection.request(0x202, Buffer.concat(files.map((file, index) => Buffer.concat([i32(index), i32(file.size), wide(file.name), Buffer.alloc(8), Buffer.from([0, index === files.length - 1 ? 1 : 0])]))))
     let sent = 0
+    const sources: SentSource[] = []
     for (let index = 0; index < files.length; index++) {
       assertActive()
       const file = files[index], handle = await open(file.path, 'r')
@@ -115,19 +118,22 @@ export async function uploadMessageFiles(host: string, sender: MemberRow, recipi
         if (stat.size !== file.size || stat.mtimeMs !== file.modified) throw new Error(`${file.name}: 파일이 변경되었습니다. 다시 선택해 주세요.`)
         await connection.request(0x203, i32(index))
         const buffer = Buffer.alloc(32 * 1024)
+        const digest = createHash('sha256')
         let offset = 0
         while (offset < file.size) {
           assertActive()
           const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, file.size - offset), offset)
           if (!bytesRead) throw new Error('첨부파일을 끝까지 읽지 못했습니다.')
+          digest.update(buffer.subarray(0, bytesRead))
           await connection.request(0x204, Buffer.concat([i32(bytesRead), buffer.subarray(0, bytesRead)]))
           offset += bytesRead
           sent += bytesRead
           onProgress?.({ name: file.name, sent, total })
         }
         await connection.request(0x205)
+        sources.push({ path: file.originalPath || file.path, name: file.name, sha256: digest.digest('hex') })
       } finally { await handle.close() }
     }
-    return { sessionId: `${target.session}@${target.host}:${target.port}`, filePath: `|${files.length}|${total};${files.map(file => file.size).join(';')}|${files.map(file => `${dirname(file.sourcePath || file.path)}|${file.name}|119|`).join('')}` }
+    return { sources, sessionId: `${target.session}@${target.host}:${target.port}`, filePath: `|${files.length}|${total};${files.map(file => file.size).join(';')}|${files.map(file => `${dirname(file.sourcePath || file.path)}|${file.name}|119|`).join('')}` }
   } finally { connection.close() }
 }
