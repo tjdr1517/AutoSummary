@@ -7,6 +7,7 @@ desktop_app/google_credentials.json
 
 # Generated and personal application data
 .local-backup/
+/.codex-attachments/
 .playwright-cli/
 data/
 desktop_app/data/

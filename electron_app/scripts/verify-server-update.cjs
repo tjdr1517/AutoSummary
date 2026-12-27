@@ -37,6 +37,7 @@ async function verify() {
   }
   commit('initial')
   git(temp, 'clone', dev, pc)
+  writeFileSync(join(pc, 'local-note.txt'), 'keep')
   const socket = createServer()
   await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve))
   const port = socket.address().port
@@ -58,6 +59,13 @@ async function verify() {
   await wait(async () => (await notice()).includes('최신 버전'), 'up to date')
   writeFileSync(join(dev, 'version.txt'), '2')
   commit('update two')
+  const { prepareUpdate } = require('../server-console/git-update.cjs')
+  writeFileSync(join(pc, 'version.txt'), 'local')
+  await assert.rejects(prepareUpdate(pc), /version\.txt/)
+  require('node:fs').unlinkSync(join(pc, 'version.txt'))
+  writeFileSync(join(pc, '.gitignore'), 'changed')
+  await assert.rejects(prepareUpdate(pc), /\.gitignore/)
+  git(pc, 'restore', '.gitignore')
   let accept = false
   dialog.showMessageBox = async (_, options) => {
     assert.match(options.detail, /update two/)
@@ -77,6 +85,7 @@ async function verify() {
       assert.deepEqual(relaunch.args, [main, '--lan', '--config=' + config])
       assert.equal(git(pc, 'rev-parse', 'HEAD'), git(dev, 'rev-parse', 'HEAD'))
       assert.equal(readFileSync(config, 'utf8'), settings)
+      assert.equal(readFileSync(join(pc, 'local-note.txt'), 'utf8'), 'keep')
       assert.ok(existsSync(join(school, 'data/test.sqlite')))
       assert.equal(readdirSync(join(school, 'backups')).filter(f => f.endsWith('.sqlite')).length, 1)
       console.log('PASS: current, cancel, backup, fast-forward, retained config and DB, relaunch arguments')
