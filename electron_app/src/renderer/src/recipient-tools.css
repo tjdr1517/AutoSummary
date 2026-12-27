@@ -1,0 +1,67 @@
+.recipient-views {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface-soft);
+  border-radius: 7px;
+}
+.recipient-views button {
+  flex: 1 0 auto;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 5px 4px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--muted-bright);
+  cursor: pointer;
+}
+.recipient-views button:hover { color: var(--text); }
+.recipient-views button[aria-pressed=true] {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--org-ink, var(--accent));
+  font-weight: 650;
+}
+.org-roster > .recipient-views { margin: 10px 12px 0; }
+.compose-recipients .recipient-views { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.recipient-save-error { margin: 5px 12px; color: var(--error-text); font-size: 12px; }
+.recipient-line { display: flex; align-items: center; min-width: 0; }
+.recipient-line > .org-person, .recipient-line > .compose-contact { flex: 1; min-width: 0; }
+.recipient-line .org-identity b { min-width: 0; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recipient-line .org-identity small { flex-shrink: 3; }
+.recipient-line .org-person input, .recipient-line .org-identity .presence-dot { flex: none; }
+.recipient-star {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-radius: 5px;
+  padding: 0;
+  cursor: pointer;
+}
+.recipient-star[aria-pressed=true] { color: #b77705; }
+.recipient-star[aria-pressed=true] svg { fill: currentColor; }
+:root[data-theme='dark'] .recipient-star[aria-pressed=true] { color: #f5c45a; }
+.recipient-star:hover { background: var(--surface-hover); }
+.recipient-star:focus-visible, .recipient-views button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.compose-recipients { container-type: inline-size; }
+@container (max-width: 190px) {
+  .compose-recipients .recipient-views button { padding-inline: 1px; font-size: 11px; }
+  .compose-recipients .recipient-star { width: 22px; }
+}
+.recipient-role { display: flex; flex: none; gap: 4px; padding: 3px; background: var(--surface-hover); border-radius: 8px; }
+.recipient-role button {
+  flex: 1; min-height: 30px; padding: 4px; background: transparent; border: 1px solid transparent;
+  border-radius: 6px; color: var(--muted-bright); font: inherit; font-size: 13px; cursor: pointer;
+}
+.recipient-role button[aria-pressed=true] { background: var(--surface); border-color: var(--line); color: var(--accent); font-weight: 650; }
+.recipient-role b { margin-left: 3px; font-variant-numeric: tabular-nums; }
+.compose-modern .compose-contact:disabled:not(.selected), .school-note-options label:has(input:disabled) { opacity: .6; cursor: default; }

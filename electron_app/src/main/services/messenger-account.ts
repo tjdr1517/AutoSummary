@@ -38,7 +38,10 @@ export function loadMessengerAccount(): MessengerAccountSettings | undefined {
 }
 
 export function saveMessengerAccount(settings: MessengerAccountSettings): void {
-  const path = dataPath('messenger-account.json')
+  saveAccountFile(dataPath('messenger-account.json'), settings)
+}
+
+function saveAccountFile(path: string, settings: unknown): void {
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temporary, JSON.stringify(settings), { encoding: 'utf8', flag: 'wx' })
@@ -46,6 +49,25 @@ export function saveMessengerAccount(settings: MessengerAccountSettings): void {
   } finally {
     rmSync(temporary, { force: true })
   }
+}
+
+// Numeric member IDs are local to each CoolMessenger server. Keep names and
+// sent-message history out of this file and resolve IDs against the live roster.
+export function recipientScope(account: MessengerAccount): string {
+  return createHash('sha256').update(JSON.stringify([account.host.trim().toLowerCase(), account.officeId.trim()])).digest('hex')
+}
+
+export function loadRecipientFavorites(scope: string): number[] {
+  try {
+    const saved: unknown = JSON.parse(readFileSync(dataPath('recipient-favorites', scope + '.json'), 'utf8'))
+    if (Array.isArray(saved)) return [...new Set(saved.filter(key => Number.isSafeInteger(key) && key > 0))]
+  } catch { /* First use or an unreadable preference must not prevent login. */ }
+  return []
+}
+
+export function saveRecipientFavorites(scope: string, keys: number[]): void {
+  mkdirSync(dataPath('recipient-favorites'), { recursive: true })
+  saveAccountFile(dataPath('recipient-favorites', scope + '.json'), keys)
 }
 
 export function protectMessengerPassword(password: string): string {

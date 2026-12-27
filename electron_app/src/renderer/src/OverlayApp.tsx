@@ -1,7 +1,9 @@
+import { useCalendarVisibility } from './calendar-visibility'
 import brandIcon from '../../../build/icon.png'
 import { useEffect, useMemo, useState } from 'react'
 import type { CalendarEvent } from '../../shared/types'
-import { CalendarBoard, EmptyState, EventEditor, Toast, WindowControls } from './components'
+import { CalendarViews, EventPreview, type CalendarMode } from './CalendarViews'
+import { EmptyState, EventEditor, Toast, WindowControls } from './components'
 import { dateInMonth, eventTime, monthStart, occursOn, shiftMonth, shortDate, todayIso } from './date-utils'
 import { useOverlaySnapshot } from './hooks'
 
@@ -19,9 +21,22 @@ export function OverlayApp(): React.JSX.Element {
   const [selectedDate, setSelectedDate] = useState(todayIso())
   const [month, setMonth] = useState(monthStart(todayIso()))
   const [editor, setEditor] = useState<CalendarEvent | null | undefined>(undefined)
-  const [toast, setToast] = useState('')
+  const [mode,setMode] = useState<CalendarMode>('month')
+  const [preview,setPreview] = useState<string>()
+  const [initialTime,setInitialTime] = useState<string>()
+  const [toast, setToast] = useState<{message:string;undo?:()=>void}>()
+  useEffect(()=>{
+    if(preview)setToast(current=>current?.undo ? current : undefined)
+  },[preview])
   const [now, setNow] = useState(() => new Date())
-  const events = snapshot?.events ?? []
+  const visibility=useCalendarVisibility(snapshot?.events ?? [],snapshot?.config.eventDir ?? '')
+  const events = visibility.visible
+  function eventSaved(event:CalendarEvent){
+    setSelectedDate(event.date)
+    setMonth(monthStart(event.date))
+    setToast({message:'일정을 저장했습니다.'})
+  }
+  const selectedEvent = events.find(event => event.filePath === preview)
   const today = todayIso()
   const dayEvents = useMemo(
     () => events.filter((event) => occursOn(event, selectedDate)).sort(eventOrder),
@@ -79,16 +94,9 @@ export function OverlayApp(): React.JSX.Element {
       </div>
     </header>
     <main className="overlay-content">
-      <CalendarBoard
-        month={month}
-        selectedDate={selectedDate}
-        events={events}
-        onSelectDate={selectDate}
-        onEditEvent={(event) => setEditor(event)}
-        onPrev={() => moveMonth(-1)}
-        onNext={() => moveMonth(1)}
-        compact
-      />
+      <CalendarViews onRestore={()=>setToast(undefined)} visibility={visibility} canEdit={() => true} edit={setEditor} mode={mode} change={setMode} month={month} date={selectedDate} events={events}
+        select={selectDate} moveMonth={moveMonth} compact open={event => setPreview(event.filePath)}
+        add={(date,time) => { selectDate(date); setInitialTime(time); setEditor(null) }}/>
       <aside className="overlay-agenda">
         <header className="overlay-agenda-head">
           <div>
@@ -109,7 +117,7 @@ export function OverlayApp(): React.JSX.Element {
                   aria-pressed={event.completed}
                   onClick={() => void window.coolcalendar.setCompleted(event.filePath, !event.completed)}
                 >{event.completed ? '✓' : ''}</button>
-                <button type="button" className="overlay-event-open" onClick={() => setEditor(event)}>
+                <button type="button" className="overlay-event-open" onClick={() => setPreview(event.filePath)}>
                   <small>{eventTime(event)}</small>
                   <b>{event.title}</b>
                   <p>{event.description.split('\n').find(Boolean) || '메모 없음'}</p>
@@ -122,7 +130,7 @@ export function OverlayApp(): React.JSX.Element {
               type="button"
               key={event.filePath}
               className="overlay-upcoming-row"
-              onClick={() => { selectDate(event.date); setEditor(event) }}
+              onClick={() => { selectDate(event.date); setPreview(event.filePath) }}
             >
               <span><b>{event.date.slice(5).replace('-', '.')}</b><small>{eventTime(event)}</small></span>
               <span><b>{event.title}</b><small>{event.description.split('\n').find(Boolean) || '메모 없음'}</small></span>
@@ -132,7 +140,12 @@ export function OverlayApp(): React.JSX.Element {
         </div>
       </aside>
     </main>
-    {editor !== undefined && <EventEditor event={editor || undefined} date={selectedDate} onClose={() => setEditor(undefined)} onSaved={(event) => { setSelectedDate(event.date); setMonth(monthStart(event.date)); setToast('일정을 저장했습니다.') }} />}
-    {toast && <Toast message={toast} kind="success" onClose={() => setToast('')} />}
+    {selectedEvent && <EventPreview event={selectedEvent} toggleHidden={()=>{
+      visibility.setHidden(selectedEvent,true);setPreview(undefined);setToast({message:'내 달력에서 숨겼습니다.',undo:()=>visibility.setHidden(selectedEvent,false)})
+    }} close={() => setPreview(undefined)}
+      editable editor={{onSaved:eventSaved}}
+      complete={() => void window.coolcalendar.setCompleted(selectedEvent.filePath,!selectedEvent.completed)}/>}
+    {editor !== undefined && <EventEditor initialTime={initialTime} event={editor || undefined} date={selectedDate} onClose={() => { setEditor(undefined); setInitialTime(undefined) }} onSaved={eventSaved} />}
+    {toast && <Toast {...toast} kind="success" onClose={() => setToast(undefined)} />}
   </div>
 }

@@ -1,19 +1,102 @@
-.tt-home { padding: 16px clamp(12px, 2vw, 22px) 12px; margin: 14px 0; min-width: 0; }
-.tt-home-weeks { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; margin-bottom: 12px; }
-.tt-week-switch { display: inline-flex; align-items: center; gap: 3px; padding: 2px; border-radius: 8px; background: var(--surface-soft); border: 1px solid var(--line); }
-.tt-week-switch span { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.tt-home-weeks button { display: inline-grid; place-items: center; min-width: 30px; min-height: 30px; padding: 0 5px; border: 0; border-radius: 5px; background: transparent; color: var(--text); cursor: pointer; }
-.tt-home-weeks button:hover { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
-.tt-home-weeks button:focus-visible { outline: 2px solid var(--accent); }
-.tt-home-weeks .tt-week-reset { font-size: 12px; color: var(--muted); }
-.tt-home .tt-week { min-width: 390px; }
-.tt-home .tt-week th, .tt-home .tt-week td { padding: 8px 4px; }
-.tt-home .tt-week thead th { background: var(--surface-soft); }
-.tt-home .tt-week thead .tt-today { box-shadow: inset 0 -2px var(--accent); color: var(--text); }
-.tt-home .tt-week tbody th time { display: block; margin-top: 2px; font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
-.tt-home .tt-week td b { font-size: 14px; line-height: 1.4; }
-.tt-home .tt-week td small { margin-top: 2px; font-size: 12px; }
+.tt-home {
+  --tt-side: clamp(26px, 2.4vw, 32px);
+  --tt-ink: var(--widget-ink, color-mix(in srgb, var(--accent) 72%, var(--text)));
+  --tt-secondary: color-mix(in srgb, var(--text) 30%, var(--muted));
+  --tt-rule: color-mix(in srgb, var(--line) 70%, transparent);
+  padding: 14px var(--tt-side) 12px; margin: 14px 0; min-width: 0;
+  position: relative; container: week / inline-size;
+  letter-spacing: -.018em; font-variant-numeric: tabular-nums;
+}
+
+/* Leave the table and focus order in place when the pointer leaves. */
+.tt-home-weeks {
+  display: flex; justify-content: space-between; align-items: center;
+  position: absolute; inset: 50% 0 auto; height: 0; z-index: 1; pointer-events: none;
+}
+.tt-home-weeks button {
+  display: grid; place-items: center; width: var(--tt-side); height: 48px;
+  border: 0; border-radius: 0 10px 10px 0; padding: 0; cursor: pointer;
+  background: color-mix(in srgb, var(--tt-ink) 6%, transparent); color: var(--tt-secondary);
+  opacity: 0; pointer-events: none;
+}
+.tt-home-weeks button:last-child { border-radius: 10px 0 0 10px; }
+.tt-home-weeks svg { stroke-width: 2.1; }
+.tt-home:is(:hover, :has(:focus-visible)) .tt-home-weeks button { opacity: 1; pointer-events: auto; }
+@media (hover: none), (any-pointer: coarse) {
+  .tt-home-weeks button { opacity: 1; pointer-events: auto; }
+}
+.tt-home-weeks button:is(:hover, :focus-visible), .tt-home .tt-week-reset:hover {
+  background: color-mix(in srgb, var(--tt-ink) 13%, transparent); color: var(--tt-ink);
+}
+.tt-home-weeks button:focus-visible, .tt-home .tt-week-reset:focus-visible { outline: 2px solid var(--tt-ink); outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .tt-home-weeks button { transition: opacity 130ms ease-out, background-color 130ms ease-out, color 130ms ease-out; }
+  .tt-home-weeks button:active svg { transform: scale(.92); }
+  .tt-home-grid[aria-busy=true] > p { animation: tt-loading 200ms ease-out both; }
+}
+@keyframes tt-loading { 0%, 60% { opacity: 0; } 100% { opacity: 1; } }
+
+.tt-home-heading, .tt-other-week { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.tt-home-heading { margin: 0 0 10px; padding-inline: 4px; }
+.tt-other-week { flex: 1 1 auto; justify-content: space-between; }
+.tt-home-heading h2 + .tt-other-week { flex-grow: 0; }
+.tt-other-week > span { font-size: 14px; font-weight: 640; letter-spacing: -.025em; }
+.tt-home .tt-week-reset {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  background: transparent; border: 0; border-radius: 7px; padding: 6px 8px;
+  font-size: 12px; font-weight: 570; color: var(--tt-ink); cursor: pointer;
+}
+.tt-home-grid { position: relative; }
+.tt-home-grid[aria-busy=true] > .tt-scroll { visibility: hidden; }
+.tt-home-grid[aria-busy=true] > p {
+  position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--muted); font-size: 13px;
+}
+
+/* The home view uses a quieter type scale than the editable roster. */
+.tt-home .tt-week { min-width: 274px; color: var(--text); }
+.tt-home .tt-week th, .tt-home .tt-week td { padding: 8px 4px; border-bottom-color: var(--tt-rule); }
+.tt-home .tt-week thead th {
+  padding-block: 10px; background: var(--surface-soft); font-size: 14px; font-weight: 640; color: var(--text);
+}
+.tt-home .tt-week thead th:first-child { width: 64px; color: var(--tt-secondary); font-size: 12px; font-weight: 540; border-radius: 8px 0 0 0; }
+.tt-home .tt-week thead th:last-child { border-top-right-radius: 8px; }
+.tt-home .tt-week thead .tt-today {
+  background: color-mix(in srgb, var(--tt-ink) 11%, transparent); box-shadow: inset 0 -2px var(--tt-ink); color: var(--tt-ink);
+}
+.tt-home .tt-week thead small {
+  display: inline-block; margin-left: 7px; font-size: 12px; font-weight: 470; letter-spacing: -.012em;
+  color: var(--tt-secondary); white-space: nowrap;
+}
+.tt-home .tt-week thead .tt-today small { color: inherit; font-weight: 580; }
+.tt-home .tt-week thead .tt-today-label { font-size: 11px; }
+.tt-home .tt-week tbody th { font-size: 14px; line-height: 1.4; font-weight: 630; color: var(--text); }
+.tt-home .tt-week tbody th small { margin-left: 2px; font-size: 12px; font-weight: 480; color: var(--tt-secondary); }
+.tt-home .tt-week tbody th time { display: block; margin-top: 2px; font-size: 12px; font-weight: 460; letter-spacing: 0; color: var(--tt-secondary); }
+.tt-home .tt-week td b { font-size: 15px; font-weight: 630; line-height: 1.35; letter-spacing: -.025em; }
+.tt-home .tt-week td small { margin-top: 2px; font-size: 12px; font-weight: 460; line-height: 1.4; letter-spacing: .01em; color: var(--tt-secondary); }
+.tt-home .tt-week td.tt-today { background-color: color-mix(in srgb, var(--tt-ink) 5%, transparent); }
+.tt-home .tt-week td[aria-current=time] {
+  background-color: color-mix(in srgb, var(--tt-ink) 11%, transparent); box-shadow: inset 0 0 0 2px var(--tt-ink);
+}
+.tt-home .tt-week .tt-free { color: color-mix(in srgb, var(--muted) 65%, transparent); }
+.tt-home .tt-week td.tt-adjusted em { font-weight: 650; margin-bottom: 1px; color: var(--tt-ink); }
+.tt-home .tt-week td.tt-removed em { color: var(--danger); }
+.tt-home .tt-week td.tt-removed b { color: var(--tt-secondary); text-decoration-thickness: 1px; }
 .tt-home .tt-week tr:last-child > * { border-bottom: 0; }
+
+@container week (width < 600px) {
+  .tt-home .tt-week thead .tt-today-label { display: none; }
+  .tt-home .tt-week thead th:first-child { width: 48px; }
+  .tt-home .tt-week thead .tt-date { margin-left: 4px; }
+}
+@container week (width < 420px) {
+  .tt-home .tt-week thead .tt-date { display: block; margin: 1px 0 0; font-size: 11px; }
+  .tt-home .tt-week thead th:first-child { width: 41px; }
+  .tt-home .tt-week :is(td, th) { padding-inline: 2px; }
+  .tt-home .tt-other-week { justify-content: space-between; flex-grow: 1; gap: 4px; }
+  .tt-home .tt-other-week > span { font-size: 12px; }
+  .tt-home .tt-week-reset { padding-inline: 3px; }
+}
 .tt-import-info span { color: var(--muted); font-size: 13px; }
 .tt-scroll, .tt-roster { overflow: auto; }
 .tt-week { border-collapse: collapse; width: 100%; min-width: 330px; table-layout: fixed; text-align: center; font-size: 13px; }
@@ -51,7 +134,28 @@
 .tt-picker li button > span:last-child { font-size: 12px; color: var(--accent); }
 
 .tt-account-review { margin-block: 12px; }
-.tt-account-review details { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.tt-account-review details { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
 .tt-account-review summary { cursor: pointer; font-weight: 600; }
 .tt-account-review details > input { margin-block: 12px; }
-.tt-account-review td select { max-width: 100%; }
+.tt-account-review td select { max-width: 100%; margin: 3px 6px 3px 0; }
+
+.tt-account-review details > input, .tt-controls input[type=search] {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface);
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 14px;
+}
+.tt-controls input[type=search] { flex: 1 1 180px; }
+@container adminbody (max-width: 600px) {
+  .tt-account-review :is(table,tbody) { display: block; }
+  .tt-account-review thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .tt-account-review tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 10px; padding: 12px; }
+  .tt-account-review tr + tr { border-top: 1px solid var(--line); }
+  .tt-account-review .school-control-table td { padding: 0; border: none; }
+  .tt-account-review td:last-child { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+}

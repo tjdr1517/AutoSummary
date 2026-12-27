@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog } from 'electron'
+import { app, BrowserWindow, dialog, Notification } from 'electron'
 import type { ipcMain } from 'electron'
 import electronUpdater from 'electron-updater'
 import { readFileSync } from 'node:fs'
@@ -25,10 +25,36 @@ export function registerUpdates(mainWindow: () => BrowserWindow | null, handle: 
     installed: app.getVersion(),
     phase: updater ? 'idle' : packagedWindows ? 'unconfigured' : 'development'
   }
-  function change(phase: AppUpdateState['phase'], version?: string, message?: string): void {
-    state = { installed: app.getVersion(), phase, version, message }
+  const hour = 60 * 60 * 1000
+  let reminder: ReturnType<typeof setTimeout> | undefined
+  let notice: Notification | undefined
+  function clearNotice(): void {
+    clearTimeout(reminder)
+    reminder = undefined
+    notice?.close()
+    notice = undefined
+  }
+  function change(phase: AppUpdateState['phase'], version?: string, details: Pick<AppUpdateState, 'message' | 'progress' | 'remindAt'> = {}): void {
+    if (state.phase === 'ready') clearNotice()
+    state = { installed: app.getVersion(), phase, version, ...details }
     const win = mainWindow()
     if (win && !win.isDestroyed()) win.webContents.send('updates:changed', state)
+  }
+  function announceReady(version: string): void {
+    change('ready', version)
+    const win = mainWindow()
+    if (win && !win.isDestroyed() && win.isFocused()) return
+    // The persistent in-app banner is also the fallback when Windows suppresses notifications.
+    if (!Notification.isSupported()) return
+    try {
+      notice = new Notification({
+        title: `교무.zip ${version} 설치 준비 완료`,
+        body: '작업을 저장한 뒤 교무.zip에서 ‘재시작하여 설치’를 눌러 주세요.',
+        silent: true
+      })
+      notice.once('click', showMainWindow)
+      notice.show()
+    } catch (error) { console.warn('업데이트 알림 표시 실패', error) }
   }
   handle('updates:status', () => state)
   const defaultFeed = new URL('/updates/', bundledSchoolUrl() || build.publish.url)
@@ -36,9 +62,12 @@ export function registerUpdates(mainWindow: () => BrowserWindow | null, handle: 
   let feed = defaultFeed
   function reportError(error: unknown): void {
     if (error instanceof SignedUpdateError) {
-      if (error.code === 'not-published') change('idle', undefined, error.message)
-      else change('error', undefined, error.message)
-    } else change('error', undefined, '교내망에서 업데이트 파일을 받거나 확인하지 못했습니다.')
+      change(error.code === 'not-published' ? 'idle' : 'error', undefined, { message: error.message })
+    } else {
+      const message = state.phase === 'installing' ? '설치를 시작하지 못했습니다. 다시 확인해 주세요.'
+        : '교내망 연결을 확인한 뒤 다시 시도해 주세요.'
+      change('error', undefined, { message })
+    }
   }
   let checking = false
   let pendingRelease: string | undefined
@@ -70,15 +99,20 @@ export function registerUpdates(mainWindow: () => BrowserWindow | null, handle: 
   }
   let confirming = false
   handle('updates:check', () => check())
+  handle('updates:remind-later', (event, version: string) => {
+    if (event.sender !== mainWindow()?.webContents || state.phase !== 'ready' || state.version !== version || confirming) return
+    change('ready', version, { remindAt: Date.now() + hour })
+    reminder = setTimeout(() => announceReady(version), hour)
+  })
   handle('updates:install', async event => {
     const win = mainWindow()
     if (!updater || !win || event.sender !== win.webContents || state.phase !== 'ready' || confirming) return
     confirming = true
     try {
       const version = state.version
-      const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['재시작하여 설치', '나중에'],
-        defaultId: 1, cancelId: 1, title: '교무.zip 업데이트', message: `${state.version} 버전을 설치할까요?`,
-        detail: '작성 중인 내용을 저장한 뒤 진행해 주세요. 설치를 마치면 앱이 다시 열립니다.' })
+      const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['재시작하여 설치', '취소'],
+        defaultId: 1, cancelId: 1, title: '교무.zip 업데이트', message: `교무.zip을 재시작하고 ${version} 버전을 설치할까요?`,
+        detail: '열려 있는 교무.zip 창이 모두 닫힙니다. 작성 중인 내용이 있다면 취소하고 먼저 저장해 주세요.' })
       if (response === 0 && state.phase === 'ready' && state.version === version) {
         change('installing', state.version)
         updater.quitAndInstall(true, true)
@@ -100,21 +134,21 @@ export function registerUpdates(mainWindow: () => BrowserWindow | null, handle: 
     callback({ cancel: url.origin !== feed.origin || (file !== signedReleaseFeed && !/^CoolCalendar-\d+\.\d+\.\d+-Setup\.exe$/.test(file)) })
   })
   updater.on('update-not-available', () => change('current'))
-  const announced = new Set<string>()
   updater.on('update-available', info => {
+    if (state.phase === 'ready' && state.version === info.version) return
     change('downloading', info.version)
-    if (announced.has(info.version)) return
-    announced.add(info.version)
-    void dialog.showMessageBox({
-      type: 'info', title: '교무.zip 업데이트', message: `교무.zip ${info.version} 버전이 배포되었습니다.`,
-      detail: '새 버전을 다운로드합니다. 계속 작업하시고, 다운로드가 끝나면 교무.zip 상단의 업데이트 버튼을 눌러 설치해 주세요.',
-      buttons: ['교무.zip 열기', '나중에'], defaultId: 1, cancelId: 1
-    }).then(({ response }) => { if (response === 0) showMainWindow() }).catch(error => console.error('업데이트 알림 표시 실패', error))
   })
-  updater.on('update-downloaded', info => change('ready', info.version))
+  updater.on('download-progress', info => {
+    if (state.phase !== 'downloading' || !Number.isFinite(info.percent)) return
+    const progress = Math.max(0, Math.min(100, Math.floor(info.percent)))
+    if (progress !== state.progress) change('downloading', state.version, { progress })
+  })
+  updater.on('update-downloaded', info => {
+    if (state.phase === 'downloading' && state.version === info.version) announceReady(info.version)
+  })
   updater.on('error', reportError)
   const start = setTimeout(() => void check(), 5000)
   schoolReleaseEvents.on('published', published)
-  const repeat = setInterval(() => void check(), 60 * 60 * 1000)
-  app.once('before-quit', () => { clearTimeout(start); clearInterval(repeat); schoolReleaseEvents.off('published', published) })
+  const repeat = setInterval(() => void check(), hour)
+  app.once('before-quit', () => { clearNotice(); clearTimeout(start); clearInterval(repeat); schoolReleaseEvents.off('published', published) })
 }

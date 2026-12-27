@@ -1,3 +1,4 @@
+import { memo, useEffect, useRef } from 'react'
 import type { Message, MessageAnalysis, MessageArchiveFolder } from '../../shared/types'
 import { FolderMark } from './MessageArchivePicker'
 import { WorkIcon } from './work-icons'
@@ -29,6 +30,8 @@ function preview(message: Message, analysis?: MessageAnalysis, pattern?: RegExp)
 }
 
 interface RowProps {
+  index: number
+  measure?: (node: HTMLElement | null) => void
   message: Message
   peer: string
   today: string
@@ -37,20 +40,33 @@ interface RowProps {
   analysis?: MessageAnalysis
   linked: boolean
   folders?: MessageArchiveFolder[]
-  onSelect: () => void
+  onSelect: (message: Message) => void
+  onOpenWindow?: (message: Message) => void
+  removesOnRead?: boolean
 }
 
-export function MessageListRow({ message, peer, today, selected, pattern, analysis, linked, folders, onSelect }: RowProps): React.JSX.Element {
+export const MessageListRow = memo(function MessageListRow({ index, measure, message, peer, today, selected, pattern, analysis, linked, folders, onSelect, onOpenWindow, removesOnRead }: RowProps): React.JSX.Element {
+  const pending = useRef<number>(undefined)
+  useEffect(() => () => window.clearTimeout(pending.current), [onSelect])
   const sent = message.direction === 'send'
   const filed = folders?.length ? '보관됨 · ' + folders.map(folder => folder.name).join(', ') : ''
   const files = message.attachments.length
   const title = message.title || '(제목 없음)'
-  return <button type="button" className={`message-row${message.unread ? ' unread' : ''}${selected ? ' selected' : ''}`}
+  return <button type="button" ref={measure} data-index={index} className={`message-row${message.unread ? ' unread' : ''}${selected ? ' selected' : ''}`}
     aria-current={selected || undefined} draggable={!message.archiveScope && !sent}
     onDragStart={event => {
       event.dataTransfer.setData('application/x-coolcalendar-message', String(message.key))
       event.dataTransfer.effectAllowed = 'copy'
-    }} onClick={onSelect}>
+    }} onClick={event => {
+      // In the unread-only list and on small screens a single click removes
+      // the target. Keep it in place until the second pointer click arrives.
+      window.clearTimeout(pending.current)
+      if (event.detail > 1) return
+      if (event.detail === 1 && onOpenWindow && (removesOnRead || window.matchMedia('(max-width: 800px)').matches)) {
+        pending.current = window.setTimeout(() => onSelect(message), 400)
+      } else onSelect(message)
+    }} onDoubleClick={onOpenWindow ? () => { window.clearTimeout(pending.current); onOpenWindow(message) } : undefined}
+    title={onOpenWindow ? '더블클릭하여 새 창으로 열기' : undefined}>
     <span className="message-meta">
       {message.unread && <span className="mail-unread-dot" role="img" aria-label="안 읽음"/>}
       {sent && <span className="mail-sent-mark" role="img" aria-label="보낸 쪽지"><WorkIcon name="send" size={14}/></span>}
@@ -75,4 +91,4 @@ export function MessageListRow({ message, peer, today, selected, pattern, analys
         {linked ? <span>일정 등록됨</span> : analysis?.shouldCreateEvent && <span>일정 후보</span>}
       </span>}
   </button>
-}
+})

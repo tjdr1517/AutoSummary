@@ -1,0 +1,21 @@
+import type { MessengerGroup } from './types'
+
+export interface CoolPerson { key: number; name: string; displayName: string }
+export interface CoolImport { source: string; groups: MessengerGroup[]; contacts: CoolPerson[] }
+export interface CoolRow extends CoolPerson {
+  userId: string | null
+  missing: boolean
+  excluded: boolean
+  account?: { username: string; password: string }
+  departmentKey?: number
+  review?: boolean
+}
+export interface RosterUser { id: string; username: string; name: string; department: string; active: boolean }
+export interface CoolRoster extends CoolImport {
+  groups: (MessengerGroup & { published?: boolean })[]
+  revision: number
+  updatedAt: string
+  usersVersion: string
+  users: RosterUser[]
+  contacts: CoolRow[]
+}

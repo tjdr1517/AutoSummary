@@ -12,6 +12,7 @@ export interface SchoolProfile {
   version: number
 }
 export interface SchoolUser {
+  calendarPending?: boolean
   profile?: SchoolProfile
   id: string
   username: string
@@ -89,21 +90,27 @@ export interface ChannelHistory { moreNewer?: boolean; unreadFrom?: number; mess
 export interface ThreadHistory extends ChannelHistory { root: ChannelMessage; followed: boolean }
 export interface ThreadActivity { rootId: string; channelId: string; body: string; authorId: string; unread: number; lastReplyAt: string }
 export interface SchoolMessageNotification { messageId: string; channelId: string; rootId: string; seq: number; authorId: string; body: string; kind: 'mention' | 'reply' | 'direct' }
-export interface SchoolNotificationTarget { channelId?: string; rootId?: string; taskId?: string }
+export interface SchoolNotificationTarget { calendarEventId?: string; channelId?: string; rootId?: string; taskId?: string }
 export interface TaskNotification { id: number; taskId: string; message: string; createdAt: string; commentId?: string | null; conversationId?: string | null }
 export interface TeacherTimetable { number: number; name: string; slots: string[]; userId: string | null }
 export type TimetableChoice = Pick<TeacherTimetable, 'number' | 'name'>
 export interface TimetableChoices { rows: TimetableChoice[]; current: TimetableChoice | null }
 export interface TimetableRoster { revision: number; source: string; rows: TeacherTimetable[] }
 export interface SchoolSnapshot {
+  schoolNotes?: {unread:number; inbox:number; sent:number}
   workLinksRevision?: number
   myTimetable?: string[] | null
   taskRevision?: string
+  calendarImports?: boolean
+  calendarDocumentImportEnabled?: boolean
+  calendarAlerts?: CalendarAlert[]
+  calendar?: SchoolCalendar
+  calendarUnchanged?: boolean
   tasksUnchanged?: boolean
   directoryRevision?: string
   directoryUnchanged?: boolean
-  organization?: SchoolSettings
-  capabilities?: { taskDocuments?: boolean; timetableChanges?: boolean; timetableSelection?: boolean; teacherTimetables?: boolean; taskRecipientAdditions?: boolean; taskGroupChat?: boolean; taskRichComments?: boolean; taskRichText?: boolean; submissionCheck?: boolean; taskCollection?: boolean; administration?: boolean; profiles?: boolean; taskDeltas?: boolean; taskSummaries?: boolean; announcements?: boolean; announcementOptions?: boolean; announcementRichText?: boolean; announcementAuthorFilter?: boolean; announcementReadFilter?: boolean; collaboration?: boolean; channelFiles?: boolean; channelOrganization?: boolean; channelManagement?: boolean; defaultChannels?: boolean; channelAccessSettings?: boolean; directHiding?: boolean; channelPolls?: boolean; taskAnswers?: boolean; shortAnswerForms?: boolean; mixedAnswerForms?: boolean; threads?: boolean; taskLists?: boolean; taskReminders?: boolean; taskNotificationRead?: boolean; submissionConversations?: boolean; channelWideMentions?: boolean }
+  organization?: SchoolSettings & { groups?: {name: string; userIds: string[]}[] }
+  capabilities?: { taskDocuments?: boolean; timetableChanges?: boolean; timetableSelection?: boolean; teacherTimetables?: boolean; taskRecipientAdditions?: boolean; taskGroupChat?: boolean; taskRichComments?: boolean; taskRichText?: boolean; submissionCheck?: boolean; taskCollection?: boolean; administration?: boolean; organizationManagement?: boolean; coolDirectory?: boolean; noteCc?: boolean; mailBackupImport?: boolean; mailBackupFiles?: boolean; profiles?: boolean; taskDeltas?: boolean; taskSummaries?: boolean; announcements?: boolean; announcementOptions?: boolean; announcementRichText?: boolean; announcementAuthorFilter?: boolean; announcementReadFilter?: boolean; collaboration?: boolean; channelFiles?: boolean; channelOrganization?: boolean; channelManagement?: boolean; defaultChannels?: boolean; channelAccessSettings?: boolean; directHiding?: boolean; channelPolls?: boolean; taskAnswers?: boolean; shortAnswerForms?: boolean; mixedAnswerForms?: boolean; threads?: boolean; taskLists?: boolean; taskReminders?: boolean; taskNotificationRead?: boolean; submissionConversations?: boolean; channelWideMentions?: boolean }
   user: SchoolUser
   users: SchoolUser[]
   /** Accounts with an authenticated server connection in the last 45 seconds. */
@@ -139,7 +146,64 @@ export interface AssignmentCorrection {
   suggestedId: string | null
   noticeId: number
 }
-export type SchoolAction = 'import-accounts' | 'account-template' | 'request-assignment-correction' | 'resolve-assignment-correction' | 'task-document' | 'save-task-document' | 'timetable-day' | 'timetable-week' | 'change-timetable' | 'cancel-timetable-change' | 'timetable-choices' | 'select-timetable' | 'admin-timetables' | 'choose-timetable' | 'export-timetable' | 'save-timetables' | 'task-collection' | 'save-task-collection' | 'export-task-collection' | 'admin-overview' | 'admin-items' | 'admin-settings' | 'admin-update-item' | 'admin-backup' | 'admin-sessions' | 'update-profile' | 'profile-avatar' | 'update-channel' | 'archive-channel' | 'remove-channel-member' | 'set-channel-manager' | 'read-announcement' | 'announcements' | 'announcement' | 'create-announcement' | 'acknowledge-announcement' | 'archive-announcement' | 'desktop-alert' | 'search' | 'direct' | 'read-mention' | 'message-updates' | 'edit-message' | 'delete-message' | 'vote-poll' | 'close-poll' | 'react-message' | 'pin-message' | 'archive-task' | 'snapshot' | 'create-task' | 'update-task' | 'status' | 'comment' | 'create-user' | 'update-user' | 'password' | 'read-notifications' | 'create-channel' | 'channel-messages' | 'send-channel-message' | 'read-channel' | 'discard-channel-file' | 'browse-channels' | 'join-channel' | 'leave-channel' | 'star-channel' | 'set-direct-hidden' | 'invite-channel' | 'thread-messages' | 'read-thread' | 'follow-thread'
+export type PublicCalendar = 'official' | 'staff'
+export type CalendarKind = PublicCalendar | 'grade' | 'department'
+export type CalendarRole = 'reader'|'writer'|'manager'
+export interface CalendarGroup {
+  canDelete?: boolean
+  ownerId?: string | null
+  invitedIds?: string[]
+  muted?: boolean
+  source?: 'department'|'group'|'grade'|'cool'|'archive'|null
+  role?: CalendarRole
+  defaultRole?: 'reader'|'writer'
+  roles?: Record<string,CalendarRole>
+  id: string
+  kind: 'grade' | 'department'
+  name: string
+  members: string[]
+}
+export interface CalendarAlert {
+  announcementId?: string
+  id: number
+  eventId: string
+  kind: CalendarKind
+  groupId?: string
+  title: string
+  actor: string
+  action: 'create' | 'update' | 'delete'
+  previous?: string
+  current?: string
+  createdAt: string
+}
+export interface SchoolEvent {
+  importBatch?: string
+  importSource?: 'document' | 'neis'
+  groupId?: string
+  announcementId?: string
+  selectedAudience?: boolean
+  id: string
+  kind: CalendarKind
+  author: string
+  version: number
+  title: string
+  description: string
+  date: string
+  endDate: string
+  allDay: boolean
+  timeText: string
+  endTimeText: string
+}
+export interface SchoolCalendar {
+  staffCanCreate?: boolean
+  invitations?: Array<{id:string;name:string;inviter:string}>
+  revision: string
+  groupAccess?: boolean
+  groups?: CalendarGroup[]
+  policies: Record<PublicCalendar, 'all' | string[]>
+  events: SchoolEvent[]
+}
+export type SchoolAction = 'calendar-import' | 'change-calendar' | 'save-archive-file' | 'attach-archive-file' | 'export-cool-udb' | 'export-archive' | 'school-notes' | 'school-note' | 'send-school-note' | 'read-school-note' | 'download-note-file' | 'export-school-notes' | 'export-cool-directory' | 'import-mail-backup' | 'admin-organization' | 'save-organization' | 'admin-cool-directory' | 'save-cool-directory' | 'import-accounts' | 'account-template' | 'request-assignment-correction' | 'resolve-assignment-correction' | 'task-document' | 'save-task-document' | 'timetable-day' | 'timetable-week' | 'change-timetable' | 'cancel-timetable-change' | 'timetable-choices' | 'select-timetable' | 'admin-timetables' | 'choose-timetable' | 'export-timetable' | 'save-timetables' | 'task-collection' | 'save-task-collection' | 'export-task-collection' | 'admin-overview' | 'admin-items' | 'admin-settings' | 'admin-update-item' | 'admin-backup' | 'admin-sessions' | 'update-profile' | 'profile-avatar' | 'update-channel' | 'archive-channel' | 'remove-channel-member' | 'set-channel-manager' | 'read-announcement' | 'announcements' | 'announcement' | 'create-announcement' | 'acknowledge-announcement' | 'archive-announcement' | 'desktop-alert' | 'search' | 'direct' | 'read-mention' | 'message-updates' | 'edit-message' | 'delete-message' | 'vote-poll' | 'close-poll' | 'react-message' | 'pin-message' | 'archive-task' | 'snapshot' | 'create-task' | 'update-task' | 'status' | 'comment' | 'create-user' | 'update-user' | 'password' | 'read-notifications' | 'create-channel' | 'channel-messages' | 'send-channel-message' | 'read-channel' | 'discard-channel-file' | 'browse-channels' | 'join-channel' | 'leave-channel' | 'star-channel' | 'set-direct-hidden' | 'invite-channel' | 'thread-messages' | 'read-thread' | 'follow-thread'
 export interface PendingTaskFile { id: string; name: string; size: number }
 export interface SchoolApi {
   setUnreadBadge: (count: number) => Promise<void>
@@ -157,21 +221,44 @@ export interface SchoolApi {
   discardTaskFiles: (ids: string[]) => Promise<void>
   uploadNoticeImage: (channelId: string) => Promise<{file: ChannelFile; dataUrl: string} | null>
   noticeImage: (fileId: string) => Promise<string>
+  attachmentImage: (source: 'note' | 'channel', fileId: string) => Promise<{ type: string; bytes: Uint8Array<ArrayBuffer> }>
   uploadChannel: (channelId: string, dropped?: File, onProgress?: ReportUpload) => Promise<ChannelFile | null>
   downloadChannel: (fileId: string, name: string) => Promise<boolean>
   download: (fileId: string, name: string) => Promise<boolean>
 }
 
 export interface SchoolSettings {
+  noteMode?: 'cool' | 'school'
   name: string; description: string; version: number; memberPrivateChannels: boolean; memberTasks: boolean; memberAnnouncements: boolean; readOnly: boolean; sessionDays: number; auditRetentionDays?: number
 }
+export interface OrganizationUnit {
+  kind: 'department' | 'group'
+  name: string
+  userIds: string[]
+  secondaryIds?: string[]
+}
+export interface OrganizationRoster {
+  supportsSecondary?: boolean
+  version: string
+  units: OrganizationUnit[]
+  users: Pick<SchoolUser, 'id' | 'name' | 'username' | 'department' | 'active'>[]
+  linkedNames: string[]
+}
+
+export interface ClientVersionReport {
+  userId: string
+  version: string
+  status: 'current' | 'outdated' | 'newer' | 'development' | 'unpublished'
+  seenAt: number
+}
 export interface AdminOverview {
+  clientVersions?: { published?: string; supported: boolean; reports: ClientVersionReport[] }
   timetables?: { total: number; linked: number }
-  recentAudit?: Array<{ id: number; actorName: string; action: string; createdAt: string }>
+  recentAudit?: Array<{ id: number; actorName: string; action: string; targetLabel?: string; createdAt: string }>
   loginSessions?: Array<{ userId: string; count: number; expiresAt: number }>
   onlineUserIds?: string[]
   settings: SchoolSettings
-  counts: { users: number; activeUsers: number; admins: number; online: number; channels: number; activeTasks: number; overdueTasks: number; announcements: number; sessions: number }
+  counts: { users: number; activeUsers: number; admins: number; online: number; channels: number; activeTasks: number; overdueTasks: number; announcements: number; unconfirmedAnnouncements?: number; sessions: number }
   storage: { taskCount: number; taskBytes: number; channelCount: number; channelBytes: number; databaseBytes: number }
   backups: Array<{ name: string; bytes: number; createdAt: string }>
   backupAvailable: boolean; backupRunning: boolean; uptimeSeconds: number; serverTime: string

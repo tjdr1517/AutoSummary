@@ -37,3 +37,15 @@ export function schoolDate(): string {
 export function shiftDate(date: string, days: number): string {
   return new Date(new Date(date + 'T00:00:00Z').getTime() + days * 86400000).toISOString().slice(0, 10)
 }
+
+export function schoolWeekDates(date: string) {
+  const day = (new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7
+  return schoolDays.map((_, index) => shiftDate(date, index - day))
+}
+
+export function schoolWeekLabel(dates: string[]) {
+  const [year, month, first] = dates[0].split('-').map(Number)
+  const [endYear, endMonth, last] = dates[4].split('-').map(Number)
+  const suffix = endYear !== year ? endYear + '년 ' + endMonth + '월 ' : endMonth !== month ? endMonth + '월 ' : ''
+  return `${year}년 ${month}월 ${first}일 – ${suffix}${last}일`
+}

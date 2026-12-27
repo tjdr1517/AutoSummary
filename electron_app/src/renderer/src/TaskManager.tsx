@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useStoredState } from './CollaborationTools'
 import type { SchoolTask, SchoolUser, WorkStatus, TaskNotification } from '../../shared/school'
 import { groupTaskNews, taskNewsLabel } from '../../shared/task-notifications'
@@ -7,7 +7,10 @@ import { StatusBadge } from './SchoolWorkspace'
 import { taskDeadline, taskOverdue, taskStatus, workStatusLabels } from './school-hooks'
 import { WorkIcon } from './work-icons'
 import { AssignmentMenu, canRequestCorrection } from './AssignmentCorrection'
+import { WindowedRows } from './WindowedRows'
 import './task-manager.css'
+
+const taskKey = (task: SchoolTask) => task.id
 
 export type TaskFilter = 'mine' | 'requested' | 'all' | 'done' | 'archived' | 'news'
 const scopes: Record<TaskFilter,string> = { mine:'담당 업무', requested:'요청한 업무', all:'전체 진행', news:'새 소식', done:'완료', archived:'보관함' }
@@ -35,7 +38,9 @@ export function TaskManager({ storageKey, filed, onFile, onCorrection, onFocusCo
     setQuery(''); setDepartment(''); setStatus(initialFocus.status || ''); setDeadline(initialFocus.deadline || ''); setNewsOnly(false)
     onFocusConsumed()
   }, [initialFocus])
-  const name = (id: string): string => users.find(u=>u.id===id)?.name || '교직원'
+  const byId = useMemo(() => new Map(users.map(u => [u.id, u])), [users])
+  const name = (id: string): string => byId.get(id)?.name || '교직원'
+  const search = query.trim().toLocaleLowerCase('ko')
   const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date())
   const weekEnd = new Date(Date.parse(today+'T00:00:00+09:00')+6*86400000).toLocaleDateString('sv-SE',{timeZone:'Asia/Seoul'})
   const visibleStatus = (t: SchoolTask): WorkStatus => taskStatus(t, userId, filter === 'mine')
@@ -60,8 +65,9 @@ export function TaskManager({ storageKey, filed, onFile, onCorrection, onFocusCo
     if (deadline==='overdue' && !taskOverdue(t,userId)) return false
     if (deadline==='week' && (!t.dueDate || t.dueDate<today || t.dueDate>weekEnd)) return false
     if (deadline==='none' && t.dueDate) return false
-    if (department && ![t.creatorId,...t.members.map(m=>m.userId)].some(id=>users.find(u=>u.id===id)?.department===department)) return false
-    return `${t.title} ${t.description} ${name(t.creatorId)} ${t.members.map(m=>name(m.userId)).join(' ')}`.toLocaleLowerCase('ko').includes(query.trim().toLocaleLowerCase('ko'))
+    if (department && byId.get(t.creatorId)?.department !== department && !t.members.some(m => byId.get(m.userId)?.department === department)) return false
+    if (!search) return true
+    return `${t.title} ${t.description} ${name(t.creatorId)} ${t.members.map(m=>name(m.userId)).join(' ')}`.toLocaleLowerCase('ko').includes(search)
   }).sort((a,b)=>filter==='news' ? Math.max(...(news.get(b.id)||[]).map(n=>n.id)) - Math.max(...(news.get(a.id)||[]).map(n=>n.id)) : sort==='updated' ? b.updatedAt.localeCompare(a.updatedAt) : sort==='title' ? a.title.localeCompare(b.title,'ko') :
     (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || (a.dueTime || '23:59').localeCompare(b.dueTime || '23:59') || b.updatedAt.localeCompare(a.updatedAt))
   const narrowed = Boolean(query || department || status || deadline || newsOnly)
@@ -115,13 +121,13 @@ export function TaskManager({ storageKey, filed, onFile, onCorrection, onFocusCo
     if (t.creatorId !== userId) return `${relation} · ${name(t.creatorId)} 요청`
     return relation
   }
-  function row(t: SchoolTask): React.JSX.Element {
+  function row(t: SchoolTask, index: number, measure?: (node: HTMLElement | null) => void): React.JSX.Element {
     const action = filter === 'archived' ? null : nextTaskAction(t, userId)
     const actionLabel = t.submissionCheck && action && 'status' in action && action.status === 'done' ? '제출 완료 표시' : action?.label
     const notes = news.get(t.id) || []
     const overdue = taskOverdue(t, userId)
     const dueHint = overdue ? '기한 지남' : t.dueDate === today && visibleStatus(t) !== 'done' && !t.archived ? '오늘 마감' : ''
-    return <tr className={`task-manager-row ${selectedId === t.id ? 'selected' : ''}`} key={t.id}>
+    return <tr ref={measure} data-index={index} aria-rowindex={index+2} className={`task-manager-row ${selectedId === t.id ? 'selected' : ''}`} key={t.id}>
       <td className="task-row-heading">
         <button className="task-manager-title" onClick={() => onOpen(t.id)} aria-current={selectedId === t.id ? 'true' : undefined}>
           <b>{notes.length > 0 && <i className="task-news-dot" aria-label="읽지 않은 업무 소식"/>}{t.title}</b>
@@ -175,25 +181,30 @@ export function TaskManager({ storageKey, filed, onFile, onCorrection, onFocusCo
     </div>
     {narrowed && <div className="task-active-filters"><span>{activeFilters.join(' · ') || '검색 결과'}</span><button onClick={reset}>필터 초기화</button></div>}
     {!visible.length ? <div className="task-manager-empty"><WorkIcon name="tasks" size={26}/><p>{narrowed?'조건에 맞는 업무가 없습니다':filter==='news'?'새 소식을 모두 확인했습니다':filter==='mine'?'담당 업무가 없습니다':filter==='requested'?'요청한 업무가 없습니다':filter==='done'?'완료한 업무가 없습니다':filter==='archived'?'보관된 업무가 없습니다':'등록된 업무가 없습니다'}</p>{narrowed && <button className="button secondary" onClick={reset}>필터 초기화</button>}</div> : layout==='list' ? (
-      <table className="task-manager-table" aria-label="업무 목록">
+      <table className="task-manager-table" aria-label="업무 목록" aria-rowcount={visible.length+1}>
         <thead><tr className="task-manager-columns">
           <th scope="col">업무명</th><th scope="col">진행 상황</th><th scope="col">마감</th><th scope="col">{filter === 'archived' ? '보관 관리' : '내 할 일'}</th>
         </tr></thead>
-        <tbody>{visible.map(row)}</tbody>
+        <WindowedRows kind="table" items={visible} itemKey={taskKey} estimate={68}>{row}</WindowedRows>
       </table>
     ) :
-      <div className="task-manager-board">{(Object.keys(workStatusLabels) as WorkStatus[]).map(s => <section key={s}>
-        <header><StatusBadge status={s}/><span>{visible.filter(t => visibleStatus(t) === s).length}</span></header>
-        {visible.filter(t => visibleStatus(t) === s).map(t => <article className="task-board-entry" key={t.id}>
-          <button className="task-manager-card" onClick={() => onOpen(t.id)} aria-current={selectedId === t.id ? 'true' : undefined}>
-            <b>{news.has(t.id) && <i className="task-news-dot" aria-label="읽지 않은 업무 소식"/>}{t.title}</b>
-            <small>{assignment(t)}</small>
-            {(!!t.pendingCorrections?.length || (t.kind === 'submission' && t.creatorId === userId)) && progress(t)}
-            {news.has(t.id) && <span className="task-news-label">{taskNewsLabel(news.get(t.id)!)}</span>}
-            <span className={taskOverdue(t,userId) ? 'work-overdue' : ''}>{taskDeadline(t)}{taskOverdue(t,userId) ? ' · 기한 지남' : ''}</span>
-          </button>
-          {archiveControl(t)}
-        </article>)}
-      </section>)}</div>}
+      <div className="task-manager-board">{(Object.keys(workStatusLabels) as WorkStatus[]).map(s => {
+        const column = visible.filter(t => visibleStatus(t) === s)
+        return <section key={s}>
+          <header><StatusBadge status={s}/><span>{column.length}</span></header>
+          <WindowedRows kind="board" items={column} itemKey={taskKey} estimate={132}>
+            {(t, index, measure) => <article className="task-board-entry" key={t.id} ref={measure} data-index={index}>
+              <button className="task-manager-card" onClick={() => onOpen(t.id)} aria-current={selectedId === t.id ? 'true' : undefined}>
+                <b>{news.has(t.id) && <i className="task-news-dot" aria-label="읽지 않은 업무 소식"/>}{t.title}</b>
+                <small>{assignment(t)}</small>
+                {(!!t.pendingCorrections?.length || (t.kind === 'submission' && t.creatorId === userId)) && progress(t)}
+                {news.has(t.id) && <span className="task-news-label">{taskNewsLabel(news.get(t.id)!)}</span>}
+                <span className={taskOverdue(t,userId) ? 'work-overdue' : ''}>{taskDeadline(t)}{taskOverdue(t,userId) ? ' · 기한 지남' : ''}</span>
+              </button>
+              {archiveControl(t)}
+            </article>}
+          </WindowedRows>
+        </section>
+      })}</div>}
   </section>
 }

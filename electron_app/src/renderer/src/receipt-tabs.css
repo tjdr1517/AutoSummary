@@ -1,0 +1,10 @@
+.receipt-tabs { display: flex; gap: 4px; margin: 6px 0 10px; padding: 3px; background: var(--surface-soft); border-radius: 8px; }
+.receipt-tabs button {
+  display: flex; flex: 1; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;
+  min-height: 32px; padding: 4px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--muted-bright); font: inherit; font-size: 13px; cursor: pointer;
+}
+.receipt-tabs button:hover { color: var(--text); }
+.receipt-tabs button[aria-selected=true] { color: var(--hub-purple, var(--accent)); background: var(--surface); border-color: var(--line); font-weight: 650; }
+.receipt-tabs button span { color: inherit; font-size: 12px; font-variant-numeric: tabular-nums; }
+.receipt-groups :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

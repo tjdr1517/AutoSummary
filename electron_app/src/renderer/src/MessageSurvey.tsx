@@ -6,7 +6,7 @@ import { confirmAction } from './confirmation'
 import { schoolError } from './school-hooks'
 import './message-survey.css'
 
-export function MessageSurvey({message,dialogOnly=false,onClose}:{message:Message;dialogOnly?:boolean;onClose?:()=>void}):React.JSX.Element {
+export function MessageSurvey({message,dialogOnly=false,onClose,onOpen}:{message:Message;dialogOnly?:boolean;onClose?:()=>void;onOpen?:()=>void}):React.JSX.Element {
  const [open,setOpen]=useState(false),[view,setView]=useState<SurveyView|null>(null),[answers,setAnswers]=useState<SurveyAnswer[]>([]),[stats,setStats]=useState<SurveyStatistics|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('')
  const [tab,setTab]=useState<'content'|'results'>('content')
  const scrollRef=useRef<HTMLDivElement>(null)
@@ -14,7 +14,7 @@ export function MessageSurvey({message,dialogOnly=false,onClose}:{message:Messag
  function close():void {if(busy)return;setOpen(false);onClose?.()}
  useEffect(()=>{scrollRef.current?.scrollTo({top:0})},[tab])
  function apply(next:SurveyView):void {setView(next);setAnswers(next.reply?.answers||[]);setStats(null);setTab('content')}
- async function load():Promise<void>{setOpen(true);setBusy(true);setError('');try{
+ async function load():Promise<void>{if(!open)onOpen?.();setOpen(true);setBusy(true);setError('');try{
   const next=await window.coolcalendar.getSurvey(message.key,message.direction)
   const keepDraft=open&&view?.survey.id===next.survey.id&&view.userId===next.userId&&!view.reply&&!next.reply
   if(keepDraft){setView(next);setStats(null);setTab('content')}else apply(next)

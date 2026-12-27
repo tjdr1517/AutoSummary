@@ -13,6 +13,7 @@ export function draftExpiresAt(updated: number): number {
 
 export interface MessageDraft {
   recipientKeys: number[]
+  ccKeys?: number[]
   title: string
   body: string
   richBody: RichNode
@@ -46,6 +47,7 @@ export interface DraftContext {
   uncertain: boolean
 }
 export interface MessageDraftApi {
+  prepare: (enabled: boolean) => Promise<void>
   open: (mailboxId: string, request: ComposeRequest) => Promise<void>
   list: (mailboxId: string) => Promise<DraftSummary[]>
   remove: (mailboxId: string, id: string) => Promise<void>

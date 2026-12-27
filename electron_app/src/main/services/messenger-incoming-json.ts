@@ -24,8 +24,8 @@ function attachmentList(value: unknown): string {
   if (!Array.isArray(value)) return ''
   const files = value.flatMap(item => {
     const file = object(item)
-    const name = win32.basename(text(file?.name))
-    return name && !/[|\x00-\x1f]/.test(name) ? [{ name, size: number(file?.size) }] : []
+    const name = win32.basename(text(file?.name)).trim()
+    return name && name !== '.' && name !== '..' && !/[|\x00-\x1f]/.test(name) ? [{ name, size: number(file?.size) }] : []
   })
   return files.length
     ? `|${files.length}|${files.reduce((sum, file) => sum + file.size, 0)};${files.map(file => file.size).join(';')}|${files.map(file => `|${file.name}||`).join('')}`
@@ -37,7 +37,7 @@ function memo(value: unknown, userKey: number, fallbackDate: string): IncomingMe
   if (!row) return
   const memoId = number(row.msgIdentity)
   const senderKey = number(row.senderIdentity)
-  if (!memoId || !senderKey || typeof row.message !== 'string') return
+  if (!memoId || !senderKey) return
 
   const recipient = object(row.recipient)
   const recipientKeys = memberKeys(recipient?.re)
@@ -47,13 +47,22 @@ function memo(value: unknown, userKey: number, fallbackDate: string): IncomingMe
   } else if (senderKey === userKey && number(row.recipientType)) {
     return
   }
-  const date = text(row.sendDate)
+  // File-only deliveries may omit the body. A routing notification with
+  // no usable content must still be ignored.
+  const filePath = attachmentList(row.filePath)
+  if (typeof row.message !== 'string' && !(row.message == null && filePath)) return
+  const date = text(row.sendDate).trim()
+  // A real zero means read. An absent, malformed or negative value is not
+  // a receipt number and must never be sent to Gentoo.
+  const token = typeof row.isRead === 'string' && /^\d+$/.test(row.isRead) ? Number(row.isRead) : row.isRead
+  const known = typeof token === 'number' && Number.isSafeInteger(token) && token >= 0 && token <= 0x7fffffff
   return {
     memoId, senderKey, recipientKeys, ccKeys,
     senderId: text(row.senderId), senderName: text(row.senderName),
-    title: text(row.title), text: '', richBody: row.message,
-    receivedAt: date || fallbackDate, unread: number(row.isRead),
-    fileSessionId: text(row.fileSessionId), filePath: attachmentList(row.filePath),
+    title: text(row.title), text: '', richBody: text(row.message),
+    receivedAt: date || fallbackDate, ...(!date && { fallbackDate: true }),
+    unread: known ? token : -1, ...(!known && { missingReceipt: true }),
+    fileSessionId: text(row.fileSessionId), filePath,
     linkUrl: text(row.linkURL)
   }
 }

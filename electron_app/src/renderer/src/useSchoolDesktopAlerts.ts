@@ -4,9 +4,9 @@ import { useStoredState } from './CollaborationTools'
 import type { SchoolState } from './school-hooks'
 import { defaultSchoolAlerts, newSchoolAlerts, unreadSchoolCount, type SchoolAlertCategory, type SchoolAlertPreferences, type SchoolDesktopAlert } from './school-notifications'
 
-const reminderTitles = { chats: '읽지 않은 대화', tasks: '확인하지 않은 업무 알림', announcements: '읽지 않은 학교 공지' }
+const reminderTitles = { chats: '읽지 않은 대화', tasks: '확인하지 않은 업무 알림', announcements: '확인하지 않은 학교 공지·일정' }
 function category(alert: SchoolDesktopAlert): SchoolAlertCategory {
-  return alert.kind === 'chat' ? 'chats' : alert.kind === 'announcement' ? 'announcements' : 'tasks'
+  return alert.kind === 'chat' ? 'chats' : alert.kind === 'announcement' || alert.kind === 'calendar' ? 'announcements' : 'tasks'
 }
 
 export function useSchoolDesktopAlerts({ connection, data, online }: SchoolState) {
@@ -40,7 +40,7 @@ export function useSchoolDesktopAlerts({ connection, data, online }: SchoolState
     }
     // Compare with an empty inbox to reuse the same audience, read and mute filters as arrival alerts.
     const unread = newSchoolAlerts({ ...data, notifications: [], tasks: [], channels: [], threadActivity: [], mentions: [],
-      notificationMessages: [], pendingAnnouncements: [], announcementNotifications: [], serverTime: '' }, data, preferences)
+      notificationMessages: [], calendarAlerts: [], pendingAnnouncements: [], announcementNotifications: [], serverTime: '' }, data, preferences)
     const cleanups: Array<() => void> = []
     for (const key of Object.keys(reminderTitles) as SchoolAlertCategory[]) {
       const minutes = intervals[key] ?? 0

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import type { MessageRecipient } from '../../shared/types'
+import { RecipientTabs } from './ReceiptTabs'
 import { WorkIcon } from './work-icons'
 import './received-message-recipients.css'
 
@@ -7,17 +8,50 @@ function searchKey(value: string): string {
   return value.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
 }
 
+// Some Gentoo display names repeat the account name after the job title.
+export function mailDisplayName(value: string): string {
+  return value.trim().replace(/^([가-힣]{2,5})(\s+.*?)?\s*\(\1\)$/, '$1$2').trimEnd()
+}
+
+function personParts(value: string) {
+  const label = mailDisplayName(value)
+  // School assignments are free text. Keep numbered accounts and placeholders intact.
+  const match = /^([가-힣]{2,5})\s+(.+)$/.exec(label)
+  if (match && !/^\d+$/.test(match[2]) && label !== '알 수 없음') {
+    return { name: match[1], role: match[2] }
+  }
+  return { name: label }
+}
+
+export function MailPerson({ value }: { value: string }) {
+  const { name, role } = personParts(value)
+  return <span className="mail-person" title={value}><strong>{name}</strong>{role && <> <span className="mail-role">{role}</span></>}</span>
+}
+
 function Names({ label, people }: { label: string; people: MessageRecipient[] }): React.JSX.Element {
   return <ul aria-label={label + ' 목록'}>{people.map((person, index) =>
-    <li key={person.memberKey ?? person.name + ':' + index}>{person.name}</li>
+    <li key={person.memberKey ?? person.name + ':' + index}><MailPerson value={person.name}/></li>
   )}</ul>
 }
 
-function RecipientList({ label, recipients }: { label: string; recipients: MessageRecipient[] }): React.JSX.Element {
+export function RecipientRow({ label, recipients = [], controls }: { label: string; recipients?: MessageRecipient[]; controls?: React.ReactNode }) {
+  return <tr>
+    <th scope="row">{label}</th>
+    <td><div className="mail-recipient-line">
+      <div className="recipient-block">
+        {recipients.length ? <RecipientList label={label} recipients={recipients}/> :
+          <span className="received-recipients-empty">정보 없음</span>}
+      </div>
+      {controls}
+    </div></td>
+  </tr>
+}
+
+function RecipientList({ label, recipients, showLabel }: { label: string; recipients: MessageRecipient[]; showLabel?: boolean }): React.JSX.Element {
   const [query, setQuery] = useState('')
   const summary = useRef<HTMLElement>(null)
   if (recipients.length <= 3) return <div className="recipient-inline">
-    <span className="recipient-label">{label}</span>
+    {showLabel && <span className="recipient-label">{label}</span>}
     <Names label={label} people={recipients}/>
   </div>
 
@@ -32,9 +66,10 @@ function RecipientList({ label, recipients }: { label: string; recipients: Messa
         summary.current?.focus()
       }
     }}>
-    <summary ref={summary}>
-      <span className="recipient-label">{label}</span>
-      <b className="recipient-count">{recipients.length}명</b>
+    <summary ref={summary} title={label + ' 전체 명단 보기 또는 접기'}>
+      {showLabel && <span className="recipient-label">{label}</span>}
+      <span className="recipient-preview">{recipients.slice(0, 2).map(person => personParts(person.name).name).join(', ')}</span>
+      <span className="recipient-count">외 {recipients.length - 2}명</span>
       <span className="recipient-chevron"><WorkIcon name="chevronDown" size={16}/></span>
     </summary>
     <div className="recipient-panel">
@@ -49,7 +84,9 @@ function RecipientList({ label, recipients }: { label: string; recipients: Messa
 
 export function ReceivedMessageRecipients({ recipients = [], ccRecipients = [] }: { recipients?: MessageRecipient[]; ccRecipients?: MessageRecipient[] }): React.JSX.Element {
   return <div className="recipient-block">
-    {recipients.length ? <RecipientList label="받는 사람" recipients={recipients} /> : <div className="recipient-inline received-recipients-empty"><span className="recipient-label">받는 사람</span><span>정보 없음</span></div>}
-    {ccRecipients.length > 0 && <RecipientList label="참조" recipients={ccRecipients} />}
+    {!recipients.length && <div className="recipient-inline received-recipients-empty"><span className="recipient-label">받는 사람</span><span>정보 없음</span></div>}
+    <RecipientTabs direct={recipients} copies={ccRecipients}>
+      {(visible, label) => visible.length ? <RecipientList key={label} label={label} recipients={visible} showLabel={!recipients.length || !ccRecipients.length}/> : null}
+    </RecipientTabs>
   </div>
 }

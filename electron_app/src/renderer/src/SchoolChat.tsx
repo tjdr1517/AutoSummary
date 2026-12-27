@@ -1,3 +1,5 @@
+import { visibleDialog } from './visible-dialog'
+import { AttachmentImage, canPreviewImage } from './AttachmentImage'
 import { UploadMeter } from './UploadMeter'
 import type { UploadProgress } from '../../shared/upload-progress'
 import { linkMessageText } from './message-links'
@@ -6,17 +8,33 @@ import { confirmAction } from './confirmation'
 import { UserAvatar } from './SchoolProfiles'
 import { HistoryBlock } from './HistoryBlock'
 import { PollCard, PollEditor } from './ChannelPoll'
-import { ChannelComposer } from './ChannelComposer'
+import { ChannelComposer, type PendingChannelFile } from './ChannelComposer'
 import { mentionsEveryone } from '../../shared/mentions'
 import { announcementCategoryLabel } from '../../shared/announcements'
 import { mentionIds, MessageBody } from './CollaborationTools'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Component, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { ChannelDrafts } from './channel-drafts'
 import type { Announcement, ChannelFile, ChannelHistory, ThreadHistory, ChannelMessage, SchoolChannel } from '../../shared/school'
 import { schoolError, workStatusLabels, type SchoolState } from './school-hooks'
 import { WorkIcon } from './work-icons'
 import type { WorkDraft } from './SchoolWorkspace'
 
-export function ChannelConversation({ channel, school, draft, onDraftChange, onDraftSent, files, onFilesChange, onTaskDraft, onOpenTask, threadId, activeThreadId, onOpenThread, onCloseThread, onOpenAnnouncement, onCreateAnnouncement, announcementDiscussion = false, focusDiscussion = false }: { announcementDiscussion?: boolean; focusDiscussion?: boolean; onOpenAnnouncement?: (id:string) => void; onCreateAnnouncement?: () => void; onOpenTask?: (id: string) => void; threadId?: string; activeThreadId?: string; onOpenThread?: (id: string) => void; onCloseThread?: () => void; channel: SchoolChannel; school: SchoolState; files: ChannelFile[]; onFilesChange: (update: (files: ChannelFile[]) => ChannelFile[]) => void; onDraftSent: (value: string) => void; draft: string; onDraftChange: (value: string) => void; onTaskDraft: (draft: WorkDraft) => void }): React.JSX.Element {
+const seoulDay = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'short' })
+const dayLabel = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'long' })
+
+export class ChannelBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render(): ReactNode {
+    if (!this.state.failed) return this.props.children
+    return <div className="work-alert" role="alert">
+      대화를 표시하는 중 오류가 발생했습니다.
+      <button className="button secondary small" onClick={() => this.setState({ failed: false })}>다시 열기</button>
+    </div>
+  }
+}
+
+export function ChannelConversation({ channel, school, drafts, draftKey, onDraftSent, files, onFilesChange, onTaskDraft, onOpenTask, threadId, activeThreadId, onOpenThread, onCloseThread, onOpenAnnouncement, onCreateAnnouncement, announcementDiscussion = false, focusDiscussion = false }: { announcementDiscussion?: boolean; focusDiscussion?: boolean; onOpenAnnouncement?: (id:string) => void; onCreateAnnouncement?: () => void; onOpenTask?: (id: string) => void; threadId?: string; activeThreadId?: string; onOpenThread?: (id: string) => void; onCloseThread?: () => void; channel: SchoolChannel; school: SchoolState; files: PendingChannelFile[]; onFilesChange: (update: (files: PendingChannelFile[]) => PendingChannelFile[]) => void; onDraftSent: (value: string) => void; drafts: ChannelDrafts; draftKey: string; onTaskDraft: (draft: WorkDraft) => void }): React.JSX.Element {
   const [pollOpen,setPollOpen]=useState(false)
   const [rootExpanded,setRootExpanded]=useState(false)
   const [confirming,setConfirming]=useState<string|null>(null), confirmBusy=useRef(false)
@@ -32,8 +50,10 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
   const followBusy = useRef(false)
   const [following, setFollowing] = useState(false)
   const [newBelow, setNewBelow] = useState(false), [sentWhileReading, setSentWhileReading] = useState(false)
+  const pendingUnread = useRef(0)
   const bottomPinned = useRef(true)
   const scroller = useRef<HTMLDivElement>(null), lastSeq = useRef(0), acknowledged = useRef(0), alive = useRef(true)
+  const reading = useRef(0)
   const fetchBusy = useRef(false), sendBusy = useRef(false), requestId = useRef(crypto.randomUUID()), requestBody = useRef('')
   const reload = useRef<() => Promise<void>>(async () => {})
   const refreshSchool = useRef(school.refresh); refreshSchool.current = school.refresh
@@ -46,6 +66,7 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     else blocks.push([message])
   }
   const messageIndexes = new Map(messages.map((message, index) => [message.id, index]))
+  const oneToOne = Boolean(channel.direct && channel.memberIds.length === 2)
   const members = users.filter((person) => school.data?.capabilities?.channelOrganization ? channel.memberIds.includes(person.id) : channel.visibility === 'school' ? person.active : channel.memberIds.includes(person.id))
   async function changes():Promise<void>{
     if(!school.data?.capabilities?.collaboration||changesBusy.current)return
@@ -65,18 +86,46 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     return history.scrollHeight - history.scrollTop - history.clientHeight < 64
   }
   async function acknowledge(): Promise<void> {
-    if (!school.online || !scroller.current?.getClientRects().length || !document.hasFocus() || document.hidden || !atBottom() || lastSeq.current <= acknowledged.current) return
-    const dialogs = [...document.querySelectorAll('[role="dialog"]')]
-    if (dialogs.length && (!announcementDiscussion || scroller.current.closest('[role="dialog"]') !== dialogs.at(-1))) return
+    const seq = lastSeq.current
+    if (!school.online || !alive.current || pendingUnread.current || seq <= Math.max(acknowledged.current, reading.current) ||
+        document.hidden || !document.hasFocus() || !scroller.current?.checkVisibility({visibilityProperty:true}) || !atBottom()) return
+    const dialog = visibleDialog()
+    if (dialog && (!announcementDiscussion || !dialog.contains(scroller.current))) return
     if (announcementDiscussion) {
       const viewport = scroller.current.closest('.announcement-detail')?.getBoundingClientRect()
       const history = scroller.current.getBoundingClientRect()
       // Opening the notice does not read questions below the visible portion of the document.
       if (!viewport || history.bottom > viewport.bottom + 1 || history.bottom < viewport.top || history.top > viewport.bottom) return
     }
-    const seq = lastSeq.current
-    try { await window.coolcalendar.school.request(threadId ? 'read-thread' : 'read-channel', { channelId: channel.id, rootId: threadId, throughSeq: seq }); acknowledged.current = Math.max(acknowledged.current, seq); if (alive.current) void refreshSchool.current() } catch { /* Retry on the next visible poll. */ }
+    reading.current = seq
+    try {
+      await window.coolcalendar.school.request(threadId ? 'read-thread' : 'read-channel', {
+        channelId: channel.id, rootId: threadId, throughSeq: seq
+      })
+      acknowledged.current = Math.max(acknowledged.current, seq)
+      if (!threadId) setUnreadFrom(first => first <= seq ? 0 : first)
+      if (alive.current) void refreshSchool.current()
+    } catch { /* Retry while this conversation is visible. */ }
+    finally { if (reading.current === seq) reading.current = 0 }
   }
+  // A resumed conversation can receive a whole screenful in one incremental fetch.
+  // Wait for the new DOM before measuring the end or advancing the read position.
+  useLayoutEffect(() => {
+    const history = scroller.current
+    if (!history || !pendingUnread.current || pendingUnread.current !== unreadFrom) return
+    const divider = history.querySelector('.unread-divider')
+    if (!divider) return
+    pendingUnread.current = 0
+    history.scrollTop += divider.getBoundingClientRect().top - history.getBoundingClientRect().top
+    bottomPinned.current = atBottom()
+    void acknowledge()
+  }, [messages, unreadFrom])
+  useEffect(() => {
+    if (threadId || !unreadFrom || pendingUnread.current) return
+    if (unreadFrom <= (channel.lastReadSeq ?? 0) || messages.some(m => m.seq === unreadFrom && m.deleted)) {
+      setUnreadFrom(0)
+    }
+  }, [channel.lastReadSeq, threadId, messages, unreadFrom])
   function bottom(): void {
     bottomPinned.current=true
     if (announcementDiscussion) scroller.current?.lastElementChild?.scrollIntoView({block:'nearest'})
@@ -86,7 +135,14 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
   useEffect(()=>{
     if (announcementDiscussion) return
     const element=scroller.current;if(!element)return
-    const observer=new ResizeObserver(()=>{if(bottomPinned.current)element.scrollTop=element.scrollHeight})
+    // The main chat is hidden when a thread fills a narrow window or another tab is open.
+    let visible=element.clientHeight>0
+    const observer=new ResizeObserver(()=>{
+      const shown=element.clientHeight>0
+      if(shown && bottomPinned.current)element.scrollTop=element.scrollHeight
+      if(shown && !visible)void reload.current()
+      visible=shown
+    })
     observer.observe(element);return()=>observer.disconnect()
   },[])
   async function latest():Promise<void>{
@@ -119,15 +175,26 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
         const pinned = atBottom()
         if (threadId) { setRoot(history.root); setFollowed(history.followed); lastSeq.current = Math.max(lastSeq.current, history.root.seq) }
         if (initial || threadId) setHasMore(history.hasMore)
-        if(!threadId) { const more=initial ? Boolean(history.moreNewer) : history.hasMore;catchupPaused.current=more;setMoreNewer(more);if(initial)setUnreadFrom(history.unreadFrom || 0) }
+        if (!threadId) {
+          const more = initial ? Boolean(history.moreNewer) : history.hasMore
+          catchupPaused.current = more
+          setMoreNewer(more)
+        }
         if (history.nextAfter !== undefined) lastSeq.current = history.nextAfter
         if (history.threadUpdates?.length) setMessages(current => current.map(message => ({ ...message, ...history.threadUpdates?.find(update => update.id === message.id) })))
         if (history.messages.length) {
+          let firstUnread = pendingUnread.current || history.unreadFrom
+          if (!firstUnread && !initial && !threadId && pinned) {
+            firstUnread = history.messages.find(message => !message.deleted && message.authorId !== userId)?.seq
+          }
           lastSeq.current = history.nextAfter ?? history.messages.at(-1)!.seq
           setMessages((current) => [...new Map([...current, ...history.messages].map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq))
           if(nextBatch.current) { nextBatch.current=false; const first=history.messages[0].id;requestAnimationFrame(()=>{const el=scroller.current?.querySelector(`[data-message-id="${first}"]`);if(alive.current&&scroller.current&&el)scroller.current.scrollTop+=el.getBoundingClientRect().top-scroller.current.getBoundingClientRect().top}) }
-          else if(initial && history.unreadFrom) requestAnimationFrame(()=>{if(alive.current && scroller.current){const divider=scroller.current.querySelector('.unread-divider'); if(divider)scroller.current.scrollTop+=divider.getBoundingClientRect().top-scroller.current.getBoundingClientRect().top;void acknowledge()}})
-          else if (initial && announcementDiscussion) requestAnimationFrame(() => { if (alive.current) void acknowledge() })
+          else if (firstUnread) {
+            pendingUnread.current = firstUnread
+            bottomPinned.current = false
+            setUnreadFrom(firstUnread)
+          } else if (initial && announcementDiscussion) requestAnimationFrame(() => { if (alive.current) void acknowledge() })
           else if (initial || pinned) requestAnimationFrame(() => { if (alive.current) bottom() }); else setNewBelow(true)
         } else void acknowledge()
         setError('')
@@ -143,13 +210,19 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
       else void load()
     })
     let ticks = 0
-    const timer = window.setInterval(() => { if ((!live || ++ticks % 12 === 0) && document.hasFocus()) void load() }, 5000)
-    const focus = (): void => { void load() }
+    const timer = window.setInterval(() => {
+      if (!document.hasFocus()) return
+      if (!live || ++ticks % 12 === 0) void load()
+      void acknowledge()
+    }, 5000)
+    const focus = (): void => { void load(); void acknowledge() }
+    const retryRead = (): void => { if (alive.current) void acknowledge() }
     window.addEventListener('focus', focus)
+    document.addEventListener('focusin', retryRead)
     const documentScroller = announcementDiscussion ? scroller.current?.closest('.announcement-detail') : null
     const readVisible = (): void => { bottomPinned.current=atBottom(); if (atBottom()) setNewBelow(false); void acknowledge() }
     documentScroller?.addEventListener('scroll', readVisible, {passive:true})
-    return () => { unsubscribe?.(); alive.current = false; window.clearInterval(timer); window.removeEventListener('focus', focus); documentScroller?.removeEventListener('scroll', readVisible) }
+    return () => { unsubscribe?.(); alive.current = false; window.clearInterval(timer); window.removeEventListener('focus', focus); document.removeEventListener('focusin', retryRead); documentScroller?.removeEventListener('scroll', readVisible) }
   }, [channel.id, threadId])
   useEffect(() => {
     if (!announcementDiscussion || !focusDiscussion || !root) return
@@ -175,7 +248,10 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
       for (const item of dropped ?? [undefined]) {
         if (!alive.current) break
         const file = await window.coolcalendar.school.uploadChannel(channel.id, item, progress => { if (alive.current) setUploadProgress(progress) })
-        if (file) onFilesChange(current => [...current, file])
+        if (file) {
+          const preview = item && /^image\/(png|jpeg|webp|gif)$/i.test(item.type) ? item : undefined
+          onFilesChange(current => [...current, { ...file, preview }])
+        }
       }
     } catch (reason) { if (alive.current) setActionError(schoolError(reason)) }
     finally { uploadBusy.current = false; if (alive.current) setUploading(false) }
@@ -192,8 +268,8 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     catch (reason) { if (alive.current) setActionError(schoolError(reason)) }
     finally { if (alive.current) setDownloading('') }
   }
-  async function submit(event?: FormEvent): Promise<void> {
-    event?.preventDefault(); if (channel.archived || sendBusy.current || uploadBusy.current || (!draft.trim() && !files.length) || !school.online) return
+  async function submit(draft: string): Promise<void> {
+    if (channel.archived || sendBusy.current || uploadBusy.current || (!draft.trim() && !files.length) || !school.online) return
     const notifyAll = mentionsEveryone(draft)
     if (notifyAll && (threadId || !school.data?.capabilities?.channelWideMentions)) { setActionError(threadId ? '모두에게 알림은 대화방의 새 메시지에서 사용할 수 있어요.' : '학교 서버를 업데이트한 뒤 모두에게 알림을 사용할 수 있어요.'); return }
     if (notifyAll && !draft.replace(/(^|\s)@모두(?=$|\s|[.,!?，。！？])/gu, '$1').trim() && !files.length) { setActionError('함께 보낼 메시지나 파일을 추가해 주세요.'); return }
@@ -240,7 +316,12 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
           <button className="button secondary small" onClick={()=>onOpenAnnouncement?.(message.announcementId!)}>공지 상세 보기</button>
         </div>}
         {Boolean(message.pinned) && <small className="message-pin-label">📌 고정한 메시지</small>}
-        {Boolean(message.files?.length) && <div className="channel-files">{message.files!.map(file => <button type="button" className="channel-file" key={file.id} disabled={Boolean(downloading) || !school.online} onClick={() => void download(file)} aria-label={`${file.name} 다운로드`}><span className="channel-file-symbol"><WorkIcon name="file" size={20} /></span><span><b>{file.name}</b><small>{fileSize(file.size)} · {downloading === file.id ? '저장 중…' : '다운로드'}</small></span><WorkIcon name="download" size={17} /></button>)}</div>}
+        {Boolean(message.files?.length) && <div className="channel-files">{message.files!.map(file => {
+          const save = <button type="button" className="channel-file" key={file.id} disabled={Boolean(downloading) || !school.online} onClick={() => void download(file)} aria-label={`${file.name} 다운로드`}><span className="channel-file-symbol"><WorkIcon name="file" size={20} /></span><span><b>{file.name}</b><small>{fileSize(file.size)} · {downloading === file.id ? '저장 중…' : '다운로드'}</small></span><WorkIcon name="download" size={17} /></button>
+          return school.online && canPreviewImage(file.name)
+            ? <div className="channel-image-card" key={file.id}><AttachmentImage id={file.id} name={file.name}/>{save}</div>
+            : save
+        })}</div>}
         {school.data?.tasks.filter(t => t.source?.messageId === message.id).map(t => <button key={t.id} className="message-linked-task" onClick={() => onOpenTask?.(t.id)}><WorkIcon name="tasks" size={16} /><span><b>{t.title}</b><small>{workStatusLabels[t.status]} · {name(t.members.find(m => m.role === 'assignee')?.userId || '')}</small></span><WorkIcon name="arrow" size={15} /></button>)}
         {Boolean(message.reactions?.length) && !message.deleted && <div className="message-reactions">{[...new Set(message.reactions!.map(r => r.emoji))].map(emoji => <button key={emoji} title={message.reactions!.filter(r => r.emoji === emoji).map(r => name(r.userId)).join(', ')} aria-label={`${emoji} 반응`} aria-pressed={reacts(emoji)} disabled={!school.online || channel.archived} onClick={() => react(emoji)}>{emoji} {message.reactions!.filter(r => r.emoji === emoji).length}</button>)}</div>}
         {!threadId && !message.deleted && school.data?.capabilities?.threads && Boolean(message.replyCount) && <button className="channel-reply-link" onClick={() => onOpenThread?.(message.id)}><WorkIcon name="chat" size={15} />답글 {message.replyCount}개<span>대화 열기 →</span></button>}
@@ -262,23 +343,34 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     } catch (reason) { if (alive.current) setActionError(schoolError(reason)) }
     finally { followBusy.current = false; if (alive.current) setFollowing(false) }
   }
-  return <section {...fileDrop(files => attach(files), busy || uploading || !school.online || Boolean(channel.archived) || !school.data?.capabilities?.channelFiles || Boolean(channel.announcements && !threadId))} className={`channel-conversation ${announcementDiscussion ? 'notice-discussion' : threadId ? 'thread-panel' : 'channel-main'}`} aria-label={announcementDiscussion ? '공지 질문·답변' : threadId ? '질문별 답글' : `${channel.name} 대화`} onKeyDown={e => { if(threadId && !announcementDiscussion && e.key === 'Escape' && !e.nativeEvent.isComposing && !document.querySelector('[role="dialog"]')) { e.stopPropagation();onCloseThread?.() } }}>
+  return <section {...fileDrop(files => attach(files), busy || uploading || !school.online || Boolean(channel.archived) || !school.data?.capabilities?.channelFiles || Boolean(channel.announcements && !threadId))} className={`channel-conversation ${announcementDiscussion ? 'notice-discussion' : threadId ? 'thread-panel' : 'channel-main'}`} aria-label={announcementDiscussion ? '공지 질문·답변' : threadId ? '질문별 답글' : `${channel.name} 대화`} onKeyDown={e => { if(threadId && !announcementDiscussion && e.key === 'Escape' && !e.nativeEvent.isComposing && !visibleDialog()) { e.stopPropagation();onCloseThread?.() } }}>
     {announcementDiscussion && <header className="notice-discussion-heading"><h3 tabIndex={-1}>질문·답변 <span>{root?.replyCount || 0}</span></h3><button className="button secondary small" aria-pressed={followed} disabled={!school.online || following || !root} onClick={() => void toggleFollow()}>{followed ? '답변 알림 켜짐' : '답변 알림 받기'}</button></header>}
-    {threadId && !announcementDiscussion && <header className="thread-header"><div><h2>답글</h2><span title={root?.body.split('\n')[0]}># {channel.name}{root && ` · ${root.body.split('\n')[0]}`}</span></div><button className="button secondary small" disabled={!school.online || following} onClick={() => void toggleFollow()}>{followed ? '답글 알림 끄기' : '답글 알림 받기'}</button><button className="icon-button" aria-label="답글 닫기" title="답글 닫기 (Esc)" onClick={onCloseThread}><WorkIcon name="close" /></button></header>}
+    {threadId && !announcementDiscussion && <header className="thread-header"><div><h2>답글</h2><span title={root?.body.split('\n')[0]}>{!channel.direct && '# '}{channel.name}{root && ` · ${root.body.split('\n')[0]}`}</span></div><button className="button secondary small" disabled={!school.online || following} onClick={() => void toggleFollow()}>{followed ? '답글 알림 끄기' : '답글 알림 받기'}</button><button className="icon-button" aria-label="답글 닫기" title="답글 닫기 (Esc)" onClick={onCloseThread}><WorkIcon name="close" /></button></header>}
     {error && <div className="work-alert" role="alert">{error}<button className="button secondary small" onClick={() => void reload.current()}>다시 연결</button></div>}
     <div className="channel-history" ref={scroller} onScroll={() => { bottomPinned.current=atBottom(); if (atBottom()) { setNewBelow(false); void acknowledge() } }}>
       {hasMore && (!threadId || !school.online) && <button className="channel-older" disabled={loading} onClick={() => void older()}>{loading ? '불러오는 중…' : '이전 대화 보기'}</button>}
       {threadId && root && !announcementDiscussion && <div className={`thread-root ${!rootExpanded ? 'collapsed' : ''}`}><div className="thread-context-label">이 메시지에 답하는 중</div>{messageCard(root)}{(root.body.length>180 || root.body.split('\n').length>4) && <button className="thread-expand-root" aria-expanded={rootExpanded} onClick={()=>setRootExpanded(!rootExpanded)}>{rootExpanded?'원글 접기':'원글 전체 보기'}</button>}<div className="thread-divider">답글 {root.replyCount || 0}개</div></div>}
       {!school.online && !loading && !messages.length && <p className="work-help">이 PC에 저장된 대화가 없습니다.</p>}
-      {school.online && !threadId && !hasMore && !loading && !messages.length && <div className="channel-intro"><span className="channel-intro-mark"><WorkIcon name={channel.visibility === 'school' ? 'hash' : 'lock'} size={30} /></span><h2>{channel.name}에 오신 것을 환영해요</h2><p>{channel.visibility === 'school' ? '학교 전체가 함께하는 공간입니다.' : '선택한 참여자만 함께하는 공간입니다.'} 대화를 나누고, 필요한 내용은 업무로 등록하세요.</p></div>}
+      {school.online && !threadId && !hasMore && !loading && !messages.length && <div className="channel-intro">
+        <WorkIcon name={channel.direct ? 'chat' : channel.visibility === 'school' ? 'hash' : 'lock'} size={24}/>
+        <h2>{channel.direct ? '아직 주고받은 메시지가 없습니다' : '아직 메시지가 없습니다'}</h2>
+        <p>{channel.direct ? '이 대화에 참여한 사람만 메시지를 볼 수 있습니다.' : channel.visibility === 'school' ? '학교 교직원이 볼 수 있는 공개 채널입니다.' : '초대받은 사람만 볼 수 있는 비공개 채널입니다.'}</p>
+      </div>}
       {loading && !messages.length && <p className="work-help">{announcementDiscussion ? '질문·답변을 불러오는 중…' : '대화를 불러오고 있습니다…'}</p>}
       {blocks.map(block => <HistoryBlock key={Math.floor(block[0].seq / 30)} root={scroller} keepVisible={announcementDiscussion || block.some(m => m.seq === unreadFrom || m.id === editing || m.id === activeThreadId)} render={() => block.map(message => {
-        const index = messageIndexes.get(message.id)!
+        const previous = messages[messageIndexes.get(message.id)! - 1]
+        const date = new Date(message.createdAt)
+        const newDay = !previous || seoulDay.format(new Date(previous.createdAt)) !== seoulDay.format(date)
+        const unread = message.seq === unreadFrom
+        const grouped = !announcementDiscussion && !newDay && !unread && previous.authorId === message.authorId &&
+          date.getTime() - Date.parse(previous.createdAt) < 300000
         return <div key={message.id}>
-        {message.seq===unreadFrom && <div className="unread-divider">여기부터 읽지 않은 대화</div>}
-        {(index === 0 || new Date(messages[index - 1].createdAt).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' }) !== new Date(message.createdAt).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })) && <div className="channel-date"><span>{new Date(message.createdAt).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long', timeZone: 'Asia/Seoul' })}</span></div>}
-        {messageCard(message,!announcementDiscussion && index>0 && messages[index-1].authorId===message.authorId && Date.parse(message.createdAt)-Date.parse(messages[index-1].createdAt)<300000)}
-      </div>
+          {(newDay || unread) && <div className={`channel-date${unread ? ' unread-divider' : ''}`}>
+            {newDay && <span>{dayLabel.format(date)}</span>}
+            {unread && <span>여기부터 안 읽음</span>}
+          </div>}
+          {messageCard(message, grouped)}
+        </div>
       })
 } />)}
       {moreNewer && !threadId && <div className="work-inline-actions"><button className="channel-older" onClick={()=>{nextBatch.current=true;catchupPaused.current=false;void reload.current()}}>다음 대화 더 보기</button><button className="channel-older" onClick={()=>void latest()}>최근 대화로 이동 · 모두 읽음</button></div>}
@@ -289,7 +381,7 @@ export function ChannelConversation({ channel, school, draft, onDraftChange, onD
     {uploading && uploadProgress && <UploadMeter progress={uploadProgress}/>}
     {actionError && <div className="work-alert" role="alert">{actionError}<button type="button" aria-label="첨부 안내 닫기" onClick={() => setActionError('')}>×</button></div>}
     {pollOpen && <PollEditor channelId={channel.id} online={school.online && !channel.archived} onClose={()=>setPollOpen(false)} onPosted={()=>{setPollOpen(false);if(catchupPaused.current)setSentWhileReading(true);else void reload.current();void refreshSchool.current()}}/>}
-    {channel.archived ? <div className="channel-archive-notice" role="status">보관된 채널 · 대화와 파일을 읽을 수 있습니다.</div> : !threadId && channel.announcements ? <div className="announcement-conversation-footer"><span>새 안내는 공지로 등록하고, 질문은 해당 공지의 답글에 남겨 주세요.</span><button className="button primary" disabled={!school.online} onClick={onCreateAnnouncement}>공지 등록</button></div> : <ChannelComposer onPoll={!threadId && !channel.announcements && school.data?.capabilities?.channelPolls ? ()=>setPollOpen(true) : undefined} announcementDiscussion={announcementDiscussion} draft={draft} onChange={onDraftChange} files={files} onRemove={removeAttachment} onAttach={() => void attach()} onSend={() => void submit()} busy={busy} uploading={uploading} online={school.online} canAttach={Boolean(school.data?.capabilities?.channelFiles)} users={school.data?.capabilities?.collaboration ? members : []} channelName={channel.name} thread={Boolean(threadId)} canNotifyEveryone={Boolean(school.data?.capabilities?.channelWideMentions)} recipientCount={members.filter(u => u.active && u.id !== userId).length} />}
+    {channel.archived ? <div className="channel-archive-notice" role="status">보관된 채널 · 대화와 파일을 읽을 수 있습니다.</div> : !threadId && channel.announcements ? <div className="announcement-conversation-footer"><span>새 안내는 공지로 등록하고, 질문은 해당 공지의 답글에 남겨 주세요.</span><button className="button primary" disabled={!school.online} onClick={onCreateAnnouncement}>공지 등록</button></div> : <ChannelComposer onPoll={!threadId && !channel.announcements && school.data?.capabilities?.channelPolls ? ()=>setPollOpen(true) : undefined} announcementDiscussion={announcementDiscussion} drafts={drafts} draftKey={draftKey} files={files} onRemove={removeAttachment} onAttach={attach} onSend={submit} busy={busy} uploading={uploading} online={school.online} canAttach={Boolean(school.data?.capabilities?.channelFiles)} users={school.data?.capabilities?.collaboration ? members : []} channelName={channel.name} direct={channel.direct} oneToOne={oneToOne} thread={Boolean(threadId)} canNotifyEveryone={!oneToOne && Boolean(school.data?.capabilities?.channelWideMentions)} recipientCount={members.filter(u => u.active && u.id !== userId).length} />}
   </section>
 }
 

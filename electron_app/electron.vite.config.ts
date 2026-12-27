@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -47,8 +48,19 @@ function wordEditorAssets(): Plugin {
     }
   }
 }
+function googleDesktopClient() {
+  const file = resolve('google-desktop.json')
+  if (!existsSync(file)) return null
+  const client = JSON.parse(readFileSync(file, 'utf8')).installed
+  if (!client?.client_id?.endsWith('.apps.googleusercontent.com') || !client.client_secret) {
+    throw new Error('google-desktop.json에 Google 데스크톱 앱용 JSON 파일을 넣어 주세요.')
+  }
+  return { clientId: client.client_id, clientSecret: client.client_secret }
+}
+
 export default defineConfig({
   main: {
+    define: { __GOOGLE_DESKTOP__: JSON.stringify(googleDesktopClient()) },
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
@@ -69,8 +81,8 @@ export default defineConfig({
     }
   },
   renderer: {
-    optimizeDeps: { include: ['@rhwp/core', '@tiptap/react', '@tiptap/starter-kit', '@tiptap/extension-image', '@tiptap/extension-text-style', 'prosemirror-state'], esbuildOptions: { target: 'es2022' } },
-    build: { rollupOptions: { input: { index: resolve('src/renderer/index.html'), notification: resolve('src/renderer/notification.html') } } },
+    optimizeDeps: { include: ['jszip', 'pdfjs-dist', '@rhwp/core', '@tiptap/react', '@tiptap/starter-kit', '@tiptap/extension-image', '@tiptap/extension-text-style', 'prosemirror-state'], esbuildOptions: { target: 'es2022' } },
+    build: { rollupOptions: { input: { index: resolve('src/renderer/index.html'), compose: resolve('src/renderer/compose.html'), notification: resolve('src/renderer/notification.html') } } },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src'),

@@ -56,7 +56,11 @@ function deliveryJobs(operation: string, args: unknown[], owner?: string): Job[]
     const managed = Boolean(args[1])
     const memos = (args[0] as IncomingMemo[]).filter(hasMemoIdentity)
     const jobs: Job[] = memos.map(memo => ({ kind: 'incoming', memo, managed }))
-    if (!managed) for (const memo of memos) jobs.push({ kind: 'mirror', memo, managed })
+    // Without a token the native operation may only enrich an existing
+    // file list. The first complete packet still owns the native insert.
+    if (!managed) for (const memo of memos) {
+      if (!memo.missingReceipt || memo.filePath || memo.fileSessionId) jobs.push({ kind: 'mirror', memo, managed })
+    }
     return jobs
   }
   if (operation === 'setOutgoingMemoId') return [{ kind: 'ack', owner, token: args[2] as string | undefined, key: Number(args[0]), memoId: Number(args[1]) }]
@@ -153,8 +157,13 @@ export function processDelivery(path: string, operation: string, args: unknown[]
     }
     const entries: Entry[] = []
     const events: DeliveryEvent[] = []
+    const recordApplied = (job: Job, stage: DeliveryStage): void => {
+      // A file-only update can be a no-op. It is not proof of delivery.
+      if (job.kind === 'mirror' && job.memo.missingReceipt) return
+      events.push(trace(job, stage))
+    }
     let failure: unknown
-    if (operation === 'saveIncomingMemos' && jobs.length !== (args[0] as IncomingMemo[]).length * (args[1] ? 1 : 2)) {
+    if (operation === 'saveIncomingMemos' && jobs.filter(job => job.kind === 'incoming').length !== (args[0] as IncomingMemo[]).length) {
       failure = new Error('수신 쪽지의 식별자가 올바르지 않습니다.')
     }
     if (!replay) {
@@ -209,7 +218,7 @@ export function processDelivery(path: string, operation: string, args: unknown[]
         const stage = apply(path, job)
         if (stage !== 'early') done.push(entry.id)
         else retry.run(null, Date.now() + (replay ? 5000 : 1000), entry.id)
-        if (stage !== 'early' || !replay) events.push(trace(entry.job, stage))
+        if (stage !== 'early' || !replay) recordApplied(entry.job, stage)
       } catch (error) {
         if (entry.job.kind === 'receipt' && /locked|busy/i.test(String(error))) receiptLock = error
         postpone([entry], error)
@@ -246,7 +255,7 @@ export function processDelivery(path: string, operation: string, args: unknown[]
         saveIncomingMemos(path, memos, job.managed, job.kind === 'mirror', writeTimeout)
         for (const entry of batch) {
           done.push(entry.id)
-          events.push(trace(entry.job, job.kind === 'mirror' ? 'official' : 'local'))
+          recordApplied(entry.job, job.kind === 'mirror' ? 'official' : 'local')
         }
       } catch (error) {
         // Rollback is atomic. Isolate malformed records so valid siblings survive.

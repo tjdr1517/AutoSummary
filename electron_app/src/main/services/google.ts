@@ -1,14 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, copyFile, rename, mkdtemp } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { shell } from 'electron'
-import { CodeChallengeMethod } from 'google-auth-library'
 import { readGoogleTokens, writeGoogleTokens } from './google-tokens'
 import { authorizeLoopback } from './oauth-loopback'
 import type { calendar_v3 } from 'googleapis'
 import type { AppConfig, CalendarEvent, EventInput, GoogleSyncResult } from '../../shared/types'
 import { dataPath } from './config'
+import { isSchoolCopy, selectedSources, syncSchoolCopies } from './google-school'
 import { buildEventText, eventUid, eventUidFromText, loadEvents, loadEventsWithUids, moveEventToTrash, parseIcsFile, readEventWithUid } from './events'
 
 interface SyncConflict {
@@ -52,6 +52,7 @@ interface SyncState {
 }
 
 interface SyncStore {
+  eventDir?: string
   version: 2
   revision: number
   target: string
@@ -161,6 +162,7 @@ function normalizedStore(raw: Partial<SyncStore>): SyncStore | undefined {
     return {
       version: 2,
       revision: Math.max(0, Number(raw.revision) || 0),
+      eventDir: typeof raw.eventDir === 'string' ? raw.eventDir : undefined,
       target: String(raw.target || ''),
       map: stringRecord(raw.map),
       state: {
@@ -202,7 +204,7 @@ function updateStore(mutator: (store: SyncStore) => void): SyncStore {
   return store
 }
 
-function updateEveryTargetStore(mutator: (store: SyncStore) => void): void {
+function updateFolderStores(file: string, mutator: (store: SyncStore) => void): void {
   const targets = knownSyncTargets()
   if (!targets.length) {
     updateStore(mutator)
@@ -212,6 +214,7 @@ function updateEveryTargetStore(mutator: (store: SyncStore) => void): void {
     const path = targetSyncStorePath(target)
     const store = normalizedStore(readJson<Partial<SyncStore>>(path, {}))
     if (!store) continue
+    if (store.eventDir ? !pathInsideEventDir(file, store.eventDir) : dirname(dirname(file)) === dataPath('google-events')) continue
     mutator(store)
     store.revision += 1
     writeJson(path, store)
@@ -224,6 +227,7 @@ function emptySyncState(): SyncState {
 
 function tokenSubject(config: AppConfig): string {
   const token = readGoogleTokens(config.googleTokenPath)
+  if (token.subject) return 'sub:' + String(token.subject)
   const idToken = String(token.id_token || '')
   if (idToken) {
     try {
@@ -285,6 +289,10 @@ function prepareSyncStore(config: AppConfig): void {
   const target = syncTarget(config)
   const targetPath = targetSyncStorePath(target)
   let store = normalizedStore(readJson<Partial<SyncStore>>(targetPath, {}))
+  if (config.googleLocalDir && store?.eventDir !== config.eventDir) {
+    // A legacy mapping for the same account may point into the shared local folder.
+    store = { version: 2, revision: 0, target, map: {}, state: emptySyncState() }
+  }
   let migratedTarget = ''
   if (!store) {
     const current = loadStore()
@@ -325,12 +333,15 @@ function prepareSyncStore(config: AppConfig): void {
       store = { version: 2, revision: 0, target, map: {}, state }
     }
   }
+  store.eventDir = config.eventDir
   store.target = target
   store.revision += 1
   writeJson(targetPath, store)
   const targets = [...new Set([...knownSyncTargets(), migratedTarget, target].filter(Boolean))]
   writeJson(syncTargetPointerPath(), { version: 1, target, targets })
 }
+
+declare const __GOOGLE_DESKTOP__: { clientId: string; clientSecret: string } | null
 
 function oauthClientConfig(config: AppConfig): { clientId: string; clientSecret: string } {
   if (config.googleOauthClientId && config.googleOauthClientSecret) {
@@ -339,9 +350,10 @@ function oauthClientConfig(config: AppConfig): { clientId: string; clientSecret:
   if (config.googleCredentialsPath && existsSync(config.googleCredentialsPath)) {
     const raw = readJson<Record<string, Record<string, unknown>>>(config.googleCredentialsPath, {})
     const item = raw.installed ?? raw.web ?? {}
-    return { clientId: String(item.client_id || ''), clientSecret: String(item.client_secret || '') }
+    if (item.client_id && item.client_secret) return { clientId: String(item.client_id || ''), clientSecret: String(item.client_secret || '') }
   }
-  throw new Error('Google OAuth Client ID와 Client Secret을 설정해 주세요.')
+  if (typeof __GOOGLE_DESKTOP__ !== 'undefined' && __GOOGLE_DESKTOP__) return __GOOGLE_DESKTOP__
+  throw new Error('Google 연결 준비가 필요합니다. 앱 관리자에게 문의해 주세요.')
 }
 
 async function createOauthClient(config: AppConfig, redirectUri = 'http://127.0.0.1'): Promise<GoogleOauthClient> {
@@ -367,27 +379,78 @@ async function createOauthClient(config: AppConfig, redirectUri = 'http://127.0.
   return client
 }
 
+export function googleStatus(config: AppConfig) {
+  let configured = true
+  try { oauthClientConfig(config) } catch { configured = false }
+  let tokens: Record<string, unknown> = {}
+  let unreadable = false
+  if (config.googleCalendarEnabled) {
+    try { tokens = readGoogleTokens(config.googleTokenPath) }
+    catch { unreadable = true }
+  }
+  return {
+    configured, unreadable, connected: Boolean(tokens.refresh_token || tokens.access_token || tokens.token),
+    email: String(tokens.email || ''), auto: config.googleAutoSync !== false, lastSync: config.googleLastSync
+  }
+}
+
+function accountFolder(subject: string): string {
+  return dataPath('google-events', createHash('sha256').update(subject).digest('hex'))
+}
+
+// Seed a new account once. A failed copy must never expose a partial calendar.
+export async function prepareGoogleFolder(subject: string, source?: string): Promise<string> {
+  const folder = accountFolder(subject)
+  if (existsSync(folder)) return folder
+  await mkdir(dirname(folder), { recursive: true })
+  if (!source) {
+    await mkdir(folder)
+    return folder
+  }
+  const staging = await mkdtemp(folder + '.tmp-')
+  try {
+    for (const { event } of await loadEventsWithUids(source)) {
+      await copyFile(event.filePath, join(staging, basename(event.filePath)))
+    }
+    await rename(staging, folder)
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
+  return folder
+}
+
 let connectingGoogle = false
-export async function connectGoogle(config: AppConfig): Promise<void> {
+export async function connectGoogle(config: AppConfig, copyLocal: boolean) {
   if (connectingGoogle) throw new Error('Google 연결이 이미 진행 중입니다.')
   connectingGoogle = true
   try {
     // A new authorization must not load or merge another account's old token.
-    const { google } = await loadGoogleApis()
+    const [{ google }, { CodeChallengeMethod }] = await Promise.all([loadGoogleApis(), import('google-auth-library')])
     const { clientId, clientSecret } = oauthClientConfig(config)
     const tokens = await authorizeLoopback({
       authorize: async (redirectUri, state, challenge) => new google.auth.OAuth2(clientId, clientSecret, redirectUri).generateAuthUrl({
-        access_type: 'offline', prompt: 'consent', state,
+        access_type: 'offline', prompt: 'select_account consent', state,
         code_challenge: challenge, code_challenge_method: CodeChallengeMethod.S256,
-        scope: ['openid', 'https://www.googleapis.com/auth/calendar.events']
+        scope: ['openid', 'email', 'https://www.googleapis.com/auth/calendar.events']
       }),
       exchange: async (redirectUri, code, codeVerifier) => {
         const client = new google.auth.OAuth2(clientId, clientSecret, redirectUri)
-        return (await client.getToken({ code, codeVerifier, redirect_uri: redirectUri })).tokens
+        const { tokens } = await client.getToken({ code, codeVerifier, redirect_uri: redirectUri })
+        if (!tokens.refresh_token || !tokens.id_token || !tokens.scope?.split(' ').includes('https://www.googleapis.com/auth/calendar.events')) {
+          throw new Error('Google 캘린더 일정 권한을 허용한 뒤 다시 연결해 주세요.')
+        }
+        const identity = (await client.verifyIdToken({ idToken: tokens.id_token, audience: clientId })).getPayload()
+        if (!identity?.sub || !identity.email_verified || !identity.email) throw new Error('Google 계정을 확인하지 못했습니다.')
+        return { ...tokens, email: identity.email, subject: identity.sub }
       },
       openUrl: url => shell.openExternal(url)
     })
-    writeGoogleTokens(config.googleTokenPath, { ...tokens })
+    const eventDir = await prepareGoogleFolder(tokens.subject, copyLocal && !config.googleCalendarEnabled ? config.eventDir : undefined)
+    const googleTokenPath = dataPath('google-' + randomUUID() + '.json')
+    writeGoogleTokens(googleTokenPath, tokens)
+    return { eventDir, googleTokenPath, googleLocalDir: config.googleLocalDir || config.eventDir,
+      googleCalendarId: 'primary', googleCalendarEnabled: true, googleAutoSync: true, googleLastSync: undefined }
   } finally { connectingGoogle = false }
 }
 
@@ -1705,10 +1768,27 @@ async function pushLocal(
   return { imported, pushed }
 }
 
-export async function syncGoogle(config: AppConfig, eventDir: string): Promise<GoogleSyncResult> {
+export async function syncGoogle(config: AppConfig, eventDir: string, school?:Parameters<typeof syncSchoolCopies>[3]): Promise<GoogleSyncResult> {
   if (!config.googleCalendarEnabled) throw new Error('Google Calendar 동기화를 먼저 활성화해 주세요.')
-  await mkdir(eventDir, { recursive: true })
+  if (config.googleLocalDir) {
+    const { subject } = readGoogleTokens(config.googleTokenPath)
+    if (!subject || resolve(eventDir) !== resolve(accountFolder(String(subject)))) throw new Error('Google 일정 폴더가 변경되었습니다. 다시 연결해 주세요.')
+  }
+  const sources=selectedSources(config,school?.scope ?? '')
+  if (!sources.length) throw new Error('학교 계정에 로그인하거나 동기화할 일정을 선택해 주세요.')
   const api = await calendar(config)
+  const result = sources.includes('personal') ? await syncPersonal(api,config,eventDir)
+    : {imported:0,pushed:0,deleted:0,conflicts:0}
+  if (school && sources.some(key=>key!=='personal')) {
+    const copies=await syncSchoolCopies(api,config.googleCalendarId || 'primary',config.googleTimezone || 'Asia/Seoul',school,sources,googleBody)
+    result.pushed+=copies.pushed
+    result.deleted+=copies.deleted
+  }
+  return result
+}
+
+async function syncPersonal(api:calendar_v3.Calendar, config:AppConfig,eventDir:string) {
+  await mkdir(eventDir, { recursive: true })
   // Persist a combined v2 store before the first remote side effect. This also migrates legacy map/state files.
   prepareSyncStore(config)
   // Persist missing/unsafe/duplicate local UIDs before remote discovery so a
@@ -1722,7 +1802,7 @@ export async function syncGoogle(config: AppConfig, eventDir: string): Promise<G
   }
   const conflicts = new Set<string>()
   const deleted = await flushTombstones(api, config, conflicts) + await flushUidTombstones(api, config, conflicts)
-  const remoteItems = await listRemoteEvents(api, config)
+  const remoteItems = (await listRemoteEvents(api, config)).filter(item=>!isSchoolCopy(item))
   const index: RemoteIndex = { byId: new Map(), byUid: new Map() }
   for (const item of remoteItems) addRemoteToIndex(index, item)
   const remoteImported = await importAndReconcileRemote(config, eventDir, remoteItems, index, conflicts)
@@ -1732,7 +1812,7 @@ export async function syncGoogle(config: AppConfig, eventDir: string): Promise<G
 
 export function moveSyncMapping(oldPath: string, newPath: string): void {
   if (oldPath === newPath) return
-  updateEveryTargetStore((store) => {
+  updateFolderStores(oldPath, (store) => {
     if (store.map[oldPath]) { store.map[newPath] = store.map[oldPath]; delete store.map[oldPath] }
     if (store.state.fingerprints[oldPath]) { store.state.fingerprints[newPath] = store.state.fingerprints[oldPath]; delete store.state.fingerprints[oldPath] }
     if (store.state.etags[oldPath]) { store.state.etags[newPath] = store.state.etags[oldPath]; delete store.state.etags[oldPath] }
@@ -1758,7 +1838,7 @@ export function moveSyncMapping(oldPath: string, newPath: string): void {
 export function moveSyncMappingToTrash(oldPath: string, trashPath: string): void {
   const rawDiskUid = syncFileUid(trashPath)
   const diskUid = rawDiskUid ? safeSyncUid(rawDiskUid) : ''
-  updateEveryTargetStore((store) => {
+  updateFolderStores(oldPath, (store) => {
     const eventType = store.state.remoteEventTypes[oldPath]
     if (eventType && !googleEventSupportsBidirectionalSync(eventType)) {
       delete store.map[oldPath]
@@ -1825,7 +1905,7 @@ export function moveSyncMappingToTrash(oldPath: string, trashPath: string): void
 export function restoreSyncMapping(trashPath: string, restoredPath: string): void {
   const rawDiskUid = syncFileUid(restoredPath)
   const diskUid = rawDiskUid ? safeSyncUid(rawDiskUid) : ''
-  updateEveryTargetStore((store) => {
+  updateFolderStores(restoredPath, (store) => {
     const deletedUid = store.state.deletedUids[trashPath]
     const uid = diskUid || store.state.uids[trashPath] || deletedUid
     // Restoration is a new local intent. Never revive the old remote ID/base/etag:

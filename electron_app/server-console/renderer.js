@@ -203,6 +203,13 @@ function render() {
   byId('stop').disabled = phase === 'stopping'
   byId('restart').hidden = !owned
   byId('restart').disabled = !ready || current.restarting || phase === 'stopping'
+  const update = byId('update-server')
+  update.hidden = mode !== 'lan'
+  update.disabled = !owned || !ready || !!current.updateStep || current.restarting || current.backingUp || current.deployment.state === 'running'
+  update.title = owned ? 'origin/main 변경 사항 확인' : '이 창에서 서버를 시작한 후 업데이트할 수 있습니다.'
+  if (current.updateStep) {
+    for (const id of ['refresh', 'start', 'stop', 'restart']) byId(id).disabled = true
+  } else byId('refresh').disabled = false
   byId('users').textContent = status ? number.format(status.users) : '—'
   byId('sessions').textContent = status?.sessions == null ? '—' : number.format(status.sessions)
   byId('risks').textContent = status || risks ? number.format(risks) : '—'
@@ -211,7 +218,7 @@ function render() {
   byId('risk-count').hidden = risks === 0
   byId('risk-description').textContent = risks ? '보안 점검에서 세부 항목 확인' : '접속 대역과 방화벽'
   const blocking = checks.find((check) => check.level === 'error')
-  const note = current.issue || (!configured && mode === 'lan' ? '이 PC의 학교망 IP와 포트를 저장하세요.' : blocking?.detail)
+  const note = current.updateStep || current.issue || (!configured && mode === 'lan' ? '이 PC의 학교망 IP와 포트를 저장하세요.' : blocking?.detail)
     || (nextPage === 'accounts' ? '서버를 처음 시작하려면 학교 관리자 계정 한 개를 등록하세요.' : feedback)
   byId('notice').textContent = note
   byId('notice').hidden = !note
@@ -242,8 +249,110 @@ function render() {
   }
 }
 
+const versionLabels = {
+  current: '최신', outdated: '업데이트 필요', unknown: '미확인',
+  development: '개발 모드', newer: '정식 버전 초과', unpublished: '비교 기준 없음'
+}
+let versionUsers = [], versionFilter = 'all'
+
+function renderVersions() {
+  const words = byId('version-search').value.trim().toLowerCase().split(/\s+/)
+  const target = byId('version-select').value
+  const rows = versionUsers.filter(user => {
+    if (versionFilter !== 'all' && user.status !== versionFilter) return false
+    if (target && !user.versions.some(r => r.version === target)) return false
+    const text = [user.name, user.username, user.department].join(' ').toLowerCase()
+    return words.every(word => text.includes(word))
+  })
+  const body = document.createDocumentFragment()
+  for (const user of rows) {
+    const versions = user.versions.length ? user.versions : [{ status: 'unknown' }]
+    versions.forEach((item, i) => {
+      const tr = element('tr', '')
+      if (!i) {
+        const person = element('td', user.name)
+        person.append(element('small', user.username))
+        const department = element('td', user.department || '—')
+        person.rowSpan = department.rowSpan = versions.length
+        tr.append(person, department)
+      }
+      const status = element('td', '')
+      status.append(element('span', versionLabels[item.status], 'version-state ' + item.status))
+      tr.append(element('td', item.version || '—', 'version-number'), status,
+        element('td', item.seenAt ? releaseDate.format(item.seenAt) : '—', 'version-date'))
+      body.append(tr)
+    })
+  }
+  byId('version-count').textContent = rows.length + '명'
+  byId('version-rows').replaceChildren(body)
+  byId('version-empty').hidden = !!rows.length
+  for (const tab of byId('version-tabs').children) tab.setAttribute('aria-pressed', String(tab.dataset.filter === versionFilter))
+}
+
+async function refreshVersions() {
+  const button = byId('version-reload')
+  if (button.disabled) return
+  button.disabled = true
+  button.textContent = '조회 중…'
+  const message = byId('version-message')
+  message.hidden = true
+  try {
+    const { users, reports, supported, published } = await api.clientVersions()
+    const byUser = new Map()
+    for (const report of reports) {
+      if (!byUser.has(report.userId)) byUser.set(report.userId, [])
+      byUser.get(report.userId).push(report)
+    }
+    const counts = new Map()
+    versionUsers = users.map(user => {
+      const versions = byUser.get(user.id) || []
+      for (const version of new Set(versions.map(item => item.version))) counts.set(version, (counts.get(version) || 0) + 1)
+      const status = !versions.length ? 'unknown' : versions.some(v => v.status === 'outdated') ? 'outdated'
+        : versions.every(v => v.status === 'current') ? 'current' : 'other'
+      return { ...user, versions, status }
+    })
+    versionUsers.sort((a,b) => a.name.localeCompare(b.name, 'ko'))
+    byId('version-reference').textContent = (published ? '정식 배포 버전 ' + published : '정식 배포 내역 없음') + '  ·  ' + releaseDate.format(Date.now()) + ' 기준'
+    if (!supported) {
+      message.textContent = '버전 수집을 시작하려면 학교 서버를 업데이트한 뒤 실행해 주세요.'
+      message.hidden = false
+    }
+    const select = byId('version-select'), previous = select.value
+    select.replaceChildren(new Option('전체 버전', ''))
+    for (const version of [...counts.keys()].sort((a,b) => b.localeCompare(a,'en',{numeric:true}))) {
+      select.add(new Option(version + ' · ' + counts.get(version) + '명', version))
+    }
+    if (counts.has(previous)) select.value = previous
+    const tabs = byId('version-tabs')
+    tabs.replaceChildren()
+    for (const [id, label] of [['all','전체'], ['outdated','업데이트 필요'], ['current','최신'], ['unknown','미확인'], ['other','기타']]) {
+      const count = versionUsers.filter(user => id === 'all' || user.status === id).length
+      if (id === 'other' && !count && versionFilter !== id) continue
+      const tab = element('button', label)
+      tab.type = 'button'
+      tab.dataset.filter = id
+      tab.append(element('b', String(count)))
+      tab.addEventListener('click', () => { versionFilter = id; renderVersions() })
+      tabs.append(tab)
+    }
+    renderVersions()
+    byId('version-panel').hidden = false
+  } catch (error) {
+    byId('version-panel').hidden = true
+    message.textContent = '버전 목록을 불러오지 못했습니다. ' + errorMessage(error)
+    message.hidden = false
+  } finally {
+    button.disabled = false
+    button.textContent = '새로고침'
+  }
+}
+byId('version-reload').addEventListener('click', refreshVersions)
+byId('version-search').addEventListener('input', renderVersions)
+byId('version-select').addEventListener('change', renderVersions)
+
 function navigate(target) {
   page = target
+  if (page === 'versions') void refreshVersions()
   document.querySelectorAll('main .page').forEach((section) => { section.hidden = section.id !== page })
   document.querySelectorAll('nav a').forEach((tab) => {
     if (tab.getAttribute('href').slice(1) === page) tab.setAttribute('aria-current', 'page')
@@ -270,6 +379,11 @@ function action(id, run, message = '', target) {
   })
 }
 action('refresh', async () => { current = await api.refresh() })
+byId('update-server').addEventListener('click', async () => {
+  try { feedback = await api.updateServer() }
+  catch (error) { feedback = errorMessage(error) }
+  render()
+})
 action('start', () => {
   const target = startupPage()
   if (target === 'overview') return api.start()

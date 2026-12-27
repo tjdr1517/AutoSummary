@@ -320,7 +320,7 @@
 :root[data-theme='dark'] :is(.announcement-state.pending, .notice-row-icon.pending, .announcement-unconfirmed) { color: #f5bd72; }
 
 /* Writing comes first; delivery options are available on demand. */
-.modal:has(.notice-editor) { width: min(820px, 100%); }
+.modal:has(.notice-editor) { width: min(960px, 100%); }
 .modal:has(.notice-editor) > .modal-head { padding: 18px 24px; }
 .notice-editor-scroll { display: block; overflow-y: auto; padding: 0; }
 .notice-editor-section.notice-compose { min-width: 0; padding: 20px 24px 16px; gap: 14px; }
@@ -370,4 +370,25 @@
   .notice-settings-disclosure { margin-inline: 18px; }
   .notice-editor .notice-kind { grid-template-columns: 1fr; }
   .notice-editor-section.notice-settings { padding: 16px 0 4px; border: 0; }
+}
+
+.notice-editor-scroll > .notice-editor-section.notice-calendar {
+  flex: none;
+  margin: 0 24px 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+@media (max-width: 760px) {
+  .notice-editor-scroll > .notice-editor-section.notice-calendar { margin-inline: 18px; }
+  .notice-editor .notice-calendar > label:first-child { flex-basis: 100%; }
+}
+@media (min-width: 520px) {
+  .notice-editor .notice-calendar > label:only-child {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 16px;
+  }
 }

@@ -107,12 +107,28 @@ export function ProfileEditor({ user, onClose, onChanged }: { user: SchoolUser; 
     try { await window.coolcalendar.school.request('update-profile', payload(draft)); await onChanged(); onClose() }
     catch (reason) { setError(schoolError(reason)) } finally { setBusy(false) }
   }
-  return <Modal title="내 프로필" subtitle="동료에게 표시되는 사진과 연락처, 담당 학급을 설정하세요." onClose={() => { if (!busy && !photoBusy) onClose() }}><form className="work-form school-profile-form" onSubmit={event => void submit(event)}><fieldset disabled={busy || photoBusy} className="school-profile-fields"><ProfileFields draft={draft} onChange={setDraft} user={user} onError={setError} onPhotoBusy={setPhotoBusy} /></fieldset><p className="work-help">아이디: {user.username} · 계정 권한은 관리자가 변경합니다.</p>{error && <p className="work-form-error" role="alert">{error}</p>}<div className="school-profile-footer"><button type="button" className="button secondary" disabled={busy || photoBusy} onClick={onClose}>취소</button><button className="button primary" disabled={busy || photoBusy}>{photoBusy ? '사진 준비 중…' : busy ? '저장 중…' : '프로필 저장'}</button></div></form></Modal>
+  return <Modal title="내 프로필" subtitle="동료에게 표시되는 사진과 연락처, 담당 학급을 설정하세요." onClose={() => { if (!busy && !photoBusy) onClose() }}>
+    <form className="work-form school-profile-form modal-form" onSubmit={event => void submit(event)}>
+      <div className="modal-form-body">
+        <fieldset disabled={busy || photoBusy} className="school-profile-fields">
+          <ProfileFields draft={draft} onChange={setDraft} user={user} onError={setError} onPhotoBusy={setPhotoBusy} />
+        </fieldset>
+        {user.role!=='admin' && (draft.department.trim()!==user.department || (Number(draft.grade)||null)!==(user.profile?.grade ?? null)) &&
+          <p className="work-help">소속을 바꾸면 해당 캘린더가 목록에서 사라지고 관리자가 부서와 학년을 확인한 뒤 새 캘린더가 표시됩니다.</p>}
+        <p className="work-help">아이디: {user.username} · 계정 권한은 관리자가 변경합니다.</p>
+      </div>
+      {error && <p className="work-form-error" role="alert">{error}</p>}
+      <footer className="school-profile-footer">
+        <button type="button" className="button secondary" disabled={busy || photoBusy} onClick={onClose}>취소</button>
+        <button className="button primary" disabled={busy || photoBusy}>{photoBusy ? '사진 준비 중…' : busy ? '저장 중…' : '프로필 저장'}</button>
+      </footer>
+    </form>
+  </Modal>
 }
 
 type StaffFilter = 'all' | 'active' | 'inactive' | 'admin'
 
-export function StaffManager({ users, currentUserId, profilesEnabled, onClose, onChanged }: { users: SchoolUser[]; currentUserId: string; profilesEnabled?: boolean; onClose: () => void; onChanged: () => Promise<void> }): React.JSX.Element {
+export function StaffManager({ users, currentUserId, initialUserId, profilesEnabled, onClose, onChanged }: { users: SchoolUser[]; initialUserId?: string; currentUserId: string; profilesEnabled?: boolean; onClose: () => void; onChanged: () => Promise<void> }): React.JSX.Element {
   const [editing, setEditing] = useState<SchoolUser | null>(null), [opened, setOpened] = useState(false)
   const [draft, setDraft] = useState(() => draftFor())
   const [username, setUsername] = useState(''), [password, setPassword] = useState(''), [showPassword, setShowPassword] = useState(false)
@@ -126,6 +142,7 @@ export function StaffManager({ users, currentUserId, profilesEnabled, onClose, o
   const editorScroll = useRef<HTMLDivElement>(null), profileSection = useRef<HTMLElement>(null), accountSection = useRef<HTMLElement>(null)
   const values = JSON.stringify({ draft, username, password, role, active })
   const dirty = opened && values !== baseline
+  const pending = !!editing?.calendarPending
   const locked = busy || photoBusy || awaitingRefresh
 
   function load(user: SchoolUser | null): void {
@@ -144,6 +161,10 @@ export function StaffManager({ users, currentUserId, profilesEnabled, onClose, o
     if (opened && editing?.id === user?.id) return
     guard(() => { setNotice(''); load(user) })
   }
+  useEffect(() => {
+    const person = users.find(user => user.id === initialUserId && user.id !== currentUserId)
+    if (person) load(person)
+  }, [initialUserId])
   // Use the refreshed server profile/version after saving, never a guessed version.
   useEffect(() => {
     const saved = savedAccount.current
@@ -155,7 +176,7 @@ export function StaffManager({ users, currentUserId, profilesEnabled, onClose, o
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault()
-    if (saving.current || locked || !dirty) return
+    if (saving.current || locked || (!dirty && !pending)) return
     const usernameError = editing ? '' : schoolUsernameError(username)
     if (usernameError) { setError(usernameError); return }
     saving.current = true; setBusy(true); setError(''); setNotice('')
@@ -221,7 +242,7 @@ export function StaffManager({ users, currentUserId, profilesEnabled, onClose, o
             </div>
             <div className="school-admin-people">
               {visible.map(person => <button type="button" key={person.id} disabled={locked || person.id === currentUserId} aria-pressed={opened && editing?.id === person.id} title={person.id === currentUserId ? '본인 정보는 내 프로필에서 수정할 수 있습니다.' : undefined} onClick={() => select(person)}>
-                <UserAvatar user={person} /><span className="school-admin-person-copy"><b>{person.name}{person.id === currentUserId && <small>나</small>}</b><span>{person.department || '부서 미설정'} · {person.username}</span><span className="school-admin-badges">{person.role !== 'member' && <em>{person.role === 'admin' ? '관리자' : '시간표 관리자'}</em>}<em className={person.active ? 'is-active' : 'is-inactive'}>{person.active ? '사용 중' : '사용 중지'}</em></span></span><span className="school-admin-chevron" aria-hidden="true">›</span>
+                <UserAvatar user={person} /><span className="school-admin-person-copy"><b>{person.name}{person.id === currentUserId && <small>나</small>}</b><span>{person.department || '부서 미설정'} · {person.username}</span><span className="school-admin-badges">{person.calendarPending && <em>소속 확인 필요</em>}{person.role !== 'member' && <em>{person.role === 'admin' ? '관리자' : '시간표 관리자'}</em>}<em className={person.active ? 'is-active' : 'is-inactive'}>{person.active ? '사용 중' : '사용 중지'}</em></span></span><span className="school-admin-chevron" aria-hidden="true">›</span>
               </button>)}
               {!visible.length && <div className="school-admin-no-results"><b>일치하는 계정이 없습니다.</b><p>검색어나 부서·상태 필터를 바꿔 보세요.</p></div>}
             </div>
@@ -231,7 +252,7 @@ export function StaffManager({ users, currentUserId, profilesEnabled, onClose, o
             <div className="school-admin-editor-heading"><div><span>{editing ? '계정 상세' : '교직원 초대 준비'}</span><h3>{editing ? editing.name : '새 계정 등록'}</h3></div><div className="school-admin-editor-tools"><span className="school-admin-edit-state">{awaitingRefresh ? '목록 갱신 대기' : dirty ? '저장하지 않은 변경' : '변경 사항 없음'}</span><nav aria-label="계정 설정 바로가기"><button type="button" onClick={() => profileSection.current?.scrollIntoView({ block: 'start', behavior: 'instant' })}>프로필</button><button type="button" onClick={() => accountSection.current?.scrollIntoView({ block: 'start', behavior: 'instant' })}>로그인·권한 ↓</button></nav></div></div>
             <div className="school-admin-editor-scroll" ref={editorScroll}>
               <fieldset disabled={locked} className="school-profile-fields">
-                <section className="school-admin-section" ref={profileSection}><header><h4>프로필 정보</h4><p>동료에게 표시되는 이름과 연락처를 설정합니다.</p></header>
+                <section className="school-admin-section" ref={profileSection}><header><h4>프로필 정보</h4><p>{pending?'저장하면 아래 부서와 학년의 캘린더 접근 권한이 반영됩니다. 소속을 확인해 주세요.':'동료에게 표시되는 이름과 연락처를 설정합니다.'}</p></header>
                   {profilesEnabled ? <ProfileFields key={editing?.id || 'new'} draft={draft} onChange={setDraft} user={editing || undefined} onError={setError} onPhotoBusy={setPhotoBusy} /> : <div className="school-profile-grid"><label>이름<input required maxLength={60} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label><label>부서<input maxLength={60} value={draft.department} onChange={event => setDraft({ ...draft, department: event.target.value })} /></label></div>}
                 </section>
                 <section className="school-admin-section" ref={accountSection}><header><h4>로그인·권한</h4><p>{editing ? '아이디는 변경할 수 없습니다. 비밀번호는 초기화할 때만 입력하세요.' : '새 계정은 첫 로그인 시 비밀번호를 변경해야 합니다.'}</p></header>
@@ -245,7 +266,7 @@ export function StaffManager({ users, currentUserId, profilesEnabled, onClose, o
             </div>
             <footer className="school-admin-save-bar">
               <div aria-live="polite">{error ? <p className="work-form-error" role="alert">{error}</p> : notice && !dirty ? <p className="school-admin-success" role="status">{notice}</p> : <p>{photoBusy ? '사진을 준비하고 있습니다.' : dirty ? '변경 사항을 확인한 뒤 저장해 주세요.' : '수정한 내용은 저장 후 적용됩니다.'}</p>}</div>
-              <div className="school-admin-save-actions">{awaitingRefresh ? <button type="button" className="button secondary" disabled={busy} onClick={() => void refreshSaved()}>목록 새로고침</button> : <button type="button" className="button secondary" disabled={locked || !dirty} onClick={() => guard(() => { load(editing); setNotice('') })}>변경 취소</button>}<button type="submit" className="button primary" disabled={locked || !dirty}>{busy ? '저장 중…' : editing ? '변경 저장' : '계정 등록'}</button></div>
+              <div className="school-admin-save-actions">{awaitingRefresh ? <button type="button" className="button secondary" disabled={busy} onClick={() => void refreshSaved()}>목록 새로고침</button> : <button type="button" className="button secondary" disabled={locked || !dirty} onClick={() => guard(() => { load(editing); setNotice('') })}>변경 취소</button>}<button type="submit" className="button primary" disabled={locked || (!dirty && !pending)}>{busy ? '저장 중…' : pending ? '소속 확인 및 저장' : editing ? '변경 저장' : '계정 등록'}</button></div>
             </footer>
           </form> : <div className="school-admin-welcome"><span aria-hidden="true">◎</span><h3>관리할 교직원을 선택하세요</h3><p>왼쪽에서 계정을 선택하면 프로필과<br />로그인·권한을 수정할 수 있습니다.</p><button type="button" className="button primary" onClick={() => select(null)}>＋ 새 계정 등록</button><small>현재 로그인한 본인 계정의 권한은 변경할 수 없습니다.</small></div>}
         </div>

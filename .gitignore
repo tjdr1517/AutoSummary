@@ -49,3 +49,6 @@ electron_app/*.tsbuildinfo
 # Local recipient-format inspection copy
 /recipients-check.udb*
 /electron_app/src/renderer/public/word-editor/
+
+/electron_app/google-desktop.json
+**/client_secret_*.json

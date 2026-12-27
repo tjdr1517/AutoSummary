@@ -1,12 +1,12 @@
 import type { ForwardContent } from '../../shared/message-drafts'
 import { photoWidth } from '../../shared/message-rich'
 import type { Message } from '../../shared/types'
+import { messageBodyDocument } from './message-body-document'
 
 const omitted = 'script, style, link, meta, base, iframe, frame, object, embed, template, noscript, textarea, input, select, button, canvas, audio, video, [hidden], #CoolMessengerSurveyID'
 
 export function forwardedEditorHtml(message: Message, { html, images }: ForwardContent, includeHeading = true): string {
-  const document = window.document.implementation.createHTMLDocument('')
-  document.documentElement.innerHTML = html
+  const document = messageBodyDocument(html, message.body)
   const body = document.body
   for (const node of body.querySelectorAll(`${omitted}, [style]`)) {
     const style = (node as HTMLElement).style

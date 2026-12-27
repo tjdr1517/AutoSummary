@@ -3,15 +3,18 @@ import type { SurveyAnswer, SurveyDraft } from '../shared/survey'
 import { app, BrowserWindow } from 'electron'
 import { createHash } from 'node:crypto'
 import { existsSync, watch, type FSWatcher } from 'node:fs'
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { stat } from 'node:fs/promises'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { AppConfig, AppSnapshot, CalendarEvent, EventInput, GoogleSyncResult, MarkReadResult, Message, MessageAnalysis, MessageDirection, MessageDownloadResult, MessagePage, MessagePageRequest, MessengerAccount, MessengerDirectory, MessengerLoginInput, OverlaySnapshot, RecallMessageInput, RecallMessageResult, SendMessageInput, SendMessageResult, TrashedEvent } from '../shared/types'
 import { analyzeMessage, loadAnalyses, saveAnalysis } from './services/ai'
 import { loadConfig, rendererConfig, saveConfig } from './services/config'
 import { deleteForever, EventReader, loadTrash, moveEventToTrash, restoreEvent, saveEvent, setEventCompleted } from './services/events'
-import { connectGoogle, moveSyncMapping, moveSyncMappingToTrash, restoreSyncMapping, syncGoogle } from './services/google'
+import { writeGoogleTokens } from './services/google-tokens'
+import { connectGoogle, googleStatus, moveSyncMapping, moveSyncMappingToTrash, restoreSyncMapping, syncGoogle } from './services/google'
 import { CoolMessengerSession, EMPTY_MESSENGER_DIRECTORY, messengerCredentials, readGentooHost, type MessengerCredentials } from './services/coolmessenger-protocol'
 import { loadMessengerAccount, matchesMessengerUdb, messengerMailbox, protectMessengerPassword, readMessengerPassword, saveMessengerAccount, validateMessengerLogin, type MessengerAccountSettings } from './services/messenger-account'
 import { initializeMessengerMailbox } from './services/messenger-db'
+import { loadRecipientFavorites, recipientScope, saveRecipientFavorites } from './services/messenger-account'
 import { AttachmentAutoSaver, AttachmentExpiredError, copyAttachmentToFolder, safeFilename } from './services/attachments'
 import { buildEventDescription, readNewestReceivedMessageKey } from './services/messages'
 
@@ -19,11 +22,11 @@ import { MessageReader } from './services/message-reader'
 import { InboxAlerts } from './services/inbox-alerts'
 import { configureSharedInboxes } from './services/shared-inbox'
 import { hasLegacyArchives, legacyArchiveImport, loadMessageArchives, messageFingerprint, portableCopy } from './services/message-archives'
-import { schoolArchiveSession } from './services/school'
+import { schoolArchiveSession, schoolCalendarSession } from './services/school'
+import { selectedSources, validSources } from './services/google-school'
 import { messageArchiveScope, type MessageRichContent } from '../shared/types'
 import type { ArchiveFolderChange, MessageArchiveFolder, MessageArchiveSelection } from '../shared/types'
 
-const MESSAGE_SNAPSHOT_LIMIT = 100
 const MESSAGE_PAGE_LIMIT = 100
 const MESSAGE_KEY_CHUNK = 400
 
@@ -46,11 +49,18 @@ export class AppController {
   private autoAnalysisRetryDelayMs = 5 * 60 * 1000
   private autoAnalysisCatchUpCeiling?: number
   private autoAnalysisErrorNotice = { message: '', at: 0 }
+  private googlePolling?: NodeJS.Timeout
+  private googleConnecting = false
   private googleSyncRunning = false
   private googleSyncQueued = false
   private googleSyncTimer?: NodeJS.Timeout
   private disposed = false
   private attachmentSaveRunning = false
+  private readonly attachmentQueue = new Map<number, { message: Message; fresh: boolean }>()
+  private attachmentHighKey = 0
+  private mailToken?: number
+  private mailRevision = 0
+  private latestInboxKey = 0
   private attachmentErrorNotice = ''
   private readonly messageReader = new MessageReader()
   // A disconnected shared folder can delay attachment discovery without delaying SQLite reads.
@@ -128,12 +138,17 @@ export class AppController {
       })
     } else void this.refresh()
     this.restartWatchers()
+    if (this.backgroundJobsEnabled) {
+      this.googlePolling = setInterval(() => this.queueGoogleSync(), 300_000)
+      this.queueGoogleSync()
+    }
     this.applyLoginSetting()
   }
 
   getConfig(): AppConfig { return this.config }
 
   getSnapshot(): AppSnapshot { return this.snapshot }
+  readSchoolDirectory() { return this.messenger.readSchoolDirectory() }
 
   async getMessagePage(rawRequest: MessagePageRequest): Promise<MessagePage> {
     const sourceConfig = this.config
@@ -147,7 +162,9 @@ export class AppController {
       readFilter,
       messageFilter,
       query: String(rawRequest.query || '').slice(0, 200),
+      preview: rawRequest.preview === true && beforeKey > 0 && !rawRequest.archive && !rawRequest.query,
       beforeKey: Number.isInteger(beforeKey) && beforeKey > 0 ? beforeKey : undefined,
+      beforeWhen: typeof rawRequest.beforeWhen === 'string' ? rawRequest.beforeWhen.slice(0, 64) : undefined,
       limit
     }
 
@@ -184,35 +201,24 @@ export class AppController {
       const eligibleKeys = Object.values(this.snapshot.analyses)
         .filter((analysis) => messageFilter === 'analyzed' || analysis.shouldCreateEvent)
         .map((analysis) => analysis.messageKey)
-        .filter((key) => !request.beforeKey || key < request.beforeKey)
-        .sort((a, b) => b - a)
-      const matches: Message[] = []
-      let offset = 0
-      while (offset < eligibleKeys.length && matches.length <= limit) {
-        const keys = eligibleKeys.slice(offset, offset + MESSAGE_KEY_CHUNK)
-        offset += keys.length
-        matches.push(...(await this.messageReader.read('page',
-          sourceConfig.dbPath,
-          { ...request, messageFilter: 'all', beforeKey: undefined, limit: keys.length },
-          keys
-        )).messages)
-      }
-      const ordered = [...new Map(matches.map((message) => [message.key, message])).values()].sort((a, b) => b.key - a.key)
-      const hasMore = ordered.length > limit
-      const messages = ordered.slice(0, limit)
-      page = { messages, hasMore, nextBeforeKey: hasMore ? messages.at(-1)?.key : undefined }
+      // A delayed memo may have a high key but an earlier date. Apply the
+      // filter before paging, using the same time cursor as the normal inbox.
+      page = await this.messageReader.read('page', sourceConfig.dbPath, { ...request, messageFilter: 'all' }, eligibleKeys)
     } else {
       page = await this.messageReader.read('page', sourceConfig.dbPath, request)
     }
 
-    const counts = await this.messageReader.read('counts', sourceConfig.dbPath)
+    const counts = ('counts' in page ? page.counts : undefined) ?? await this.messageReader.read('counts', sourceConfig.dbPath)
     if (this.config.dbPath !== sourceConfig.dbPath) throw new Error('메시지 DB가 변경되었습니다. 다시 불러와 주세요.')
-    const messages = this.rememberMessages(page.messages.map((message) => this.applyMessageState(message)))
+    // Clipped rows must never replace records used for forwarding or archiving.
+    const rows = page.messages.map(message => this.applyMessageState(message))
+    const messages = request.preview ? rows.map(row=>({...row, preview:true})) : this.rememberMessages(rows)
     return {
       messages,
       counts,
       hasMore: page.hasMore,
-      nextBeforeKey: page.nextBeforeKey
+      nextBeforeKey: page.nextBeforeKey,
+      nextBeforeWhen: !archive && readFilter !== 'sent' && page.hasMore ? messages.at(-1)?.whenText : undefined
     }
   }
 
@@ -347,6 +353,19 @@ export class AppController {
     }
     const hasMore = matches.length > limit
     return { messages: matches.slice(0, limit).map(match => match.message), hasMore, nextBeforeKey: hasMore ? matches[limit - 1].sequence : undefined }
+  }
+
+  async resolveMessagePreview(scope: string, key: number, direction: MessageDirection, memoId: number): Promise<Message> {
+    const {dbPath, messageStateDbId} = this.config
+    if (!dbPath || !scope || scope !== messageStateDbId || !Number.isSafeInteger(key) || key <= 0 ||
+        (direction !== 'recv' && direction !== 'send')) throw new Error('쪽지함을 다시 확인해 주세요.')
+    const {messages} = await this.messageReader.read('page', dbPath, {
+      readFilter: direction === 'send' ? 'sent' : 'inbox', messageFilter:'all', query:'', limit:1
+    }, [key])
+    const row = messages[0]
+    if (dbPath !== this.config.dbPath || scope !== this.config.messageStateDbId ||
+        !row || row.key !== key || row.memoId !== memoId) throw new Error('쪽지가 변경되었습니다. 목록을 새로고침해 주세요.')
+    return this.rememberMessages([this.applyMessageState(row)])[0]
   }
 
   getLoadedMessage(messageKey: number, direction: MessageDirection): Message | undefined {
@@ -572,37 +591,61 @@ export class AppController {
       },
       reason => ({ events: [] as CalendarEvent[], error: reason instanceof Error ? reason.message : String(reason) })
     )
-    let messages: AppSnapshot['messages'] = []
+    let messages = sourceConfig.dbPath ? this.snapshot.messages : []
     let messageCounts = sourceConfig.dbPath ? this.snapshot.messageCounts : undefined
+    let mailChange = this.snapshot.mailChange
+    let update: ReturnType<typeof import('./services/messages').readMailboxUpdate>
     let dbError: string | undefined
     try {
       if (sourceConfig.dbPath) {
-        const source = await this.messageReader.read('recent', sourceConfig.dbPath, MESSAGE_SNAPSHOT_LIMIT, true)
-        if (this.disposed || this.config !== sourceConfig) return this.snapshot
-        messages = reuseJsonValue(this.rememberMessages(source.map((message) => this.applyMessageState(message))), this.snapshot.messages)
-        messageCounts = reuseJsonValue(await this.messageReader.read('counts', sourceConfig.dbPath), this.snapshot.messageCounts)
+        update = await this.messageReader.read('update', sourceConfig.dbPath, {
+          token: this.mailToken,
+          afterKey: this.inboxAlerts.lastKey,
+          autoSaveAfter: sourceConfig.autoSaveAttachments ? this.attachmentHighKey || sourceConfig.attachmentAutoSaveLastMessageKey : undefined,
+          retryKeys: sourceConfig.autoSaveAttachments && !this.mailToken ? this.attachmentSaver.unfinishedKeys() : undefined,
+          force: !!this.snapshot.dbError
+        })
       }
     } catch (error) {
-      // A transient lock must not turn a populated inbox into an empty snapshot.
-      // updateConfig clears these values when the account or mailbox changes.
-      if (this.config === sourceConfig) {
-        messages = this.snapshot.messages
-        messageCounts = this.snapshot.messageCounts
-      }
+      // Keep the last good view and its cursor. A failed read must be retried.
       dbError = error instanceof Error ? error.message : String(error)
     }
-    if (this.disposed || this.config !== sourceConfig) return this.snapshot
-    if (!dbError && this.autoAnalysisCatchUpCeiling === undefined) {
-      this.autoAnalysisCatchUpCeiling = Math.max(0, ...messages.filter((message) => message.direction === 'recv').map((message) => message.key))
-    }
     const calendarResult = await calendar
-    if (this.disposed || this.config !== sourceConfig) return this.snapshot
+    if (this.disposed) return this.snapshot
+    if (this.config !== sourceConfig) {
+      this.refreshAgain = true
+      this.refreshNotify ||= notify
+      return this.snapshot
+    }
+    if (update) {
+      this.mailToken = update.token
+      this.latestInboxKey = update.highKey
+      messageCounts = reuseJsonValue(update.counts, this.snapshot.messageCounts)
+      this.autoAnalysisCatchUpCeiling ??= update.highKey
+      const changed = this.rememberMessages(update.messages.map(message => this.applyMessageState(message)))
+      if (sourceConfig.autoSaveAttachments) this.queueAttachments(changed, update.attachments, update.highKey)
+      for (const id of update.removed) {
+        this.messageCache.delete(id)
+        if (id.startsWith('recv:')) this.attachmentQueue.delete(Number(id.slice(5)))
+      }
+      if (update.reset || changed.length || update.removed.length) {
+        const keys = changed.map(message => this.messageCacheKey(message))
+        const invalid = new Set([...keys, ...update.removed])
+        // The previous page is only a warm preview. Never truncate a batch of
+        // changes, including reads of messages outside that preview.
+        const preview = update.reset ? [] : messages.filter(m => !invalid.has(this.messageCacheKey(m)))
+        messages = [...preview.slice(-2 * MESSAGE_PAGE_LIMIT), ...changed]
+        mailChange = { revision: ++this.mailRevision, reset: update.reset, changed: keys, removed: update.removed }
+      }
+    }
     const previous = this.snapshot
+    const shortcuts = previous.directory.shortcuts
+    const recentKeys = shortcuts && update ? reuseJsonValue(update.recentKeys, shortcuts.recentKeys) : undefined
     const events = calendarRevision === this.calendarRevision ? reuseJsonValue(calendarResult.events, previous.events) : previous.events
     const eventError = calendarRevision === this.calendarRevision ? calendarResult.error : previous.eventError
     const analyses = reuseJsonValue(dbError || !sourceConfig.dbPath || !this.config.messageAnalysisEnabled ? {} : loadAnalyses(this.config.dbPath), previous.analyses)
     const nextSuggestions = previous.aiEventSuggestions.filter((suggestion) => (
-      messages.some((message) => message.direction === 'recv' && message.key === suggestion.messageKey)
+      this.messageCache.has('recv:' + suggestion.messageKey)
       && !suggestion.analysis.autoCreatedEventPath
     ))
     const aiEventSuggestions = nextSuggestions.length === previous.aiEventSuggestions.length
@@ -612,10 +655,12 @@ export class AppController {
       config: rendererConfig(this.config),
       messages,
       messageCounts,
+      mailChange,
       events,
       analyses,
       aiEventSuggestions,
-      directory: previous.directory,
+      directory: shortcuts && recentKeys && recentKeys !== shortcuts.recentKeys
+        ? { ...previous.directory, shortcuts: { ...shortcuts, recentKeys } } : previous.directory,
       dbError,
       eventError
     }
@@ -637,22 +682,32 @@ export class AppController {
     else if (messageCounts && !dbError) this.onUnreadMemos(messageCounts.unread)
     if (!dbError && this.messenger.account && sourceConfig.dbPath) {
       const messenger = this.messenger
-      this.inboxAlerts.update(messages, sourceConfig, () => {
+      this.inboxAlerts.update(update?.messages ?? [], sourceConfig, key => {
         if (this.disposed || this.messenger !== messenger || this.config.dbPath !== sourceConfig.dbPath) return
-        this.showInboxWindow()
-        this.broadcast('open-inbox', sourceConfig.messageStateDbId)
+        if (this.config.mailWindowMode === 'popup') {
+          const message = key ? this.findMessage(key, 'recv') : undefined
+          this.broadcast('open-inbox', { sourceId: sourceConfig.messageStateDbId, message: message?.recalled ? undefined : message })
+        } else {
+          this.showInboxWindow()
+          this.broadcast('open-inbox', sourceConfig.messageStateDbId)
+        }
       }, messageCounts?.unread, this.onNewMemoAlerts)
     }
     if (notify && calendarChanged) this.broadcastOverlay('calendar-changed', this.getOverlaySnapshot())
-    if (this.backgroundJobsEnabled && this.autoAnalysisEnabled) void this.runAutoAnalysis()
+    if (this.backgroundJobsEnabled && this.autoAnalysisEnabled && this.latestInboxKey > this.currentAiCursor()) void this.runAutoAnalysis()
     if (this.backgroundJobsEnabled && this.config.autoSaveAttachments) void this.runAutoAttachmentSave()
     return this.snapshot
   }
 
   updateConfig(patch: Partial<AppConfig>, changingAccount = false): AppConfig {
+    if (patch.autoSaveAttachments !== undefined && patch.autoSaveAttachments !== this.config.autoSaveAttachments) this.resetMailReader()
     const previousPreview = this.config.notificationPreview
     const oldDb = this.config.dbPath
     const oldEventDir = this.config.eventDir
+    if (patch.eventDir !== undefined && patch.eventDir !== oldEventDir && patch.googleCalendarEnabled === undefined &&
+        (this.config.googleCalendarEnabled || this.googleConnecting || this.googleSyncRunning)) {
+      throw new Error('Google 연결을 해제한 후 일정 폴더를 변경해 주세요.')
+    }
     const oldLaunchAtLogin = this.config.launchAtLogin
     const nextDb = String(patch.dbPath ?? oldDb)
     if (!changingAccount && nextDb !== oldDb) {
@@ -692,12 +747,15 @@ export class AppController {
     this.autoAnalysisCatchUpCeiling = catchUpCeiling
     if (dbChanged) {
       this.messageCache.clear()
+      this.resetMailReader()
       this.knownAttachmentPaths.clear()
+      const { directory } = this.snapshot
+      if (directory.shortcuts) this.snapshot = { ...this.snapshot, directory: { ...directory, shortcuts: { ...directory.shortcuts, recentKeys: [] } } }
       if (!changingAccount) {
         this.inboxAlerts.close()
         this.inboxAlerts = new InboxAlerts()
       }
-      this.snapshot = { ...this.snapshot, config: rendererConfig(this.config), messages: [], messageCounts: undefined, analyses: {}, aiEventSuggestions: [], dbError: undefined }
+      this.snapshot = { ...this.snapshot, config: rendererConfig(this.config), messages: [], mailChange: undefined, messageCounts: undefined, analyses: {}, aiEventSuggestions: [], dbError: undefined }
       if (!changingAccount) this.broadcast('data-changed', this.snapshot)
     }
     if (!this.config.messageAnalysisEnabled || patch.aiEventSuggestionPopup === false) this.snapshot.aiEventSuggestions = []
@@ -708,8 +766,8 @@ export class AppController {
     return this.config
   }
 
-  saveWindowBounds(kind: 'main' | 'overlay', bounds: Electron.Rectangle, maximized?: boolean): void {
-    const key = kind === 'main' ? 'mainBounds' : 'overlayBounds'
+  saveWindowBounds(kind: 'main' | 'overlay' | 'inbox' | 'reader', bounds: Electron.Rectangle, maximized?: boolean): void {
+    const key = `${kind}Bounds` as const
     this.config = saveConfig({ ...this.config, [key]: bounds, ...(kind === 'main' ? { mainMaximized: maximized } : {}) })
     this.snapshot.config = rendererConfig(this.config)
   }
@@ -784,9 +842,12 @@ export class AppController {
     this.refresh()
   }
 
-  async markMessageRead(messageKey: number): Promise<MarkReadResult> {
-    const result = await this.messenger.markMessageRead(messageKey)
-    if (result.marked) {
+  async markMessageRead(messageKey: number, scope?: string): Promise<MarkReadResult> {
+    const messenger = this.messenger
+    const dbId = this.config.messageStateDbId
+    if (scope !== undefined && (!scope || scope !== dbId || !messenger.account)) throw new Error('읽음 처리할 쪽지함이 변경되었습니다.')
+    const result = await messenger.markMessageRead(messageKey)
+    if (result.marked && messenger === this.messenger && dbId === this.config.messageStateDbId) {
       const message = this.findMessage(messageKey, 'recv')
       if (message) this.messageCache.set(this.messageCacheKey(message), { ...message, unread: false })
       this.refresh()
@@ -831,6 +892,7 @@ export class AppController {
       ...this.config,
       recalledMemoIds: [...new Set([...this.config.recalledMemoIds, result.memoId])].slice(-500)
     })
+    this.mailToken = undefined
     this.refresh()
     return result
   }
@@ -894,10 +956,27 @@ export class AppController {
     return messenger
   }
 
+  setRecipientFavorite(scope: string, key: number, favorite: boolean): void {
+    const { directory } = this.snapshot
+    const shortcuts = directory.shortcuts
+    if (!this.messenger.account || !shortcuts || scope !== shortcuts.scope) throw new Error('쪽지 계정이 변경되었습니다.')
+    if (!Number.isSafeInteger(key) || key <= 0 || key === directory.currentUserKey || typeof favorite !== 'boolean' ||
+        !directory.contacts.some(person => person.key === key)) throw new Error('교직원 정보를 확인해 주세요.')
+    if (shortcuts.favoriteKeys.includes(key) === favorite) return
+    const favoriteKeys = favorite ? [key, ...shortcuts.favoriteKeys] : shortcuts.favoriteKeys.filter(id => id !== key)
+    saveRecipientFavorites(shortcuts.scope, favoriteKeys)
+    const next = { ...directory, shortcuts: { ...shortcuts, favoriteKeys } }
+    this.snapshot = { ...this.snapshot, directory: next }
+    this.broadcast('directory-changed', next)
+  }
+
   private messengerDirectory(value = this.messenger.getSnapshot()): MessengerDirectory {
     const active = this.messenger.account
+    const scope = active && recipientScope(active)
+    const current = this.snapshot?.directory.shortcuts
     return {
       ...value,
+      shortcuts: scope ? current?.scope === scope ? current : { scope, favoriteKeys: loadRecipientFavorites(scope), recentKeys: [] } : undefined,
       account: active ?? this.messengerSettings?.account,
       hasSavedPassword: Boolean(this.messengerSettings?.encryptedPassword),
       accountActive: Boolean(active),
@@ -906,6 +985,7 @@ export class AppController {
   }
 
   private replaceMessenger(next: CoolMessengerSession, dbPath: string, highKey?: number): void {
+    this.resetMailReader()
     this.inboxAlerts.close()
     this.inboxAlerts = new InboxAlerts(highKey)
     const config = this.updateConfig({ dbPath }, true)
@@ -949,13 +1029,61 @@ export class AppController {
     this.broadcast('data-changed', this.snapshot)
   }
 
-  async connectGoogle(): Promise<void> {
-    if (!this.config.googleCalendarEnabled) throw new Error('실험실에서 Google Calendar를 켜 주세요.')
-    await connectGoogle(this.config)
+  googleStatus() {
+    const schoolScope=schoolCalendarSession()?.scope ?? ''
+    return {...googleStatus(this.config),schoolScope,sources:selectedSources(this.config,schoolScope)}
+  }
+
+  googleSources(selected:unknown,scope:unknown) {
+    const status=this.googleStatus()
+    if(!status.connected || scope!==status.schoolScope || !validSources(selected) ||
+      (!status.schoolScope && selected.some(key=>key!=='personal'))) throw new Error('연결한 계정과 동기화 항목을 확인해 주세요.')
+    this.checkGoogleIdle()
+    this.updateConfig({googleSources:{scope:status.schoolScope,selected}})
+    this.queueGoogleSync()
+  }
+
+  private checkGoogleIdle(): void {
+    if (this.googleConnecting || this.googleSyncRunning) throw new Error('Google 연결 또는 동기화가 진행 중입니다.')
+    if (this.googleSyncTimer) clearTimeout(this.googleSyncTimer)
+    this.googleSyncTimer = undefined
+  }
+
+  async connectGoogle(copyLocal: boolean): Promise<void> {
+    this.checkGoogleIdle()
+    this.googleConnecting = true
+    const previous = this.config
+    try {
+      const patch = await connectGoogle(previous, copyLocal)
+      try { this.updateConfig({...patch,googleSources:undefined}) }
+      catch (error) {
+        if (this.config.googleTokenPath !== patch.googleTokenPath) writeGoogleTokens(patch.googleTokenPath, {})
+        throw error
+      }
+      if (previous.googleCalendarEnabled && existsSync(previous.googleTokenPath)) writeGoogleTokens(previous.googleTokenPath, {})
+    } finally {
+      this.googleConnecting = false
+      this.queueGoogleSync()
+    }
+  }
+
+  disconnectGoogle(): void {
+    this.checkGoogleIdle()
+    const { googleTokenPath, googleLocalDir, eventDir } = this.config
+    if (!this.config.googleCalendarEnabled) return
+    if (existsSync(googleTokenPath)) writeGoogleTokens(googleTokenPath, {})
+    this.updateConfig({ googleCalendarEnabled: false, googleSources:undefined, googleLastSync: undefined,
+      eventDir: googleLocalDir || eventDir, googleLocalDir: undefined })
+  }
+
+  googleAuto(enabled: boolean): void {
+    this.checkGoogleIdle()
+    this.updateConfig({ googleAutoSync: enabled })
+    this.queueGoogleSync()
   }
 
   async syncGoogle(): Promise<GoogleSyncResult> {
-    if (!this.config.googleCalendarEnabled) throw new Error('실험실에서 Google Calendar를 켜 주세요.')
+    if (this.googleConnecting || !this.config.googleCalendarEnabled) throw new Error('먼저 Google 계정을 연결해 주세요.')
     if (this.googleSyncRunning) throw new Error('Google Calendar 동기화가 이미 진행 중입니다.')
     if (this.googleSyncTimer) {
       clearTimeout(this.googleSyncTimer)
@@ -965,7 +1093,9 @@ export class AppController {
     this.googleSyncRunning = true
     this.broadcast('sync-status', { running: true, message: 'Google Calendar 동기화 중…' })
     try {
-      const result = await syncGoogle(this.config, this.config.eventDir)
+      const session=schoolCalendarSession()
+      const result = await syncGoogle(this.config, this.config.eventDir, session)
+      this.config = saveConfig({ ...this.config, googleLastSync: Date.now() })
       this.refresh()
       const conflictText = result.conflicts > 0 ? ` · 충돌 ${result.conflicts} (두 버전 보존)` : ''
       this.broadcast('sync-status', { running: false, message: `가져오기 ${result.imported} · 보내기 ${result.pushed} · 삭제 ${result.deleted}${conflictText}` })
@@ -988,6 +1118,7 @@ export class AppController {
     for (const watcher of this.watchers) watcher.close()
     if (this.refreshTimer) clearInterval(this.refreshTimer)
     if (this.debounceTimer) clearTimeout(this.debounceTimer)
+    if (this.googlePolling) clearInterval(this.googlePolling)
     if (this.googleSyncTimer) clearTimeout(this.googleSyncTimer)
     this.messageReader.dispose()
     this.attachmentReader.dispose()
@@ -1004,6 +1135,13 @@ export class AppController {
 
   private messageCacheKey(message: Pick<Message, 'direction' | 'key'>): string {
     return `${message.direction}:${message.key}`
+  }
+
+  private resetMailReader(): void {
+    this.mailToken = undefined
+    this.latestInboxKey = 0
+    this.attachmentQueue.clear()
+    this.attachmentHighKey = 0
   }
 
   private applyMessageState(message: Message): Message {
@@ -1042,11 +1180,25 @@ export class AppController {
     this.watchers = []
     if (this.refreshTimer) clearInterval(this.refreshTimer)
     const paths = [this.config.eventDir, this.config.dbPath ? dirname(this.config.dbPath) : '']
-    for (const path of paths) {
+    for (const path of new Set(paths)) {
       if (!path || !existsSync(path)) continue
       try {
         const watchesEvents = resolve(path) === resolve(this.config.eventDir)
-        this.watchers.push(watch(path, () => {
+        const dbPath = this.config.dbPath
+        const nativeName = basename(dbPath).toLowerCase()
+        this.watchers.push(watch(path, (_event, filename) => {
+          if (!watchesEvents && filename) {
+            const name = filename.toLowerCase()
+            if (name === nativeName + '-wal') {
+              // The official client also opens empty WAL files on reads.
+              // Checkpoints raise a separate event on the database itself.
+              void stat(dbPath + '-wal').then(info => {
+                if (info.size > 0 && !this.disposed && this.config.dbPath === dbPath) this.scheduleRefresh()
+              }, () => {})
+              return
+            }
+            if (name !== nativeName && name !== nativeName + '-journal') return
+          }
           this.scheduleRefresh()
           if (watchesEvents) this.queueGoogleSync()
         }))
@@ -1067,7 +1219,7 @@ export class AppController {
   }
 
   private queueGoogleSync(): void {
-    if (this.disposed || !this.config.googleCalendarEnabled) return
+    if (this.disposed || this.googleConnecting || !this.config.googleCalendarEnabled || this.config.googleAutoSync === false) return
     if (this.googleSyncRunning) {
       this.googleSyncQueued = true
       return
@@ -1179,45 +1331,52 @@ export class AppController {
     this.broadcast('data-changed', this.snapshot)
   }
 
+  private queueAttachments(changed: Message[], candidates: number[], highKey: number): void {
+    const scope = this.messenger.usesManagedMailbox ? this.config.messageStateDbId : ''
+    this.attachmentHighKey = Math.max(this.attachmentHighKey, highKey)
+    const eligible = new Set(candidates)
+    for (const message of changed) {
+      if (message.direction !== 'recv') continue
+      const fresh = eligible.has(message.key) || !!this.attachmentQueue.get(message.key)?.fresh
+      if (message.attachments.length && message.fileSessionId && (fresh || this.attachmentSaver.hasUnfinished(message, scope))) {
+        this.attachmentQueue.set(message.key, { message, fresh })
+      } else this.attachmentQueue.delete(message.key)
+    }
+  }
+
   private async runAutoAttachmentSave(): Promise<void> {
     const messenger = this.messenger
     const account = messenger.account
     const config = this.config
     if (this.attachmentSaveRunning || !config.autoSaveAttachments || !account) return
     const scope = messenger.usesManagedMailbox ? config.messageStateDbId : ''
-    const isEnabled = (): boolean => this.messenger === messenger && this.config.dbPath === config.dbPath && this.config.autoSaveAttachments
-    const received = this.snapshot.messages.filter((message) => message.direction === 'recv')
-    const newestKey = Math.max(0, ...received.map((message) => message.key))
-    const firstRun = this.config.attachmentAutoSaveLastMessageKey === 0
-    const pending = received.filter((message) =>
-      message.attachments.length > 0 && Boolean(message.fileSessionId) && (
-        (!firstRun && message.key > this.config.attachmentAutoSaveLastMessageKey) ||
-        (firstRun && message.unread) ||
-        this.attachmentSaver.hasPending(message, scope)
-      )
-    )
-    if (!pending.length) {
+    const isEnabled = (): boolean => !this.disposed && this.messenger === messenger && this.config.dbPath === config.dbPath && this.config.autoSaveAttachments
+    const newestKey = this.attachmentHighKey
+    const pending = Array.from(this.attachmentQueue.values()).filter(entry =>
+      entry.fresh || this.attachmentSaver.hasPending(entry.message, scope))
+    const advance = () => {
       if (newestKey > this.config.attachmentAutoSaveLastMessageKey) {
         this.config = saveConfig({ ...this.config, attachmentAutoSaveLastMessageKey: newestKey })
         this.snapshot = { ...this.snapshot, config: rendererConfig(this.config) }
       }
+    }
+    if (!pending.length) {
+      advance()
       return
     }
     this.attachmentSaveRunning = true
     try {
       const result = await this.attachmentSaver.saveMessages(
-        pending,
-        config,
-        account.officeId,
-        isEnabled,
-        undefined,
-        scope
+        pending.map(entry => entry.message), config, account.officeId, isEnabled, undefined, scope
       )
       if (!isEnabled()) return
-      if (this.config.autoSaveAttachments && newestKey > this.config.attachmentAutoSaveLastMessageKey) {
-        this.config = saveConfig({ ...this.config, attachmentAutoSaveLastMessageKey: newestKey })
-        this.snapshot = { ...this.snapshot, config: rendererConfig(this.config) }
+      for (const entry of pending) {
+        // A later delivery may have added files while this batch was saving.
+        if (this.attachmentQueue.get(entry.message.key) !== entry) continue
+        if (this.attachmentSaver.hasUnfinished(entry.message, scope)) entry.fresh = false
+        else this.attachmentQueue.delete(entry.message.key)
       }
+      advance()
       if (result.saved || result.newFailures) this.broadcast('attachment-paths-changed', undefined)
       if (result.saved > 0) {
         this.broadcast('sync-status', { running: false, message: `첨부파일 ${result.saved}개를 자동 저장했습니다.` })

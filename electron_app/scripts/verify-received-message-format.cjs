@@ -17,6 +17,12 @@ app.commandLine.appendSwitch('school-ui-test')
 app.commandLine.appendSwitch('test-data-dir', profile)
 
 async function verify() {
+  const resendMatrix = app.commandLine.hasSwitch('resend-matrix')
+  const direct = Array.from({ length: 116 }, (_, i) => i + 10)
+  const cc = [126, 127, 128]
+  const members = [...direct, ...cc].map(key => ({
+    key, name: '교직원' + key, displayName: '교직원' + key, status: key % 2 ? 'offline' : 'online'
+  }))
   let expiredFolder
   if (app.commandLine.hasSwitch('draft-restore')) {
     const root = join(profile, 'message-drafts')
@@ -50,11 +56,12 @@ async function verify() {
     `)
     const insert = db.prepare("INSERT INTO tbl_recv (MessageKey, MemoID, IsUnRead, Sender, SenderKey, Title, MessageText, MessageBody) VALUES (?, 1, 0, '테스트', '1|7|', ?, ?, ?)")
     const image = nativeImage.createFromBitmap(Buffer.alloc(16, 255), { width: 2, height: 2 }).toDataURL()
+    // The official client can double each literal apostrophe only in the rich copy.
     const html = `<div style="line-height:1.4"><font face="바탕" color="#145678" size="5"><b>기존 서식</b></font>
       <p style="text-align:center"><span style="font:italic 18pt 굴림;color:#a02040;background:#fff0aa"><u>강조</u></span></p>
-      <table><tr><td colspan="2">표 내용</td></tr></table><img src="${image}"><br>마지막 줄
+      <table><tr><td colspan="2">표 내용</td></tr></table><img src="${image}"><br>''정산'' O''Neil ''''연속'''' 마지막 줄
       <div style="display:none">숨김 정보</div></div>`
-    insert.run(2, '서식 예제', '일반 텍스트 미리보기', '{COMP}' + deflateSync(Buffer.from(html, 'utf16le')).toString('base64'))
+    insert.run(2, '서식 예제', "기존 서식 강조 표 내용 '정산' O'Neil ''연속'' 마지막 줄 숨김 정보", '{COMP}' + deflateSync(Buffer.from(html, 'utf16le')).toString('base64'))
     insert.run(1, '일반 쪽지', longBody, '{COMP}broken')
     db.prepare("UPDATE tbl_recv SET ReceiveDate = '2026/12/03 14:30:00'").run()
     db.prepare("INSERT INTO tbl_member VALUES (8, '수신테스트'), (9, '참조테스트')").run()
@@ -62,14 +69,29 @@ async function verify() {
     db.prepare("UPDATE tbl_recv SET ReferenceList = '|1|8|', CCList = '|1|9|', FilePath = ? WHERE MessageKey = 2").run(attachmentList)
     const sentHtml = messageDocumentHtml({
       type: 'doc', content: [{ type: 'paragraph', content: [
-        { type: 'text', text: '기본 글자 ' },
+        { type: 'text', text: "기본 글자 ''의도한 두 개'' " },
         { type: 'text', text: '보낸 강조', marks: [{ type: 'textStyle', attrs: { fontFamily: '돋움', fontSize: '20px', color: '#6844a5' } }] }
       ] }]
     }, () => '')
     const sent = db.prepare("INSERT INTO tbl_send (MessageKey, MemoID, Receiver, Title, MessageText, MessageBody) VALUES (?, 3, '테스트', ?, ?, ?)")
-    sent.run(2, '보낸 서식 예제', '기본 글자 보낸 강조', '{COMP}' + deflateSync(Buffer.from(sentHtml, 'utf16le')).toString('base64'))
+    sent.run(2, '보낸 서식 예제', "기본 글자 ''의도한 두 개'' 보낸 강조", '{COMP}' + deflateSync(Buffer.from(sentHtml, 'utf16le')).toString('base64'))
     sent.run(1, '예전 보낸 쪽지', '예전 보낸 본문', null)
     db.prepare("UPDATE tbl_send SET SendDate = '2026/12/03 16:45:00', FilePath = ?").run(join(sources, files[0]))
+    if (resendMatrix) {
+      db.exec('ALTER TABLE tbl_send ADD COLUMN CCList TEXT')
+      const add = db.prepare('INSERT INTO tbl_member VALUES (?, ?)')
+      for (const { key, name } of members) add.run(key, name)
+      const list = keys => '|' + keys.length + '|' + keys.join('|') + '|'
+      const setRecipients = db.prepare(`UPDATE tbl_send SET Receiver=?, ReceiverKey=?, CCList=?, FilePath='',
+        AnswerBack='|2|10|2026/12/03 17:00:00|127|2026/12/03 17:01:00|' WHERE MessageKey=?`)
+      for (const [id, keys] of [[2, direct], [1, [10, ...direct]]]) {
+        setRecipients.run(keys.map(key => '교직원' + key).join(';'), list(keys), list(cc), id)
+      }
+      sent.run(3, '불완전한 수신 명단', '수신 명단 확인', null)
+      setRecipients.run('교직원10;교직원11', '|2|10|', '|1|126|', 3)
+      sent.run(4, '불완전한 참조 명단', '참조 명단 확인', null)
+      setRecipients.run('교직원10', '|1|10|', '|2|126|', 4)
+    }
     if (app.commandLine.hasSwitch('forward-only')) {
       const hash = value => createHash('sha256').update(value).digest('hex')
       const folder = join(profile, 'shared-inboxes', hash(process.platform === 'win32' ? dbPath.toLowerCase() : dbPath) + '.sqlite.sent-files')
@@ -85,7 +107,9 @@ async function verify() {
   const register = ipcMain.handle.bind(ipcMain)
   const replies = []
   const contact = { key: 7, name: '테스트', displayName: '테스트', status: 'online' }
-  const mockDirectory = directory => ({ ...directory, connected: true, contacts: [contact] })
+  const mockDirectory = directory => resendMatrix
+    ? { ...directory, connected: true, currentUserKey: 1, groups: [], contacts: [...members].reverse() }
+    : { ...directory, connected: true, contacts: [contact] }
   const preparedImages = new Map()
   const replyFiles = new Map()
   ipcMain.handle = (channel, handler) => {
@@ -103,6 +127,7 @@ async function verify() {
     if (channel === 'message:send') return register(channel, (_event, input) => {
       const html = messageDocumentHtml(input.richBody, id => preparedImages.get(id), input.body)
       replies.push(input)
+      if (resendMatrix) return { sent: true, recipientCount: input.recipientKeys.length + input.ccKeys.length, memoId: 100 + replies.length, sentAt: '' }
       const mailbox = new Database(dbPath)
       try {
         mailbox.prepare('INSERT INTO tbl_send (MessageKey, Title, MessageText, MessageBody, ScheduledDate) VALUES (?, ?, ?, ?, ?)').run(
@@ -287,13 +312,55 @@ async function verify() {
     await verifyComposeControls()
     return
   }
-  if (app.commandLine.hasSwitch('forward-only') || app.commandLine.hasSwitch('reply-matrix')) {
+  if (app.commandLine.hasSwitch('forward-only') || app.commandLine.hasSwitch('reply-matrix') || resendMatrix) {
     const main = code => win.webContents.executeJavaScript(code)
     const nav = label => main(`[...document.querySelectorAll('#hub-mail-navigation button')].find(button => button.textContent.startsWith(${JSON.stringify(label)})).click()`)
     const openMessage = async (box, title) => {
       await nav(box)
       await waitFor(() => main(`(() => { const row = [...document.querySelectorAll('.message-row')].find(item => item.querySelector('strong').textContent === ${JSON.stringify(title)}); row?.click(); return !!row })()`), title)
       await waitFor(() => main("!!document.querySelector('.message-forward:not(:disabled)')"), 'forward action')
+    }
+    if (resendMatrix) {
+      // Compare actual send requests, including people hidden by collapsed chips.
+      const ids = new Set()
+      const checkSend = async (to, copies) => {
+        const before = replies.length
+        await click('.compose-actions [type=submit]:not(:disabled)')
+        assert.equal(replies.length, before + 1)
+        const request = replies.at(-1)
+        assert.ok(request.clientSendId && !ids.has(request.clientSendId))
+        ids.add(request.clientSendId)
+        assert.deepEqual([...request.recipientKeys].sort((a, b) => a - b), to)
+        assert.deepEqual([...request.ccKeys].sort((a, b) => a - b), copies)
+      }
+      for (let i = 0; i < 2; i++) {
+        await openMessage('보낸 쪽지', '보낸 서식 예제')
+        await click('.message-resend')
+        await checkSend(direct, cc)
+      }
+      console.log('PASS: two distinct resends included all 116 recipients and 3 CCs regardless of read or online state')
+      await openMessage('보낸 쪽지', '보낸 서식 예제')
+      await click('.message-forward')
+      await waitFor(() => popup() && run("!!document.querySelector('.compose-bulk-actions input')"), 'forward directory')
+      assert.equal(await run("document.querySelectorAll('.compose-recipient-chips button').length"), 0)
+      await click('.compose-bulk-actions input')
+      await checkSend([...direct, ...cc], [])
+      console.log('PASS: forward started empty and included all 119 selected recipients')
+      await openMessage('보낸 쪽지', '예전 보낸 쪽지')
+      await click('.message-resend')
+      await checkSend(direct, cc)
+      console.log('PASS: repeated direct recipient in the stored list did not move anyone from CC to To')
+      for (const [title, copies] of [['불완전한 수신 명단', [126]], ['불완전한 참조 명단', []]]) {
+        await openMessage('보낸 쪽지', title)
+        await click('.message-resend')
+        await waitFor(() => popup() && run("document.querySelector('.tiptap')?.textContent.includes('명단 확인')"), title)
+        assert.equal(await run("document.querySelector('.compose-actions [type=submit]').disabled"), true, title)
+        await click('.compose-incomplete-recipients input')
+        await checkSend([10], copies)
+        assert.equal(replies.at(-1).acknowledgeIncompleteRecipients, true)
+      }
+      console.log('PASS: truncated To or CC data required review before resending')
+      return
     }
     if (app.commandLine.hasSwitch('reply-matrix')) {
       const txt = '답장.txt', csv = '표 (둘째).csv'
@@ -303,7 +370,7 @@ async function verify() {
       let checked = 0
       try {
         for (const include of [true,false]) for (const named of [[],[txt],[csv],[txt,csv],[csv,txt]]) {
-          for (const text of ['','본문 & 확인']) {
+          for (const text of ['',`본문 '시험' & "확인"`]) {
             if (!text && !named.length) continue
             await openMessage('받은 쪽지','서식 예제')
             await main("document.querySelector('.mail-action-bar .primary').click()")
@@ -323,6 +390,7 @@ async function verify() {
             assert.deepEqual(reply.recipientKeys,[7])
             assert.equal(reply.attachmentIds.length,named.length)
             assert.equal(reply.body.includes('원문 쪽지'),include)
+            assert.equal(reply.body.includes("'정산' O'Neil ''연속'' 마지막 줄"),include)
             assert.ok(reply.body.startsWith(text || '[첨부파일]'))
             if (include && !text) {
               assert.equal(reply.richBody.content[0]?.content?.[0]?.text,'[첨부파일]','do not send the empty editor paragraph before the file caption')
@@ -351,6 +419,7 @@ async function verify() {
     await openForward('서식 예제')
     await waitFor(() => run("document.querySelector('.tiptap img')?.naturalWidth === 2"), 'forwarded inline photo')
     assert.match(await run("document.querySelector('.tiptap').innerText"), /보낸 사람: 테스트[\s\S]*표 내용[\s\S]*마지막 줄/)
+    assert.ok((await run("document.querySelector('.tiptap').innerText")).includes("'정산' O'Neil ''연속'' 마지막 줄"))
     assert.equal(await run("[...document.querySelectorAll('.tiptap strong')].some(node => node.textContent === '기존 서식')"), true)
     assert.doesNotMatch(await run("document.querySelector('.tiptap').innerText"), /숨김 정보/)
     assert.deepEqual(await run("[...document.querySelectorAll('.compose-file-name')].map(node => node.textContent)"), [files[0], files[2]])
@@ -383,6 +452,7 @@ async function verify() {
     assert.equal(replies.at(-1).acknowledgeMissingFiles, true)
     assert.deepEqual(replies.at(-1).recipientKeys, [7])
     assert.match(replies.at(-1).body, /^전달 메모[\s\S]*기존 서식/)
+    assert.ok(replies.at(-1).body.includes("'정산' O'Neil ''연속'' 마지막 줄"))
     assert.equal(replies.at(-1).attachmentIds.length, 2)
 
     await openMessage('보낸 쪽지', '보낸 서식 예제')
@@ -393,6 +463,7 @@ async function verify() {
     await click('.compose-actions [type=submit]:not(:disabled)')
     assert.equal(replies.at(-1).title, 'FW: 보낸 서식 예제')
     assert.match(replies.at(-1).body, /보낸 강조/)
+    assert.ok(replies.at(-1).body.includes("''의도한 두 개''"))
     assert.equal(replies.at(-1).attachmentIds.length, 1)
     console.log('PASS: received and sent forwarding, blank recipients, body editing, formatting, photo, available and missing attachments, draft restore, and mocked send')
     return
@@ -432,7 +503,18 @@ async function verify() {
       return ink>300
     })()`))
   }
-  assert.deepEqual(await run("Array.from(document.querySelectorAll('.recipient-block li, .attachment-file b'), e => e.textContent)"), ['수신테스트', '참조테스트', ...files])
+  assert.deepEqual(await run("Array.from(document.querySelectorAll('.recipient-block li'), e => e.innerText)"), ['수신테스트', '참조테스트'])
+  assert.deepEqual(await run("Array.from(document.querySelectorAll('.attachment-file b'), e => e.textContent)"), files)
+  const richHeight = () => run("document.querySelector('.received-message-document b').getBoundingClientRect().height")
+  const originalHeight = await richHeight()
+  await click('.mail-size button:last-child')
+  await waitFor(async () => await richHeight() > originalHeight, 'formatted text enlarges')
+  await click('.mail-size button:nth-child(2)')
+  await waitFor(async () => await richHeight() === originalHeight, 'formatted text resets')
+  if (app.commandLine.hasSwitch('reader-only')) {
+    console.log('PASS: formatted body zoom and reset, inline photo, recipient rows and attachment list')
+    return
+  }
   const oldOpen = dialog.showOpenDialog
   let canceled = true, folder = destination, prompts = 0
   dialog.showOpenDialog = async (_win, options) => {

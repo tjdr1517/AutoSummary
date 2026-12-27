@@ -48,7 +48,7 @@ export function MessageRichEditor({ mailboxId, disabled, focusBody, initialConte
   initialContent?: RichNode | string
   focusBody: boolean
   onFile: () => void
-  disabled: boolean; onChange: (text: string, doc: RichNode) => void; onImage: () => Promise<MessageComposeAsset[]>
+  disabled: boolean; onChange: (text: string, doc: RichNode) => void; onImage: (images?: File[]) => Promise<MessageComposeAsset[]>
   onEmoticon: (id: string) => Promise<MessageComposeAsset[]>
 }): React.JSX.Element {
   const [, redraw] = useState(0)
@@ -76,12 +76,12 @@ export function MessageRichEditor({ mailboxId, disabled, focusBody, initialConte
   useEffect(() => {
     if (editor && editor.isEditable !== !disabled) editor.setEditable(!disabled)
   }, [editor, disabled])
-  async function insertPhoto(): Promise<void> {
-    if (!editor) return
-    const position = editor.state.selection.from
-    const files = await onImage()
+  async function insertPhoto(images?: File[]): Promise<void> {
+    if (!editor || disabled) return
+    const { from, to } = editor.state.selection
+    const files = await onImage(images)
     if (!files.length || editor.isDestroyed) return
-    editor.chain().focus().insertContentAt(Math.min(position, editor.state.doc.content.size), files.flatMap(file => [
+    editor.chain().focus().insertContentAt({ from, to }, files.flatMap(file => [
       { type: 'image', attrs: { src: file.dataUrl, fileId: file.id, alt: file.name } }, { type: 'paragraph' }
     ])).run()
   }
@@ -141,6 +141,12 @@ export function MessageRichEditor({ mailboxId, disabled, focusBody, initialConte
       </select></label>
       <button className="table-remove" aria-label="표 삭제" title="표 삭제" type="button" disabled={disabled} onMouseDown={e => e.preventDefault()} onClick={() => editor.chain().focus().deleteTable().run()}><WorkIcon name="trash" size={15}/></button>
     </div>}
-    <EditorContent editor={editor} className="message-rich-content" />
+    <EditorContent editor={editor} className="message-rich-content" onPasteCapture={event => {
+      const images = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'))
+      if (!images.length) return
+      event.preventDefault()
+      event.stopPropagation()
+      void insertPhoto(images)
+    }} />
   </div>
 }

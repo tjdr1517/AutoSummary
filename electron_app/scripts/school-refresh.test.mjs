@@ -56,7 +56,7 @@ const compiled = await build({
 })
 const { useSchool } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`)
 
-function harness(latency = 6000, snapshotFactory) {
+function harness(latency = 6000, snapshotFactory, eventsConnected = false) {
   let now = 0, nextId = 0, calls = 0, concurrent = 0, maxConcurrent = 0, revision = 0, failure = false, focused = true
   const queue = new Map(), values = [], effects = [], applied = [], listeners = new Map()
   const schedule = (fn, delay, repeat = false) => {
@@ -76,7 +76,7 @@ function harness(latency = 6000, snapshotFactory) {
     setInterval: (fn, delay) => schedule(fn, delay, true), clearInterval: id => queue.delete(id),
     addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
     coolcalendar: { school: {
-      connection: async () => ({ authenticated: true }),
+      connection: async () => ({ authenticated: true, eventsConnected }),
       request: (action, input) => {
         calls++; concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent)
         const snapshot = snapshotFactory ? snapshotFactory(input, calls) : { revision }, fail = failure
@@ -97,6 +97,7 @@ function harness(latency = 6000, snapshotFactory) {
     get calls() { return calls }, get maxConcurrent() { return maxConcurrent },
     mutate() { revision++ }, fail(value) { failure = value },
     focus() { focused = true; listeners.get('focus')?.() },
+    reconnect() { listeners.get('online')?.() },
     blur() { focused = false },
     unmount() { cleanups.forEach(fn => fn?.()) },
     async advance(to) {
@@ -180,6 +181,38 @@ test('slow failures are shown, loading ends, and the next poll recovers', async 
   } finally { h.unmount() }
 })
 
+test('network return during a failed poll fetches the latest calendar without waiting for another poll', async () => {
+  const before = { calendar: { revision:'old', events:[{id:'removed'}] }, calendarAlerts:[{eventId:'removed'}] }
+  const after = { calendar: { revision:'new', events:[] }, calendarAlerts:[] }
+  const h = harness(100, (_,call)=>call===1?before:after)
+  try {
+    await h.advance(101)
+    h.fail(true)
+    await h.advance(5050)
+    h.fail(false)
+    h.reconnect()
+    h.reconnect()
+    await h.advance(5201)
+    assert.deepEqual(h.applied,[before,after])
+    assert.equal(h.maxConcurrent,1)
+    assert.equal(h.calls,3)
+  } finally { h.unmount() }
+})
+
+test('a failed calendar snapshot retries even when the event stream is still connected', async () => {
+  const h = harness(10,undefined,true)
+  try {
+    h.fail(true)
+    await h.advance(11)
+    h.fail(false)
+    await h.advance(5011)
+    assert.equal(h.values[4],true)
+    assert.equal(h.calls,2)
+    await h.advance(15000)
+    assert.equal(h.calls,2)
+  } finally { h.unmount() }
+})
+
 test('unmounted hook ignores a late response', async () => {
   const h = harness()
   await h.advance(1000)
@@ -233,4 +266,14 @@ test('unchanged tasks retain their array while details, changes and reset replac
     assert.equal(requests[3].taskId, null)
     assert.deepEqual(h.values[1].tasks, [])
   } finally { h.unmount() }
+})
+
+test('calendar desktop alerts respect preferences, suppress duplicates and show changed dates', () => {
+  const previous = {user:{id:'a'}, users:[], notifications:[],tasks:[],channels:[]}
+  const data = {...previous,calendarAlerts:[{id:9,eventId:'event',action:'update',title:'학년 회의',actor:'교사',previous:'3월 2일',current:'3월 3일'}]}
+  const [alert] = newSchoolAlerts(previous,data,defaultSchoolAlerts)
+  assert.equal(alert.calendarEventId,'event')
+  assert.match(alert.body,/3월 2일 → 3월 3일/)
+  assert.deepEqual(newSchoolAlerts(data,data,defaultSchoolAlerts),[])
+  assert.deepEqual(newSchoolAlerts(previous,data,{...defaultSchoolAlerts,announcements:false}),[])
 })

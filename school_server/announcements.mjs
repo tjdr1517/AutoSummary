@@ -106,7 +106,7 @@ export function announcementService(ctx) {
       requireThat(input.recipientIds===undefined || (Array.isArray(input.recipientIds) && input.recipientIds.length<=500),'대상 교직원을 확인해 주세요.')
       const departments=[...new Set((input.departmentNames || []).map(d=>text(d,'소속',100)))].sort(), selected=[...new Set((input.recipientIds || []).map(uuid))].sort()
       requireThat(audienceMode!=='all' || (!departments.length&&!selected.length),'전 교직원 공지에는 별도 대상을 지정하지 마세요.')
-      const baseSignature={title,body:content,endDate,fileIds:files,...(richBody?{richBody}:{})}
+      const baseSignature={...(input.calendarEvent !== undefined ? {calendarEvent:input.calendarEvent} : {}),title,body:content,endDate,fileIds:files,...(richBody?{richBody}:{})}
       const extended=['category','requiresAcknowledgment','audienceMode','departmentNames','recipientIds'].some(k=>input[k]!==undefined)
       const signature=JSON.stringify({...baseSignature,...(extended?{category,requiresAcknowledgment:requiresAck,audienceMode,departmentNames:departments,recipientIds:selected}:{})})
       const existing=db.prepare('SELECT * FROM announcements WHERE id=?').get(id)
@@ -132,6 +132,7 @@ export function announcementService(ctx) {
           if(audienceMode==='selected') db.prepare('INSERT INTO announcement_audience VALUES (?,?)').run(id,recipient.id)
           if(requiresAck) db.prepare('INSERT INTO announcement_recipients(announcement_id,user_id) VALUES (?,?)').run(id,recipient.id)
         }
+        if (input.calendarEvent !== undefined) ctx.addCalendarEvent(user,id,title,audienceMode==='selected',input.calendarEvent)
         db.prepare('INSERT INTO thread_subscriptions(message_id,user_id,last_seq,followed) VALUES (?,?,?,1)').run(id,user.id,Number(message.lastInsertRowid))
         for(const fileId of files) db.prepare('UPDATE channel_files SET message_id=? WHERE id=?').run(id,fileId)
       })

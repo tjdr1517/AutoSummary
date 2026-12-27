@@ -1,4 +1,5 @@
 import { highlightMailBody } from './mail-search-highlight'
+import { messageBodyDocument } from './message-body-document'
 import { linkMessageText, MessageLink, webAddress } from './message-links'
 import { WorkIcon } from './work-icons'
 import { photoWidth } from '../../shared/message-rich'
@@ -18,11 +19,9 @@ const styleProperties = [
 const tableTags = new Set(['table', 'td', 'th', 'col', 'colgroup', 'tr'])
 const tableAttributes = ['rowSpan', 'colSpan', 'span', 'border', 'cellSpacing', 'cellPadding', 'width', 'height']
 
-export function formattedBody({ html, images }: MessageRichContent): ReactNode {
+export function formattedBody({ html, images }: MessageRichContent, plainText?: string): ReactNode {
   if (!html.trim()) return null
-  // Parse in a document without a browsing context. Only new presentation elements enter the app.
-  const source = document.implementation.createHTMLDocument('')
-  source.documentElement.innerHTML = html
+  const source = messageBodyDocument(html, plainText)
   if (!source.body.children.length) {
     const text = source.body.textContent
     return text?.trim() ? <span style={{ whiteSpace: 'pre-wrap' }}>{linkMessageText(text)}</span> : null
@@ -45,7 +44,7 @@ export function formattedBody({ html, images }: MessageRichContent): ReactNode {
       if (!src) return null
       hasContent = true
       if (node.hasAttribute('data-cool-emoticon')) return <img key={key} className="message-inline-emoticon" src={src} alt="이모티콘" />
-      return <img key={key} src={src} width={photoWidth(node.getAttribute('width'))} alt="메시지 본문 이미지" />
+      return <img key={key} src={src} loading="lazy" decoding="async" width={photoWidth(node.getAttribute('width'))} alt="메시지 본문 이미지" />
     }
     const style: CSSProperties = {}
     for (const property of styleProperties) {
@@ -91,7 +90,7 @@ export function FormattedMessageBody({ message, searchTerm, onTextReady, onBodyR
   useEffect(() => {
     let active = true
     void window.coolcalendar.getMessageContent(message.archivedBody?.key ?? message.key, message.direction, message.archivedBody?.scope ?? message.archiveScope).then(value => {
-      if (active) setContent(formattedBody(value))
+      if (active) setContent(formattedBody(value, message.body))
     }).catch(() => { if (active) setContent(null) })
     return () => { active = false }
   }, [message.key, message.direction, message.body, message.archiveScope, message.archivedBody?.key, message.archivedBody?.scope])

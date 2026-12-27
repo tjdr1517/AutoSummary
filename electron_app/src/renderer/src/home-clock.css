@@ -1,0 +1,115 @@
+/* The thumbnails use the same dials and numerals as the live clocks. */
+.clock-gallery {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;
+}
+.clock-toggles { display: flex; gap: 20px; }
+.clock-toggles label { font-size: 13px; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.home-inspector .clock-gallery button {
+  flex-direction: column; gap: 5px; padding: 3px 3px 6px; min-width: 0; font-size: 11px; font-weight: 550;
+}
+.home-inspector .clock-gallery button[aria-pressed=true] { border-color: var(--studio); }
+.clock-preview {
+  position: relative; isolation: isolate; overflow: hidden; container-type: size;
+  display: grid; place-items: center; width: 100%; height: 48px; border-radius: 6px;
+  background: #edf0f4; color: #313a4c; --widget-ink: currentColor; --clock-paper: #fffcf5;
+}
+.clock-preview[data-face=scenic] { background: #ffebd1; color: #203d3b; }
+.clock-preview .home-mountains { position: absolute; width: 100%; height: 100%; inset: 0; }
+.clock-preview[data-face=scenic] b { position: absolute; font-size: 20cqw; left: 9%; top: 10%; letter-spacing: -.05em; }
+.clock-preview[data-face=analog] { color: #3c3430; background: #f1ebe1; }
+.clock-preview[data-face=analog] svg { width: 42px; }
+.clock-preview[data-face=korean] { background: #e9efea; color: #285344; }
+.clock-preview[data-face=led] { background: #172527; color: #7af4cd; }
+
+.home-tile[data-kind=clock] .home-widget { container-type: size; }
+.clock-title {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  letter-spacing: -.02em; font-size: calc(14px + var(--step, 0px)); font-weight: 650;
+}
+.home-tile[data-kind=clock] .home-clock[data-seconds=true] > strong {
+  font-size: calc(min(17cqw, 54px, 45cqh) * var(--scale, 1)); white-space: nowrap;
+}
+.home-clock em, .clock-minimal em { font-style: normal; font-size: .55em; letter-spacing: -.035em; }
+.home-widget > .clock-display {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: min(6cqh, 12px); font-variant-numeric: tabular-nums; color: var(--widget-ink); line-height: 1.15;
+}
+.clock-caption { display: flex; align-items: baseline; gap: 8px; max-width: 100%; }
+.clock-caption > span { flex-shrink: 0; font-size: calc(12px + var(--step, 0px)); font-weight: 600; }
+.clock-date { font-size: min(7cqw, calc(13px + var(--step, 0px))); white-space: nowrap; color: var(--muted); letter-spacing: -.02em; }
+.clock-minimal {
+  font-size: min(calc(26cqw * var(--scale, 1)), 50cqh, 138px); font-weight: 380;
+  line-height: 1; letter-spacing: -.075em; margin-right: .07em;
+}
+.clock-minimal i { font: inherit; display: inline-block; transform: translateY(-.07em); margin-inline: .056em; opacity: .55; }
+.clock-minimal em { margin-left: .24em; font-weight: 500; font-size: .42em; }
+[data-seconds=true] .clock-minimal { font-size: min(calc(21cqw * var(--scale, 1)), 50cqh, 138px); }
+
+.clock-analog {
+  --clock-paper: color-mix(in srgb, var(--card), var(--panel) 80%);
+  display: flex; align-items: center; justify-content: center; gap: min(6cqw, 28px); width: 100%; height: 100%;
+}
+.clock-analog svg { width: min(100cqh, 52cqw); max-height: 100%; flex: none; }
+.clock-analog svg:only-child { width: min(100cqh, 100cqw); }
+.clock-aside { min-width: 0; display: grid; gap: 5px; }
+.clock-aside strong { font-size: min(calc(10cqw * var(--scale, 1)), 40px); font-weight: 550; letter-spacing: -.05em; white-space: nowrap; }
+.clock-aside small { font-size: .52em; letter-spacing: -.025em; }
+.clock-aside .clock-date { font-size: min(4.8cqw, calc(13px + var(--step, 0px))); }
+@container widget (width < 252px) and (height > 125px) {
+  .clock-analog { flex-direction: column; gap: 7px; }
+  .clock-analog svg:not(:only-child) { width: min(100cqw, 100cqh - 51px); }
+  .clock-aside { max-width: 100%; text-align: center; display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 3px 7px; }
+  .clock-aside:has(strong) .clock-title { max-width: calc(100% - 73px); }
+  .clock-aside strong { font-size: 16px; }
+  .clock-aside .clock-date { width: 100%; font-size: min(7cqw, 12px); }
+}
+.clock-flip {
+  display: flex; gap: .13em; font-size: min(calc(23cqw * var(--scale, 1)), 42cqh, 124px);
+  --plate: oklch(from var(--widget-accent, var(--tint, #34363f)) .27 min(.085, c) h);
+}
+[data-seconds=true] .clock-flip { font-size: min(calc(15cqw * var(--scale, 1)), 42cqh, 124px); }
+.clock-flip span {
+  position: relative; display: grid; place-items: center; width: 1.55em; height: 1.48em;
+  color: #fffdf6; background: linear-gradient(#ffffff1f, #ffffff06 49%, transparent 50%, #ffffff0b), var(--plate);
+  border-radius: .16em; box-shadow: inset 0 -2px 0 #0003, 0 .055em .08em #0002;
+}
+.clock-flip b { font-weight: 600; line-height: 1; letter-spacing: -.05em; margin-right: .05em; }
+.clock-flip span::after { content: ''; position: absolute; width: 100%; height: max(.028em, 1px); background: #13151bd9; top: 49%; }
+@media (prefers-reduced-motion: no-preference) {
+  .clock-display .clock-flip b { animation: clock-turn 160ms ease-out; }
+  @keyframes clock-turn { from { transform: perspective(4em) rotateX(-62deg); opacity: .45; } }
+}
+.home-tile .home-face:has(.clock-display[data-face=led]) {
+  background-color: oklch(from var(--tint, #172527) .23 min(.075, c) h);
+}
+.clock-display[data-face=led] {
+  color: oklch(from var(--widget-accent, var(--tint, #7af4cd)) clamp(.78, l, .92) c h);
+}
+.clock-display[data-face=led] .clock-date { color: inherit; opacity: .82; }
+.clock-led {
+  width: min(calc(82cqw * var(--scale, 1)), 400px); min-height: 0; height: auto; max-height: 43cqh;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, currentColor 28%, transparent));
+}
+.clock-preview .clock-led { width: 88cqw; max-height: 65cqh; filter: none; }
+.clock-korean {
+  font-size: min(calc(13cqw * var(--scale, 1)), 27cqh, 80px); line-height: 1.18;
+  font-weight: 650; letter-spacing: -.055em; text-align: center;
+}
+.clock-korean small { font-size: .42em; letter-spacing: -.02em; font-weight: 550; vertical-align: .18em; }
+.clock-korean small:first-child { margin-right: .6em; }
+.clock-korean div:last-child { font-weight: 450; }
+.clock-korean div:last-child small { margin-left: .6em; margin-right: 0; }
+.clock-preview .clock-korean { font-size: min(19cqw, 32cqh); }
+@container widget (height < 115px) {
+  .home-tile[data-kind=clock] .home-clock.home-digits { gap: 1px; padding-block: 0; justify-content: center; line-height: 1.1; }
+  .home-tile[data-kind=clock] .home-clock.home-digits > strong { font-size: min(16cqw, 42cqh); }
+  .home-tile[data-kind=clock] .home-clock.home-digits :is(.clock-title, span, small) { font-size: 11px; }
+  .clock-display :is(.clock-date, .clock-title, .clock-caption > span) { font-size: min(6.3cqw, 11px); }
+  .clock-analog { gap: 4cqw; }
+  .clock-aside { gap: 2px; }
+  .clock-aside strong { font-size: min(11cqw, 36cqh); }
+  .clock-display:has(.clock-caption):has(.clock-date) { gap: 2px; }
+  .clock-display:has(.clock-caption):has(.clock-date) .clock-minimal { font-size: min(20cqw, 48cqh); }
+  .clock-display:has(.clock-caption):has(.clock-date) .clock-flip { font-size: min(13cqw, 32cqh); }
+  .clock-display:has(.clock-caption):has(.clock-date) .clock-korean { font-size: min(12cqw, 21cqh); }
+}

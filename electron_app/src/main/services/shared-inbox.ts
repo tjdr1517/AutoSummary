@@ -4,6 +4,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads'
 import { storedRecipientKeys } from './received-recipients'
+import { receivedFiles } from './received-attachments'
 
 const rootKey = 'coolcalendar.sharedInboxRoot'
 
@@ -89,8 +90,16 @@ function syncNativeKeys(db: Database.Database, snapshot: boolean, verifyKeys: bo
   }).immediate()
 }
 
+// Only installed in app-owned mailboxes. Do not extend Gentoo's UDB schema.
+export function ensureRecoveryColumns(db: Database.Database): void {
+  const fields = new Set((db.pragma('main.table_info(tbl_recv)') as {name:string}[]).map(c => c.name))
+  if (!fields.has('FallbackDate')) db.exec('ALTER TABLE main.tbl_recv ADD COLUMN FallbackDate TEXT')
+  if (!fields.has('DeferredRead')) db.exec('ALTER TABLE main.tbl_recv ADD COLUMN DeferredRead TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS main.inbox_deferred ON tbl_recv (DeferredRead,MessageKey) WHERE DeferredRead IS NOT NULL')
+}
+
 function ensureSharedInboxSchema(db: Database.Database): void {
-  if (Number(db.pragma('main.user_version', { simple: true })) >= 3) return
+  if (Number(db.pragma('main.user_version', { simple: true })) >= 4) return
   db.transaction(() => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS tbl_recv (
@@ -108,6 +117,7 @@ function ensureSharedInboxSchema(db: Database.Database): void {
       db.exec(`ALTER TABLE tbl_recv ADD COLUMN PendingRead INTEGER;
         UPDATE tbl_recv SET PendingRead = 1 WHERE NativeKey IS NULL AND IsUnRead = 0 AND MemoID > 0 AND SenderKey IS NOT NULL`)
     }
+    ensureRecoveryColumns(db)
     const cursorColumns = columns('inbox_cursor')
     if (!cursorColumns.has('memo')) db.exec('ALTER TABLE inbox_cursor ADD COLUMN memo INTEGER')
     if (!cursorColumns.has('sender')) db.exec('ALTER TABLE inbox_cursor ADD COLUMN sender TEXT')
@@ -118,7 +128,7 @@ function ensureSharedInboxSchema(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS pending_native_reads ON tbl_recv (NativeKey) WHERE PendingRead = 1;
       CREATE INDEX IF NOT EXISTS inbox_unobserved_reads ON tbl_recv (NativeKey)
         WHERE NativeKey > 0 AND PendingRead IS NULL AND SenderKey IS NOT NULL AND MemoID > 0;
-      PRAGMA main.user_version = 3;
+      PRAGMA main.user_version = 4;
     `)
   }).immediate()
 }
@@ -185,13 +195,32 @@ export function openSharedInbox(source: string, options: { view?: boolean; snaps
       db.function('recipient_count', { deterministic: true }, (list: unknown) => storedRecipientKeys(String(list ?? '')).length)
       const columns = fields.map(field => {
         if (!native.has(field)) return `p.${field}`
+        if ((field === 'FilePath' || field === 'CoolFile2SessionID') && native.has('FilePath') && native.has('CoolFile2SessionID')) {
+          // Before the delayed mirror runs, display the richer compatible
+          // pair. Avoid invoking JS on the common path of identical copies.
+          const fn = 'combined_' + field
+          db.function(fn, { deterministic: true }, (path, session, appPath, appSession) => receivedFiles(
+            { FilePath: String(path ?? ''), CoolFile2SessionID: String(session ?? '') },
+            { FilePath: String(appPath ?? ''), CoolFile2SessionID: String(appSession ?? '') }
+          )[field])
+          return `CASE WHEN g.MessageKey IS NULL THEN p.${field}
+            WHEN p.FilePath IS g.FilePath AND p.CoolFile2SessionID IS g.CoolFile2SessionID THEN g.${field}
+            WHEN p.FilePath IS NULL AND p.CoolFile2SessionID IS NULL THEN g.${field}
+            ELSE ${fn}(g.FilePath, g.CoolFile2SessionID, p.FilePath, p.CoolFile2SessionID) END AS ${field}`
+        }
         if (field === 'ReferenceList' || field === 'CCList') return `CASE WHEN recipient_count(p.${field}) > recipient_count(g.${field}) THEN p.${field} ELSE g.${field} END AS ${field}`
         return `COALESCE(NULLIF(g.${field}, ''), p.${field}, g.${field}) AS ${field}`
+      })
+      // octet_length on raw columns uses SQLite's record header. Calling it
+      // on the COALESCE view would read every compressed HTML body first.
+      const sizes = ['MessageBody', 'MessageText', 'ReferenceList', 'CCList'].map(field => {
+        const local = `octet_length(p.${field})`
+        return native.has(field) ? `${local},octet_length(g.${field})` : local
       })
       db.exec(`CREATE TEMP VIEW tbl_recv AS
         SELECT p.MessageKey, p.MemoID, COALESCE(p.SenderKey, g.SenderKey) AS SenderKey, g.MessageKey AS NativeKey,
           CASE WHEN p.PendingRead IS NOT NULL AND p.IsUnRead = 0 THEN 0 ELSE COALESCE(g.IsUnRead, p.IsUnRead) END AS IsUnRead,
-          ${columns.join(', ')}
+          p.DeferredRead, ${columns.join(', ')}, json_array(${sizes.join(',')}) AS MailFieldSizes
         FROM main.tbl_recv p LEFT JOIN gentoo.tbl_recv g ON g.MessageKey = p.NativeKey AND g.MemoID IS p.MemoID AND canonical_sender(g.SenderKey) IS p.SenderKey
         WHERE p.NativeKey IS NULL OR g.MessageKey IS NOT NULL`)
     }

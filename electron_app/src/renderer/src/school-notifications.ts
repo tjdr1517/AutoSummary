@@ -22,6 +22,7 @@ export function unreadSchoolCount(data: SchoolSnapshot | null, prefs: SchoolAler
   if (!data || !prefs.enabled || data.user.mustChangePassword) return 0
   let count = prefs.tasks ? data.notifications.length : 0
   if (prefs.announcements) {
+    count += data.calendarAlerts?.length || 0
     const notices = [...(data.announcementNotifications ?? []), ...(data.pendingAnnouncements ?? [])]
     count += new Set(notices.filter(item => !item.isRead && !item.archived && item.authorId !== data.user.id &&
       allowsChannelAlert(prefs.channels?.[item.channelId])).map(item => item.id)).size
@@ -45,7 +46,7 @@ export function unreadSchoolCount(data: SchoolSnapshot | null, prefs: SchoolAler
   return count + extra.size
 }
 export interface SchoolDesktopAlert extends SchoolNotificationTarget {
-  kind: 'chat' | 'task' | 'assignment' | 'announcement'
+  kind: 'chat' | 'task' | 'assignment' | 'announcement' | 'calendar'
   title: string
   body: string
   announcementId?: string
@@ -55,6 +56,13 @@ export function newSchoolAlerts(previous: SchoolSnapshot, data: SchoolSnapshot, 
   if (!prefs.enabled || data.user.mustChangePassword || data.user.id !== previous.user.id) return []
   const alerts: SchoolDesktopAlert[] = []
   if (prefs.announcements) {
+    const existing = new Set(previous.calendarAlerts?.map(alert=>alert.id))
+    for (const alert of data.calendarAlerts || []) {
+      if (existing.has(alert.id) || (alert.announcementId && alert.action === 'create')) continue
+      const verb = {create:'등록',update:'변경',delete:'취소'}[alert.action]
+      alerts.push({kind:'calendar',calendarEventId:alert.eventId,title:'학교 일정 '+verb+' · '+alert.title,
+        body:[alert.previous,alert.current].filter(Boolean).join(' → ')+' · '+alert.actor})
+    }
     const announcements = (snapshot: SchoolSnapshot) => [...(snapshot.announcementNotifications || []), ...(snapshot.pendingAnnouncements || [])]
     const known = new Set(announcements(previous).map(item => item.id))
     for (const item of announcements(data)) {

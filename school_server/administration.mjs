@@ -1,3 +1,7 @@
+import { syncCalendarDirectory } from './calendar-directory.mjs'
+import { installOrganization, organizationRoster, saveOrganization } from './organization.mjs'
+import { clientVersions } from './client-versions.mjs'
+import { installCoolDirectory, coolDirectory, prepareAccounts, saveCoolDirectory } from './cool-directory.mjs'
 import { setDefaultChannel } from './channel-management.mjs'
 import { requireTimetableManager } from './timetable-changes.mjs'
 import { timetableRoster, replaceTimetables } from './timetables.mjs'
@@ -7,11 +11,13 @@ import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 export const unlimitedSessionExpiry = Number.MAX_SAFE_INTEGER
-const defaults = { name: '우리 학교', description: '', memberPrivateChannels: true, memberTasks: true, memberAnnouncements: true, readOnly: false, sessionDays: 7, auditRetentionDays: 0 }
+const defaults = { noteMode: 'cool', name: '우리 학교', description: '', memberPrivateChannels: true, memberTasks: true, memberAnnouncements: true, readOnly: false, sessionDays: 7, auditRetentionDays: 0 }
 const generalId = '00000000-0000-4000-8000-000000000001'
 const noticeId = '00000000-0000-4000-8000-000000000002'
 
 export function installAdministration(db) {
+  installCoolDirectory(db)
+  installOrganization(db)
   db.prepare('INSERT OR IGNORE INTO channel_protection SELECT id,1 FROM channels WHERE id IN (?,?)').run(generalId, noticeId)
   db.exec(`CREATE TABLE IF NOT EXISTS school_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id TEXT NOT NULL, actor_name TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -22,13 +28,14 @@ export function installAdministration(db) {
   if (!db.prepare('PRAGMA table_info(admin_audit)').all().some(c => c.name === 'target_label')) db.exec("ALTER TABLE admin_audit ADD COLUMN target_label TEXT NOT NULL DEFAULT ''")
 }
 
-export function administration({ db, requireThat, text, body, actor, transaction, send, now, due, onlineUserIds }) {
+export function administration({ db, requireThat, text, body, actor, transaction, send, now, due, onlineUserIds, accountUsername, passwordHash }) {
   const started = Date.now()
   let backupRunning = false
   function localClock() {
     const date = new Date()
     return [new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(date), new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)]
   }
+  const unconfirmed = 'c.archived=0 AND EXISTS (SELECT 1 FROM announcement_recipients r WHERE r.announcement_id=c.id AND r.acknowledged_at IS NULL)'
   const overdue = "c.archived=0 AND c.status<>'done' AND c.due_date<>'' AND (c.due_date<? OR (c.due_date=? AND c.due_time<>'' AND c.due_time<?))"
   function targetLabel(target) {
     const path = target.replace(/^[A-Z]+ /, '')
@@ -38,7 +45,7 @@ export function administration({ db, requireThat, text, body, actor, transaction
       const row = db.prepare(`SELECT ${column} AS label FROM ${table} WHERE id=?`).get(id)
       if (row) return row.label
     }
-    return ({ '/api/users/bulk': '교직원 계정', '/api/admin/timetables': '교사 시간표', '/api/admin/settings': '학교 정보·이용 정책', '/api/admin/backup': '학교 서버 데이터', '/api/users': '교직원 계정', '/api/password': '본인 계정', '/api/announcements': '학교 공지', '/api/channels': '학교 채널', '/api/tasks': '학교 업무' })[path] || '이전 관리 항목'
+    return ({ '/api/admin/organization': '교무.zip 조직도', '/api/admin/cool-directory': '교직원 명단·조직도', '/api/users/bulk': '교직원 계정', '/api/admin/timetables': '교사 시간표', '/api/admin/settings': '학교 정보·이용 정책', '/api/admin/backup': '학교 서버 데이터', '/api/users': '교직원 계정', '/api/password': '본인 계정', '/api/announcements': '학교 공지', '/api/channels': '학교 채널', '/api/tasks': '학교 업무' })[path] || '이전 관리 항목'
   }
   for (const row of db.prepare("SELECT id,target FROM admin_audit WHERE target_label=''").all()) {
     db.prepare('UPDATE admin_audit SET target_label=? WHERE id=?').run(targetLabel(row.target), row.id)
@@ -65,8 +72,8 @@ export function administration({ db, requireThat, text, body, actor, transaction
   }
   function audit(user, method, path) {
     if (method === 'POST' && path === '/api/logout') { recordAccess(user, '로그아웃'); return }
-    if (!['admin', 'timetable_manager'].includes(user.role) || method === 'GET' || /\/(read|star|follow|acknowledge)$/.test(path) || ['/api/logout', '/api/admin/sessions'].includes(path)) return
-    const labels = { '/api/users/bulk': '교직원 계정 일괄 등록', '/api/timetables/changes': '결보강·수업 교환 등록', '/api/timetables/cancel': '시간표 변경 취소', '/api/admin/timetables': '교사 시간표 일괄 등록', '/api/admin/settings': '학교 설정 변경', '/api/admin/items': '운영 항목 변경', '/api/admin/backup': '서버 백업 생성', '/api/admin/sessions': '계정 접속 종료', '/api/users': '계정 등록', '/api/password': '본인 비밀번호 변경', '/api/announcements': '공지 게시', '/api/channels': '채널 개설', '/api/tasks': '업무 등록' }
+    if (path.startsWith('/api/notes') || !['admin', 'timetable_manager'].includes(user.role) || method === 'GET' || /\/(read|star|follow|acknowledge)$/.test(path) || ['/api/logout', '/api/admin/sessions'].includes(path)) return
+    const labels = { '/api/admin/organization': '학교 조직도 변경', '/api/admin/cool-directory': '쿨메신저 조직도·계정 연동', '/api/users/bulk': '교직원 계정 일괄 등록', '/api/timetables/changes': '결보강·수업 교환 등록', '/api/timetables/cancel': '시간표 변경 취소', '/api/admin/timetables': '교사 시간표 일괄 등록', '/api/admin/settings': '학교 설정 변경', '/api/admin/items': '운영 항목 변경', '/api/admin/backup': '서버 백업 생성', '/api/admin/sessions': '계정 접속 종료', '/api/users': '계정 등록', '/api/password': '본인 비밀번호 변경', '/api/announcements': '공지 게시', '/api/channels': '채널 개설', '/api/tasks': '업무 등록' }
     const action = labels[path] || (path.startsWith('/api/users/') ? '계정 정보 변경' : path.startsWith('/api/channels/') ? '채널 관리' : path.startsWith('/api/tasks/') ? '업무 관리' : path.startsWith('/api/announcements/') ? '공지 관리' : '관리자 작업')
     db.prepare('INSERT INTO admin_audit(actor_id,actor_name,action,target,created_at,target_label) VALUES (?,?,?,?,?,?)').run(user.id, user.name, action, `${method} ${path}`, now(), targetLabel(path))
   }
@@ -92,13 +99,14 @@ export function administration({ db, requireThat, text, body, actor, transaction
   function overview() {
     const count = sql => db.prepare(sql).get().n
     const [today, time] = localClock()
-    return { settings: settings(), counts: {
+    return { settings: settings(), clientVersions: clientVersions(db), counts: {
       users: count('SELECT COUNT(*) n FROM users'), activeUsers: count('SELECT COUNT(*) n FROM users WHERE active=1'), admins: count("SELECT COUNT(*) n FROM users WHERE active=1 AND role='admin'"), online: onlineUserIds().length,
       channels: count('SELECT COUNT(*) n FROM channels WHERE id NOT IN (SELECT channel_id FROM direct_conversations)'),
       activeTasks: count('SELECT COUNT(*) n FROM tasks WHERE archived=0'), overdueTasks: db.prepare(`SELECT COUNT(*) n FROM tasks c WHERE ${overdue}`).get(today, today, time).n,
+      unconfirmedAnnouncements: count(`SELECT COUNT(*) n FROM announcements c WHERE ${unconfirmed}`),
       announcements: count('SELECT COUNT(*) n FROM announcements'), sessions: db.prepare('SELECT COUNT(*) n FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.expires>? AND u.active=1').get(Date.now()).n
     }, timetables: db.prepare('SELECT COUNT(*) AS total,COUNT(user_id) AS linked FROM teacher_timetables').get(),
-    recentAudit: db.prepare('SELECT id,actor_name AS actorName,action,created_at AS createdAt FROM admin_audit ORDER BY id DESC LIMIT 5').all(),
+    recentAudit: db.prepare('SELECT id,actor_name AS actorName,action,target_label AS targetLabel,created_at AS createdAt FROM admin_audit ORDER BY id DESC LIMIT 5').all(),
     loginSessions: db.prepare('SELECT s.user_id AS userId,COUNT(*) AS count,CASE WHEN MAX(s.expires)=? THEN 0 ELSE MAX(s.expires) END AS expiresAt FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.expires>? AND u.active=1 GROUP BY s.user_id').all(unlimitedSessionExpiry, Date.now()), onlineUserIds: onlineUserIds(), storage: storage(), backups: backups(), backupAvailable: Boolean(backupDirectory()), backupRunning, uptimeSeconds: Math.floor((Date.now() - started) / 1000), serverTime: now() }
   }
   function list(url) {
@@ -130,7 +138,7 @@ export function administration({ db, requireThat, text, body, actor, transaction
         else { extra = 'c.status=?'; args.push(filter) }
       } else if (filter === 'expired') { extra = "c.archived=0 AND c.end_date<>'' AND c.end_date<?"; args.push(today) }
       else if (filter === 'published') { extra = "c.archived=0 AND (c.end_date='' OR c.end_date>=?)"; args.push(today) }
-      else extra = 'c.archived=0 AND EXISTS (SELECT 1 FROM announcement_recipients r WHERE r.announcement_id=c.id AND r.acknowledged_at IS NULL)'
+      else extra = unconfirmed
     }
     const where = `WHERE ${c.predicate} AND ${c.name} LIKE ? ESCAPE '\\' ${status === 'all' ? '' : `AND ${c.archived}=${status === 'archived' ? 1 : 0}`} ${extra ? `AND (${extra})` : ''}`
     const dateColumn = kind === 'tasks' ? 'c.due_date' : 'c.end_date'
@@ -215,6 +223,31 @@ export function administration({ db, requireThat, text, body, actor, transaction
       send(res, { ok: true }); return true
     }
     requireAdmin(user)
+    if (path === '/api/admin/organization') {
+      if (req.method === 'GET') { send(res, organizationRoster(db)); return true }
+      requireThat(req.method === 'POST', '지원하지 않는 관리 요청입니다.', 405)
+      const input = await body(req, 4 * 1024 * 1024)
+      requireAdmin(actor(req))
+      send(res, transaction(() => {
+        const result = saveOrganization(db, input, { requireThat, text })
+        syncCalendarDirectory(db,input.units)
+        return result
+      }))
+      return true
+    }
+    if (path === '/api/admin/cool-directory') {
+      if (req.method === 'GET') { send(res, coolDirectory(db)); return true }
+      requireThat(req.method === 'POST', '지원하지 않는 관리 요청입니다.', 405)
+      const input = await body(req, 4 * 1024 * 1024)
+      const accounts = await prepareAccounts(input, { requireThat, accountUsername, passwordHash })
+      requireAdmin(actor(req))
+      send(res, transaction(() => {
+        const result = saveCoolDirectory(db, input, accounts, { requireThat, text, now })
+        syncCalendarDirectory(db)
+        return result
+      }))
+      return true
+    }
     if (req.method === 'GET' && path === '/api/admin/overview') { send(res, overview()); return true }
     if (req.method === 'GET' && path === '/api/admin/items') { send(res, list(new URL(req.url, 'http://localhost'))); return true }
     requireThat(req.method === 'POST', '지원하지 않는 관리 요청입니다.', 405)
@@ -224,6 +257,8 @@ export function administration({ db, requireThat, text, body, actor, transaction
       requireThat(input.version === current.version, '학교 설정이 변경되었습니다. 새로고침 후 다시 시도해 주세요.', 409)
       const next = { name: text(input.name, '학교 이름', 60), description: text(input.description, '학교 안내', 500, true), sessionDays: input.sessionDays }
       requireThat(Number.isInteger(next.sessionDays) && next.sessionDays >= 0 && next.sessionDays <= 30, '무제한 또는 1~30일을 선택해 주세요.')
+      next.noteMode = input.noteMode ?? current.noteMode
+      requireThat(['cool','school'].includes(next.noteMode),'쪽지 운영 방식을 확인해 주세요.')
       next.auditRetentionDays = input.auditRetentionDays ?? current.auditRetentionDays
       requireThat(Number.isInteger(next.auditRetentionDays) && next.auditRetentionDays >= 0 && next.auditRetentionDays <= 3650, '로그 보관 기간은 0~3650일이어야 합니다.')
       for (const key of ['memberPrivateChannels', 'memberTasks', 'memberAnnouncements', 'readOnly']) { requireThat(typeof input[key] === 'boolean', '이용 정책을 확인해 주세요.'); next[key] = input[key] }

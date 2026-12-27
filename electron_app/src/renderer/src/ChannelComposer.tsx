@@ -1,17 +1,33 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import type { ChannelDrafts } from './channel-drafts'
 import type { ChannelFile, SchoolUser } from '../../shared/school'
 import { WorkIcon } from './work-icons'
 import { mentionsEveryone, toggleEveryoneMention } from '../../shared/mentions'
 
-export function ChannelComposer({ onPoll, draft, onChange, files, onRemove, onAttach, onSend, busy, uploading, online, canAttach, users, channelName, thread, canNotifyEveryone, recipientCount, announcementDiscussion = false }: {
-  draft: string; onChange: (value: string) => void; files: ChannelFile[]; onRemove: (id: string) => void
-  onAttach: () => void; onSend: () => void; busy: boolean; uploading: boolean; online: boolean; canAttach: boolean
-  users: SchoolUser[]; channelName: string; thread: boolean
+export type PendingChannelFile = ChannelFile & { preview?: File }
+
+function ImagePreview({ file }: { file: File }): React.JSX.Element {
+  const image = useRef<HTMLImageElement>(null)
+  useEffect(() => {
+    const url = URL.createObjectURL(file)
+    if (image.current) image.current.src = url
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <img ref={image} width={48} height={48} alt="첨부 이미지 미리보기" />
+}
+
+export function ChannelComposer({ onPoll, drafts, draftKey, files, onRemove, onAttach, onSend, busy, uploading, online, canAttach, users, channelName, direct, oneToOne, thread, canNotifyEveryone, recipientCount, announcementDiscussion = false }: {
+  drafts: ChannelDrafts; draftKey: string; files: PendingChannelFile[]; onRemove: (id: string) => void
+  onAttach: (files?: File[]) => void; onSend: (text: string) => void; busy: boolean; uploading: boolean; online: boolean; canAttach: boolean
+  users: SchoolUser[]; channelName: string; direct?: boolean; oneToOne?: boolean; thread: boolean
   canNotifyEveryone: boolean; recipientCount: number
   onPoll?: () => void
   announcementDiscussion?: boolean
 }): React.JSX.Element {
   const input = useRef<HTMLTextAreaElement>(null)
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(draftKey))
+  const onChange = (text: string): void => drafts.write(draftKey, text)
+  useEffect(() => drafts.flush, [drafts])
   const [caret, setCaret] = useState(draft.length), [active, setActive] = useState(0), [dismissed, setDismissed] = useState(false)
   const listId = useId()
   const notifyEveryone = mentionsEveryone(draft)
@@ -39,7 +55,6 @@ export function ChannelComposer({ onPoll, draft, onChange, files, onRemove, onAt
   const options = [...people.map(u => ({ id: u.id, label: u.name, detail: u.department, tokens: '@' + u.username })), ...departments.map(dept => ({ id: 'dept:' + dept, label: dept + ' 참여자 모두', detail: '현재 대화 참여자에게 알림', tokens: users.filter(u => u.active && u.department === dept).map(u => '@' + u.username).join(' ') }))]
   const expanded = Boolean(match && !dismissed && options.length)
   const selected = Math.min(active, Math.max(0, options.length - 1))
-  useLayoutEffect(() => { if (input.current) { input.current.style.height = 'auto'; input.current.style.height = Math.min(180, Math.max(announcementDiscussion ? 44 : 54, input.current.scrollHeight)) + 'px' } }, [draft, announcementDiscussion])
   const wasBusy = useRef(false)
   useEffect(() => { if (!announcementDiscussion) input.current?.focus({ preventScroll: true }) }, [])
   useEffect(() => { if (!busy && (!announcementDiscussion || wasBusy.current)) input.current?.focus({ preventScroll: true }); wasBusy.current = busy }, [busy, announcementDiscussion])
@@ -50,10 +65,15 @@ export function ChannelComposer({ onPoll, draft, onChange, files, onRemove, onAt
     onChange(text + draft.slice(caret)); setCaret(text.length); setDismissed(true)
     requestAnimationFrame(() => { input.current?.focus({ preventScroll: true }); input.current?.setSelectionRange(text.length, text.length) })
   }
-  return <form className="channel-composer" onSubmit={e => { e.preventDefault(); onSend() }}>
+  return <form className="channel-composer" onSubmit={e => { e.preventDefault(); onSend(draft) }}>
     {notifyEveryone && <div className="composer-everyone-notice" id={everyoneHintId} role="status"><WorkIcon name="people" size={18} /><span><b>모두에게 알림</b><small>{thread ? '대화방의 새 메시지에서 사용할 수 있어요.' : !canNotifyEveryone ? '학교 서버를 업데이트한 뒤 사용할 수 있어요.' : `보내면 ‘${channelName}’의 나를 제외한 참여자 ${recipientCount}명에게 알림이 갑니다.`}</small></span><button type="button" disabled={busy} onClick={toggleEveryone} aria-label="모두에게 알림 취소">취소</button></div>}
     {expanded && <div className="composer-mentions" id={listId} role="listbox" aria-label="멘션 대상">{options.map((option, index) => <button id={`${listId}-${index}`} role="option" aria-selected={selected === index} tabIndex={-1} type="button" key={option.id} onMouseDown={e => e.preventDefault()} onClick={() => insert(index)}><span className="work-avatar">{option.label.slice(0, 1)}</span><span><b>{option.label}</b><small>{option.detail}</small></span></button>)}<small className="mention-key-help">↑ ↓ 선택 · Enter 삽입 · Esc 닫기</small></div>}
-    <textarea ref={input} id={announcementDiscussion ? 'notice-question-input' : thread ? 'thread-message-input' : 'channel-message-input'} aria-label={announcementDiscussion ? '공지 질문·답변 작성' : thread ? '답글 메시지' : '채널 메시지'} aria-describedby={notifyEveryone ? everyoneHintId : undefined} aria-autocomplete="list" aria-controls={expanded ? listId : undefined} aria-expanded={expanded} aria-activedescendant={expanded ? `${listId}-${selected}` : undefined} rows={announcementDiscussion ? 1 : 2} maxLength={5000} readOnly={busy} value={draft} placeholder={announcementDiscussion ? '질문·답변 입력' : thread ? '답글 남기기' : `${channelName}에 메시지 보내기`} onSelect={e => setCaret(e.currentTarget.selectionStart)} onChange={e => { onChange(e.target.value); setCaret(e.target.selectionStart); setActive(0); setDismissed(false) }} onKeyDown={e => {
+    <textarea ref={input} id={announcementDiscussion ? 'notice-question-input' : thread ? 'thread-message-input' : 'channel-message-input'} aria-label={announcementDiscussion ? '공지 질문·답변 작성' : thread ? '답글 메시지' : direct ? '개인 대화 메시지' : '채널 메시지'} aria-describedby={notifyEveryone ? everyoneHintId : undefined} aria-autocomplete="list" aria-controls={expanded ? listId : undefined} aria-expanded={expanded} aria-activedescendant={expanded ? `${listId}-${selected}` : undefined} rows={1} maxLength={5000} readOnly={busy} value={draft} placeholder={announcementDiscussion ? '질문·답변 입력' : thread ? '답글 남기기' : oneToOne ? `${channelName}님에게 메시지 보내기` : direct ? '메시지 입력' : `${channelName}에 메시지 보내기`} onPaste={event => {
+      const pasted = Array.from(event.clipboardData.files)
+      if (!pasted.length) return
+      event.preventDefault()
+      if (!busy && !uploading && online && canAttach) onAttach(pasted)
+    }} onSelect={e => setCaret(e.currentTarget.selectionStart)} onChange={e => { onChange(e.target.value); setCaret(e.target.selectionStart); setActive(0); setDismissed(false) }} onKeyDown={e => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
       if (expanded && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key) && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault(); e.stopPropagation()
@@ -62,14 +82,14 @@ export function ChannelComposer({ onPoll, draft, onChange, files, onRemove, onAt
         else insert(selected)
         return
       }
-      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); onSend() }
+      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); onSend(draft) }
     }} />
-    {files.length > 0 && <div className="channel-pending-files" aria-label="보낼 첨부파일">{files.map(file => <div data-attachment-row className="channel-pending-file" key={file.id}><WorkIcon name="file" size={18} /><span><b>{file.name}</b><small>전송 대기</small></span><button type="button" disabled={busy} aria-label={`${file.name} 첨부 빼기`} onClick={() => onRemove(file.id)}><WorkIcon name="close" size={15} /></button></div>)}</div>}
+    {files.length > 0 && <div className="channel-pending-files" aria-label="보낼 첨부파일">{files.map(file => <div data-attachment-row className="channel-pending-file" key={file.id}>{file.preview ? <ImagePreview file={file.preview} /> : <WorkIcon name="file" size={18} />}<span><b>{file.name}</b><small>전송 대기</small></span><button type="button" disabled={busy} aria-label={`${file.name} 첨부 빼기`} onClick={() => onRemove(file.id)}><WorkIcon name="close" size={15} /></button></div>)}</div>}
     <p className="composer-status" role="status">{toolbarStatus}</p>
     <footer>
       <div className="channel-composer-tools">
         <div className="composer-tool-group">
-          <button type="button" className="composer-tool composer-tool-icon" aria-label="파일 첨부" title="파일 첨부 · 파일당 20 MB, 최대 5개" disabled={busy || uploading || !online || !canAttach || files.length >= 5} onClick={onAttach}>
+          <button type="button" className="composer-tool composer-tool-icon" aria-label="파일 첨부" title="파일 첨부 · 이미지 붙여넣기 Ctrl+V · 파일당 20 MB, 최대 5개" disabled={busy || uploading || !online || !canAttach || files.length >= 5} onClick={() => onAttach()}>
             <WorkIcon name="plus" size={19} />
           </button>
           <button type="button" className="composer-tool composer-tool-icon composer-at" aria-label="교직원 멘션" title="교직원 멘션" disabled={busy || !users.length} onClick={startMention}>@</button>

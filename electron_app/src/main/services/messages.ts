@@ -1,14 +1,17 @@
 import { photoWidth } from '../../shared/message-rich'
+import { messageTime } from '../../shared/message-order'
 import Database from 'better-sqlite3'
 import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import type { SentSource } from './message-upload'
 import { homedir, tmpdir } from 'node:os'
-import { basename, extname, join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
+import { parseMessageAttachments } from './received-attachments'
+export { parseMessageAttachments } from './received-attachments'
 import { inflateSync } from 'node:zlib'
 import { receivedColumns, storedRecipientKeys } from './received-recipients'
 import { hasSharedInbox, openSharedInbox, sharedInboxPath, sentSourcesPath } from './shared-inbox'
-import type { Message, MessageAttachment, MessageCounts, MessageDirection, MessagePageRequest, MessageReceipt, MessageRichContent } from '../../shared/types'
+import type { Message, MessageAttachment, MessageCounts, MessageDirection, MessagePageRequest, MessageRichContent } from '../../shared/types'
 
 interface MessageRow {
   MessageKey: number
@@ -31,7 +34,6 @@ interface MessageRow {
   NativeKey?: number | null
 }
 
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif'])
 const RECEIVED_FILES = join(homedir(), 'Documents', 'CoolMessenger Files', 'Received Files')
 const MAX_RICH_BODY_BYTES = 8 * 1024 * 1024
 const MAX_SENT_RICH_BODY_BYTES = 32 * 1024 * 1024
@@ -59,7 +61,11 @@ let databaseSnapshot: DatabaseSnapshot | undefined
 function fileSignature(path: string): string {
   try {
     const stat = statSync(path)
-    return `${stat.size}:${stat.mtimeMs}`
+    // SQLite may create and unlink an empty WAL for a read-only transaction.
+    // There are no frames in it. Treating its timestamp as data feeds the
+    // directory watcher back into the next refresh indefinitely.
+    if (path.endsWith('-wal') && stat.size === 0) return '-'
+    return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
   } catch {
     return '-'
   }
@@ -101,7 +107,7 @@ function ensureDatabaseSnapshot(dbPath: string): DatabaseSnapshot {
   return databaseSnapshot
 }
 
-function readDatabase<T>(dbPath: string, reader: (db: Database.Database) => T, initializeShared = false): T {
+function readDatabase<T>(dbPath: string, reader: (db: Database.Database, fallback?: boolean) => T, initializeShared = false): T {
   const shared = initializeShared || hasSharedInbox(dbPath)
   const sourcePath = resolve(dbPath)
   let directError: unknown
@@ -120,7 +126,7 @@ function readDatabase<T>(dbPath: string, reader: (db: Database.Database) => T, i
     const snapshot = ensureDatabaseSnapshot(sourcePath)
     const db = shared ? openSharedInbox(sourcePath, { snapshot: snapshot.path, view: true }) : new Database(snapshot.path, { readonly: true, fileMustExist: true })
     try {
-      return reader(db)
+      return reader(db, true)
     } finally {
       db.close()
     }
@@ -235,37 +241,13 @@ export function resolveMessageAttachmentPaths(
   })
 }
 
-export function parseMessageAttachments(rawValue: string): MessageAttachment[] {
-  const raw = String(rawValue || '').trim()
-  if (!raw) return []
-  if (!raw.startsWith('|')) {
-    const name = basename(raw)
-    return [{ name, size: 0, sourcePath: raw, localPath: '', kind: IMAGE_EXTENSIONS.has(extname(name).toLowerCase()) ? 'image' : 'file' }]
-  }
-  const parts = raw.split('|')
-  const count = Math.min(Number(parts[1]) || 0, Math.floor((parts.length - 2) / 3))
-  const sizes = String(parts[2] || '').split(';').slice(1).map((value) => Number(value) || 0)
-  const attachments: MessageAttachment[] = []
-  for (let index = 0; index < count; index += 1) {
-    const directory = String(parts[3 + index * 3] || '').trim()
-    const name = String(parts[4 + index * 3] || '').trim()
-    if (!name) continue
-    const sourcePath = directory ? join(directory, name) : name
-    attachments.push({
-      name,
-      size: sizes[index] || 0,
-      sourcePath,
-      localPath: '',
-      kind: IMAGE_EXTENSIONS.has(extname(name).toLowerCase()) ? 'image' : 'file'
-    })
-  }
-  return attachments
-}
-
-function encodedKeys(value: string): number[] {
-  const parts = String(value || '').split('|').filter(Boolean)
-  const count = Math.max(0, Number(parts[0]) || 0)
-  return parts.slice(1, count + 1).map(Number).filter((key) => Number.isInteger(key) && key > 0)
+function encodedKeys(value: string | null) {
+  // Some older outboxes use "2|21|22|" without the leading separator.
+  const [size, ...parts] = String(value || '').trim().replace(/^\||\|$/g, '').split('|')
+  const count = /^\d+$/.test(size) ? Number(size) : 0
+  const keys = parts.slice(0, count).filter(part => /^\d+$/.test(part)).map(Number)
+    .filter(key => Number.isSafeInteger(key) && key > 0)
+  return { keys, incomplete: count !== parts.length || keys.length !== count || (!!value && !/^\d+$/.test(size)) }
 }
 
 function answerBackDates(value: string): Map<number, string> {
@@ -280,18 +262,26 @@ function answerBackDates(value: string): Map<number, string> {
   return dates
 }
 
-function sentMessageReceipts(row: MessageRow, memberNames: Map<number, string>): MessageReceipt[] {
-  const keys = encodedKeys(String(row.ReceiverKey || ''))
-  const everyone = [...new Set([...keys, ...storedRecipientKeys(row.CCList)])]
+function sentMessageReceipts(row: MessageRow, memberNames: Map<number, string>): Pick<Message, 'receipts' | 'incompleteRecipients'> {
+  const { keys, incomplete } = encodedKeys(row.ReceiverKey)
+  const copies = storedRecipientKeys(row.CCList)
+  const incompleteCopies = !!row.CCList && !copies.length && !/^\|?0\|?$/.test(row.CCList)
   const receivedDates = answerBackDates(String(row.AnswerBack || ''))
-  const displayNames = String(row.Peer || '').split(';').map((name) => name.trim()).filter(Boolean)
-  return everyone.map((memberKey, index) => ({
+  const displayNames = incomplete ? [] : String(row.Peer || '').split(';').map((name) => name.trim())
+  // Pair names before deduplicating. Repeated IDs must not shift names or the To/CC boundary.
+  const direct = new Map<number, string>()
+  keys.forEach((key, index) => {
+    if (!direct.has(key)) direct.set(key, displayNames[index] || '')
+  })
+  const everyone = new Set([...direct.keys(), ...copies])
+  const receipts = Array.from(everyone, memberKey => ({
     memberKey,
-    ...(index >= keys.length && { cc: true }),
-    recipient: (index < keys.length && displayNames[index]) || memberNames.get(memberKey) || `수신자 ${memberKey}`,
+    ...(!direct.has(memberKey) && { cc: true }),
+    recipient: direct.get(memberKey) || memberNames.get(memberKey) || `수신자 ${memberKey}`,
     received: receivedDates.has(memberKey),
     receivedAt: receivedDates.get(memberKey) || ''
   }))
+  return { receipts, ...((incomplete || incompleteCopies) && { incompleteRecipients: true }) }
 }
 
 function messageFromRow(row: MessageRow, incoming: boolean, memberNames: Map<number, string>): Message {
@@ -316,11 +306,11 @@ function messageFromRow(row: MessageRow, incoming: boolean, memberNames: Map<num
     fileSessionId: String(row.CoolFile2SessionID ?? '').trim(),
     attachments: parseMessageAttachments(filePath),
     linkUrl: String(row.LinkURL ?? '').trim(),
-    ...(incoming && {
+    ...(incoming ? {
+      receipts: [],
       recipients: receivedPeople(row.ReferenceList, memberNames),
       ccRecipients: receivedPeople(row.CCList, memberNames)
-    }),
-    receipts: incoming ? [] : sentMessageReceipts(row, memberNames)
+    } : sentMessageReceipts(row, memberNames))
   }
 }
 
@@ -328,7 +318,15 @@ function receivedPeople(list: string | null, memberNames: Map<number, string>) {
   return storedRecipientKeys(list).map(memberKey => ({ memberKey, name: memberNames.get(memberKey) || `수신자 ${memberKey}` }))
 }
 
-function messageColumns(db: Database.Database, incoming: boolean): string {
+// Opening a provisional memo is a local read. Keep its actual receipt token
+// available to the protocol worker without making it unread again in the UI.
+function visibleUnread(columns: Set<string>): string {
+  return columns.has('DeferredRead')
+    ? 'CASE WHEN DeferredRead IS NOT NULL THEN 0 ELSE COALESCE(IsUnRead,0) END'
+    : 'COALESCE(IsUnRead,0)'
+}
+
+function messageColumns(db: Database.Database, incoming: boolean, preview = false): string {
   const personColumn = incoming ? 'Sender' : 'Receiver'
   const dateColumn = incoming ? 'ReceiveDate' : 'SendDate'
   const columns = incoming ? receivedColumns(db) : undefined
@@ -338,18 +336,18 @@ function messageColumns(db: Database.Database, incoming: boolean): string {
       ${hasSchedule ? 'ScheduledDate' : 'NULL AS ScheduledDate'},
       ${columns?.has('NativeKey') ? 'NativeKey,' : ''}
       COALESCE(MemoID, 0) AS MemoID,
-      ${incoming ? 'COALESCE(IsUnRead, 0)' : '0'} AS IsUnRead,
+      ${columns ? visibleUnread(columns) : '0'} AS IsUnRead,
       COALESCE(${personColumn}, '') AS Peer,
       ${incoming ? "COALESCE(SenderKey, '')" : "''"} AS SenderKey,
       COALESCE(Title, '') AS Title,
       COALESCE(${dateColumn}, '') AS MessageDate,
-      COALESCE(MessageBody, '') AS RichBody,
-      COALESCE(MessageText, '') AS MessageText,
+      ${preview ? "''" : "COALESCE(MessageBody, '')"} AS RichBody,
+      ${preview ? "substr(COALESCE(MessageText,''),1,112)" : "COALESCE(MessageText, '')"} AS MessageText,
       COALESCE(FilePath, '') AS FilePath,
       ${incoming || sentColumns.has('CoolFile2SessionID') ? "COALESCE(CoolFile2SessionID, '')" : "''"} AS CoolFile2SessionID,
       COALESCE(LinkURL, '') AS LinkURL,
-      ${columns?.has('ReferenceList') ? 'ReferenceList' : 'NULL AS ReferenceList'},
-      ${columns?.has('CCList') || sentColumns.has('CCList') ? 'CCList' : 'NULL AS CCList'},
+      ${!preview && columns?.has('ReferenceList') ? 'ReferenceList' : 'NULL AS ReferenceList'},
+      ${(!preview && columns?.has('CCList')) || sentColumns.has('CCList') ? 'CCList' : 'NULL AS CCList'},
       ${incoming ? "''" : "COALESCE(ReceiverKey, '')"} AS ReceiverKey,
       ${incoming ? "''" : "COALESCE(AnswerBack, '')"} AS AnswerBack`
 }
@@ -385,7 +383,44 @@ export function readReceivedMessagesAfter(dbPath: string, afterKey: number, limi
   })
 }
 
+// Only the active database and its exact on-disk version may share results.
+// Bound both entry count and payload size. Never write indexes to a user's UDB.
+interface MailReads {
+  source: string
+  signature: string
+  names?: Map<number,string>
+  counts?: MessageCounts
+  pages: Map<string,MessagePageSlice>
+  bodies: Map<string,MessageRichContent>
+  batch?: { filter:string; beforeKey:number; beforeWhen:string; keys:number[] }
+}
+let latestReads: MailReads | undefined
+
+function mailSignature(source: string): string {
+  return databaseSourceSignature(source) + '|' + databaseSourceSignature(sharedInboxPath(source))
+}
+
+function readsFor(source: string, signature = mailSignature(source)): MailReads {
+  if (!latestReads || latestReads.source !== source || latestReads.signature !== signature) {
+    latestReads = {source, signature, pages:new Map(), bodies:new Map()}
+  }
+  return latestReads
+}
+
+function remember<K,V>(cache:Map<K,V>, key:K, value:V, limit:number): void {
+  cache.delete(key)
+  if (cache.size >= limit) cache.delete(cache.keys().next().value!)
+  cache.set(key,value)
+}
+
+function memberDirectory(db: Database.Database): Map<number,string> {
+  const rows = db.prepare("SELECT K_MemberID, COALESCE(MemberName, '') AS MemberName FROM tbl_member").all() as
+    Array<{K_MemberID:number;MemberName:string}>
+  return new Map(rows.map(row=>[Number(row.K_MemberID), String(row.MemberName).trim()]))
+}
+
 export interface MessagePageSlice {
+  counts?: MessageCounts
   messages: Message[]
   hasMore: boolean
   nextBeforeKey?: number
@@ -409,12 +444,23 @@ export function readMessagePage(
   const conditions: string[] = []
   const parameters: Array<number | string> = []
 
+  // This order is for the visible inbox only. Notifications and background
+  // processing keep their monotonically increasing arrival keys.
+  const inboxTime = "replace(replace(substr(trim(COALESCE(ReceiveDate,'')),1,19),'/','-'),'T',' ')"
+  const order = incoming ? `${inboxTime} DESC, MessageKey DESC` : 'MessageKey DESC'
   if (Number.isInteger(beforeKey) && beforeKey > 0) {
-    conditions.push('MessageKey < ?')
+    if (incoming) {
+      // A cursor supplied by the UI still works if the boundary row is removed.
+      if (typeof request.beforeWhen === 'string') {
+        conditions.push(`(${inboxTime}, MessageKey) < (?, ?)`)
+        parameters.push(messageTime(request.beforeWhen))
+      } else {
+        conditions.push(`(${inboxTime}, MessageKey) < ((SELECT ${inboxTime} FROM tbl_recv WHERE MessageKey = ?), ?)`)
+        parameters.push(beforeKey)
+      }
+    } else conditions.push('MessageKey < ?')
     parameters.push(beforeKey)
   }
-  if (request.readFilter === 'unread') conditions.push('COALESCE(IsUnRead, 0) <> 0')
-  else if (request.readFilter === 'read') conditions.push('COALESCE(IsUnRead, 0) = 0')
   if (request.messageFilter === 'attachment') conditions.push("TRIM(COALESCE(FilePath, '')) <> ''")
 
   const normalizedQuery = String(request.query || '').trim()
@@ -430,41 +476,251 @@ export function readMessagePage(
   }
 
   if (allowedMessageKeys) {
-    const keys = [...new Set(allowedMessageKeys.map(Number).filter((key) => Number.isInteger(key) && key > 0))].slice(0, 500)
+    const keys = [...new Set(allowedMessageKeys.filter((key) => Number.isSafeInteger(key) && key > 0))]
     if (keys.length === 0) return { messages: [], hasMore: false }
-    conditions.push(`MessageKey IN (${keys.map(() => '?').join(', ')})`)
-    parameters.push(...keys)
+    conditions.push('MessageKey IN (SELECT value FROM json_each(?))')
+    parameters.push(JSON.stringify(keys))
   }
 
-  parameters.push(safeLimit + 1)
-  return readDatabase(resolve(dbPath), (db) => {
-    const memberNames = new Map((db.prepare(`
-      SELECT K_MemberID, COALESCE(MemberName, '') AS MemberName FROM tbl_member
-    `).all() as Array<{ K_MemberID: number; MemberName: string }>).map((row) => [Number(row.K_MemberID), String(row.MemberName || '').trim()]))
-    const rows = db.prepare(`
-      SELECT ${messageColumns(db, incoming)}
-      FROM ${table}
-      ${conditions.length > 0 ? `WHERE ${conditions.join('\n        AND ')}` : ''}
-      ORDER BY MessageKey DESC
-      LIMIT ?
-    `).all(...parameters) as MessageRow[]
-    const hasMore = rows.length > safeLimit
-    const messages = rows.slice(0, safeLimit).map((row) => messageFromRow(row, incoming, memberNames))
-    return {
-      messages,
-      hasMore,
-      nextBeforeKey: hasMore ? messages.at(-1)?.key : undefined
+  const source = resolve(dbPath)
+  const cache = readsFor(source)
+  const filter = JSON.stringify([request.readFilter,request.messageFilter,normalizedQuery])
+  const first = !allowedMessageKeys && !request.beforeKey
+  const pageId = JSON.stringify([filter,safeLimit,!!request.preview])
+  const hit = first && cache.pages.get(pageId)
+  if (hit) return hit
+  return readDatabase(source, (db, fallback) => {
+    const filters = [...conditions]
+    if (request.readFilter === 'unread' || request.readFilter === 'read') {
+      filters.push(visibleUnread(receivedColumns(db)) + (request.readFilter === 'unread' ? ' <> 0' : ' = 0'))
     }
+    const names = fallback ? memberDirectory(db) : cache.names ??= memberDirectory(db)
+    // Look ahead in *keys only* for sequential scrolling. The cursor must
+    // match both the timestamp and key; any changed or missing boundary
+    // falls back to the original SQL comparison.
+    const sequential = !fallback && !allowedMessageKeys && !!request.beforeKey
+    const batch = sequential ? cache.batch : undefined
+    let keys: number[]
+    if (batch && batch.filter === filter && batch.beforeKey === beforeKey &&
+        (!incoming || batch.beforeWhen === request.beforeWhen) && batch.keys.length > safeLimit) {
+      keys = batch.keys
+    } else {
+      const sql = `SELECT MessageKey FROM ${table}
+        ${filters.length ? 'WHERE '+filters.join(' AND ') : ''}
+        ORDER BY ${order} LIMIT ?`
+      keys = db.prepare(sql).pluck().all(...parameters, sequential ? 2001 : safeLimit + 1) as number[]
+    }
+    const hasMore = keys.length > safeLimit
+    const rows = db.prepare(`
+      SELECT ${messageColumns(db, incoming, request.preview)}
+      FROM ${table} WHERE MessageKey IN (SELECT value FROM json_each(?))
+      ORDER BY ${order}
+    `).all(JSON.stringify(keys.slice(0,safeLimit))) as MessageRow[]
+    const messages = rows.map(row => messageFromRow(row, incoming, names))
+    const last = messages.at(-1)
+    if (sequential && last) {
+      cache.batch = hasMore ? {filter, beforeKey:last.key, beforeWhen:last.whenText, keys:keys.slice(safeLimit)} : undefined
+    }
+    const page: MessagePageSlice = {messages, hasMore, nextBeforeKey:hasMore ? last?.key : undefined}
+    if (!fallback && !allowedMessageKeys) {
+      page.counts = cache.counts ??= countsIn(db)
+      // A handful of first pages covers tab switches and repeated searches.
+      if (first && JSON.stringify(page).length <= 512 * 1024) remember(cache.pages,pageId,page,6)
+    }
+    return page
   })
+}
+
+// Called by the worker only on a disposable copy. Never attach a shared inbox or resolve external file paths.
+export function backupPage(path: string, direction: MessageDirection, afterKey: number | null) {
+  const db = new Database(path,{readonly:true,fileMustExist:true})
+  try {
+    db.pragma('trusted_schema=OFF')
+    db.pragma('query_only=ON')
+    const incoming = direction === 'recv'
+    const table = incoming ? 'tbl_recv' : 'tbl_send'
+    const members = new Map((db.prepare('SELECT K_MemberID, MemberName FROM tbl_member').all() as {K_MemberID:number;MemberName:string}[])
+      .map(m => [Number(m.K_MemberID), String(m.MemberName || '').trim()]))
+    const rows = db.prepare(`SELECT ${messageColumns(db,incoming)} FROM ${table}
+      WHERE MessageKey > ? ORDER BY MessageKey LIMIT 50`)
+    const items = []
+    let bytes = 0
+    for (const row of rows.iterate(afterKey ?? Number.MIN_SAFE_INTEGER) as IterableIterator<MessageRow>) {
+      if (!Number.isSafeInteger(row.MessageKey)) throw new Error('백업의 쪽지 번호를 확인해 주세요.')
+      const message = messageFromRow(row,incoming,members)
+      const rich = decodeMessageRichContent(row.RichBody,direction)
+      if (!message.body) message.body = htmlText(rich.html)
+      const size = Buffer.byteLength(JSON.stringify([message,rich]))
+      if (items.length && bytes + size > 4*1024*1024) break
+      bytes += size
+      items.push({message,rich})
+    }
+    return items
+  } finally { db.close() }
+}
+
+export function backupCounts(path:string) {
+  const db = new Database(path,{readonly:true,fileMustExist:true})
+  try {
+    db.pragma('trusted_schema=OFF')
+    db.pragma('query_only=ON')
+    if (db.pragma('quick_check',{simple:true}) !== 'ok') throw new Error('백업 파일의 무결성을 확인할 수 없습니다.')
+    for (const table of ['tbl_recv','tbl_send','tbl_member']) {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name=? AND type='table'").get(table)) throw new Error('쿨메신저 쪽지함 백업 파일을 선택해 주세요.')
+    }
+    return {received:Number(db.prepare('SELECT COUNT(*) FROM tbl_recv').pluck().get()), sent:Number(db.prepare('SELECT COUNT(*) FROM tbl_send').pluck().get())}
+  } finally { db.close() }
+}
+
+// Keep a single account's change index in the reader worker. A token is only
+// acknowledged after the controller has committed the corresponding refresh.
+// On an interrupted refresh, compare against the last acknowledged index.
+type MailIndex = {
+  path: string; token: number; signature: string
+  recentKeys: number[]
+  recv: Map<number, string>; send: Map<number, string>; files: Map<number, string>
+}
+let committedMail: MailIndex | undefined
+let pendingMail: MailIndex | undefined
+let mailToken = 0
+
+export interface MailUpdateRequest {
+  token?: number
+  afterKey?: number
+  autoSaveAfter?: number
+  retryKeys?: number[]
+  force?: boolean
+}
+
+export function readMailboxUpdate(path: string, request: MailUpdateRequest) {
+  const source = resolve(path)
+  if (pendingMail && pendingMail.path === source && request.token === pendingMail.token) committedMail = pendingMail
+  const previous = committedMail?.path === source && committedMail.token === request.token ? committedMail : undefined
+  if (!previous) committedMail = undefined
+  pendingMail = undefined
+  // Sample BEFORE reading. A write racing the transaction must invalidate
+  // the next poll, even if the OS merges the file watcher events.
+  const signature = mailSignature(source)
+  if (!request.force && previous?.signature === signature) return
+  const collect = (db: Database.Database, fallback?: boolean) => db.transaction(() => {
+    const index: MailIndex = {
+      path: source, token: ++mailToken, signature: fallback ? '' : signature,
+      recentKeys: previous?.recentKeys ?? [],
+      recv: new Map(), send: new Map(), files: new Map()
+    }
+    const changed = { recv: new Set<number>(), send: new Set<number>() }
+    const removed: string[] = []
+    const attachments: number[] = []
+    let unread = 0, highKey = 0
+    const retry = new Set(request.retryKeys)
+    const columns = receivedColumns(db)
+    const native = columns.has('NativeKey') ? 'NativeKey' : 'NULL'
+    const sizes = columns.has('MailFieldSizes') ? 'MailFieldSizes'
+      : ['MessageBody', 'MessageText', 'ReferenceList', 'CCList']
+        .filter(key => columns.has(key)).map(key => `octet_length(${key})`).join(', ') || 'NULL'
+    // Fold read counts and attachment discovery into the same metadata pass.
+    // The large compressed bodies are decoded only for affected keys.
+    const visible = visibleUnread(columns)
+    const incoming = db.prepare(`SELECT MessageKey AS k, ${visible} AS u,
+      json_array(MemoID, SenderKey, ${visible}, ${native}, ReceiveDate, Title, Sender, LinkURL, ${sizes}) AS stamp,
+      CASE WHEN COALESCE(FilePath,'')<>'' OR COALESCE(CoolFile2SessionID,'')<>''
+        THEN json_array(FilePath,CoolFile2SessionID) END AS files
+      FROM tbl_recv ORDER BY MessageKey`)
+    for (const row of incoming.iterate() as Iterable<{k:number; u:number; stamp:string; files:string|null}>) {
+      const key = row.k
+      index.recv.set(key, row.stamp)
+      if (row.u) unread++
+      highKey = Math.max(highKey, key)
+      if (row.files) index.files.set(key, row.files)
+      const fileChanged = previous && previous.files.get(key) !== (row.files ?? undefined)
+      if ((previous && (previous.recv.get(key) !== row.stamp || fileChanged)) ||
+          (request.afterKey !== undefined && key > request.afterKey)) changed.recv.add(key)
+      if (row.files && request.autoSaveAfter !== undefined) {
+        const eligible = fileChanged || (request.autoSaveAfter === 0 ? Boolean(row.u) : key > request.autoSaveAfter)
+        if (eligible) attachments.push(key)
+        if (eligible || (!previous && retry.has(key))) changed.recv.add(key)
+      }
+    }
+    const sentColumns = new Set((db.pragma('table_info(tbl_send)') as { name: string }[]).map(row => row.name))
+    const optional = ['ScheduledDate', 'CCList', 'CoolFile2SessionID'].filter(name => sentColumns.has(name))
+    const sent = db.prepare(`SELECT MessageKey AS k, json_array(MemoID, AnswerBack, SendDate,
+      ReceiverKey, Title, FilePath ${optional.map(name => ', '+name).join('')}) AS stamp FROM tbl_send ORDER BY MessageKey`)
+    for (const row of sent.iterate() as Iterable<{k:number; stamp:string}>) {
+      index.send.set(row.k,row.stamp)
+      if (previous && previous.send.get(row.k) !== row.stamp) changed.send.add(row.k)
+    }
+    const messages: Message[] = []
+    let names: Map<number,string> | undefined
+    for (const direction of ['recv','send'] as const) {
+      if (!previous) {
+        // Warm the initial page only. Notification, download and subsequent
+        // refresh ranges are independent of this preview.
+        for (const key of Array.from(index[direction].keys()).slice(-100)) changed[direction].add(key)
+      } else {
+        for (const key of previous[direction].keys()) {
+          if (!index[direction].has(key)) removed.push(direction+':'+key)
+        }
+      }
+      if (!changed[direction].size) continue
+      names ??= new Map((db.prepare('SELECT K_MemberID,MemberName FROM tbl_member').all() as
+        Array<{K_MemberID:number;MemberName:string}>).map(row=>[Number(row.K_MemberID),String(row.MemberName||'').trim()]))
+      const query = db.prepare(`SELECT ${messageColumns(db,direction==='recv')} FROM tbl_${direction}
+        WHERE MessageKey IN (SELECT value FROM json_each(?)) ORDER BY MessageKey`)
+      const keys = Array.from(changed[direction]).sort((a,b)=>a-b)
+      for (let offset=0; offset<keys.length; offset+=256) {
+        const rows = query.iterate(JSON.stringify(keys.slice(offset,offset+256))) as Iterable<MessageRow>
+        for (const row of rows) messages.push(messageFromRow(row,direction==='recv',names))
+      }
+    }
+    // A late server acknowledgement can confirm a previously uncertain send.
+    // Derive recents from the same mailbox transaction, never from the draft.
+    if (!previous || changed.send.size || removed.some(id => id.startsWith('send:'))) {
+      const people = new Set<number>()
+      const recent = db.prepare('SELECT MemoID, ReceiverKey FROM tbl_send ORDER BY MessageKey DESC LIMIT 100')
+      for (const row of recent.iterate() as Iterable<{ MemoID: number; ReceiverKey: string }>) {
+        if (!(row.MemoID > 0)) continue
+        for (const key of encodedKeys(row.ReceiverKey).keys) {
+          people.add(key)
+          if (people.size >= 100) break
+        }
+        if (people.size >= 100) break
+      }
+      index.recentKeys = [...people]
+    }
+    const vanished = removed.filter(id => id.startsWith('recv:')).map(id => Number(id.slice(5)))
+    const staleLinks = !fallback && columns.has('NativeKey') && vanished.length > 0 &&
+      !!db.prepare('SELECT 1 FROM main.tbl_recv WHERE NativeKey > 0 AND MessageKey IN (SELECT value FROM json_each(?)) LIMIT 1')
+        .get(JSON.stringify(vanished))
+    pendingMail = index
+    return { token:index.token, reset:!previous, messages, removed, attachments, highKey, staleLinks, fallback, recentKeys:index.recentKeys,
+      counts:{ unread, read:index.recv.size-unread, sent:index.send.size } }
+  })()
+  const result = readDatabase(source, collect)
+  // A restore can change middle row numbers without changing count or tail.
+  // Verify once only if a previously visible, still-linked row vanished.
+  if (result.staleLinks && hasSharedInbox(source)) {
+    latestReads = undefined
+    return readDatabase(source, collect, true)
+  }
+  if (request.force) latestReads = undefined
+  if (!result.fallback) readsFor(source,signature).counts = result.counts
+  return result
 }
 
 export function readMessageCounts(dbPath: string): MessageCounts {
   if (!dbPath || !existsSync(dbPath)) throw new Error('CoolMessenger UDB 파일을 찾을 수 없습니다.')
-  return readDatabase(resolve(dbPath), (db) => {
+  const source = resolve(dbPath)
+  const cache = readsFor(source)
+  if (cache.counts) return cache.counts
+  return readDatabase(source, (db,fallback) => fallback ? countsIn(db) : cache.counts ??= countsIn(db))
+}
+
+function countsIn(db: Database.Database): MessageCounts {
+    const visible = visibleUnread(receivedColumns(db))
     const received = db.prepare(`
       SELECT
-        COALESCE(SUM(CASE WHEN COALESCE(IsUnRead, 0) <> 0 THEN 1 ELSE 0 END), 0) AS UnreadCount,
-        COALESCE(SUM(CASE WHEN COALESCE(IsUnRead, 0) = 0 THEN 1 ELSE 0 END), 0) AS ReadCount
+        COALESCE(SUM(CASE WHEN ${visible} <> 0 THEN 1 ELSE 0 END), 0) AS UnreadCount,
+        COALESCE(SUM(CASE WHEN ${visible} = 0 THEN 1 ELSE 0 END), 0) AS ReadCount
       FROM tbl_recv
     `).get() as { UnreadCount: number; ReadCount: number }
     const sent = db.prepare('SELECT COUNT(*) AS SentCount FROM tbl_send').get() as { SentCount: number }
@@ -473,7 +729,6 @@ export function readMessageCounts(dbPath: string): MessageCounts {
       read: Number(received.ReadCount) || 0,
       sent: Number(sent.SentCount) || 0
     }
-  })
 }
 
 // Survey markers live in compressed HTML, so a SQL title/LIKE filter would miss
@@ -613,10 +868,19 @@ export function decodeMessageRichContent(value: unknown, direction: MessageDirec
 export function readMessageRichContent(dbPath: string, messageKey: number, direction: MessageDirection = 'recv'): MessageRichContent {
   const images: string[] = []
   if (!dbPath || !existsSync(dbPath)) return { html: '', images }
-  return readDatabase(dbPath, (db) => {
+  const source = resolve(dbPath)
+  const cache = readsFor(source)
+  const key = direction + ':' + messageKey
+  const hit = cache.bodies.get(key)
+  if (hit) return hit
+  return readDatabase(source, (db, fallback) => {
     const table = direction === 'send' ? 'tbl_send' : 'tbl_recv'
     const row = db.prepare(`SELECT MessageBody FROM ${table} WHERE MessageKey = ?`).get(messageKey) as { MessageBody?: unknown } | undefined
-    return decodeMessageRichContent(row?.MessageBody, direction)
+    const content = decodeMessageRichContent(row?.MessageBody, direction)
+    if (!fallback && row && content.html.length + content.images.reduce((n,img)=>n+img.length,0) < 256 * 1024) {
+      remember(cache.bodies,key,content,16)
+    }
+    return content
   })
 }
 

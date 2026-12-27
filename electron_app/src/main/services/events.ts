@@ -266,6 +266,7 @@ function parseIcsText(path: string, text: string, completed: Set<string>): Calen
   if (endTimeText && !isValidTime(endTimeText)) endTimeText = ''
   return {
     filePath: path,
+    localUid: eventUidFromText(text) || undefined,
     date,
     title: title || parse(path).name,
     description,

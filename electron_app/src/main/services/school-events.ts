@@ -2,12 +2,12 @@ import { get as getHttps } from 'node:https'
 import type { ClientRequest } from 'node:http'
 
 // The caller validates the origin before passing a session credential.
-export function subscribeSchoolEvents(url: URL, token: string, ca: string | undefined, notify: (live: boolean) => void, archiveChanged: () => void, releasePublished: (version: string) => void): () => void {
+export function subscribeSchoolEvents(url: URL, token: string, ca: string | undefined, notify: (live: boolean) => void, archiveChanged: () => void, releasePublished: (version: string) => void, versionHeaders: Record<string,string>): () => void {
   let stopped = false, delay = 1000, live = false
   let retry: NodeJS.Timeout | undefined, active: ClientRequest | undefined
   function connect(): void {
     if (stopped) return
-    const request = getHttps(url, { ca, rejectUnauthorized: true, agent: false, headers: { Authorization: 'Bearer ' + token, Accept: 'text/event-stream' } })
+    const request = getHttps(url, { ca, rejectUnauthorized: true, agent: false, headers: { ...versionHeaders, Authorization: 'Bearer ' + token, Accept: 'text/event-stream' } })
     active = request
     function disconnected(): void {
       if (stopped || active !== request) return

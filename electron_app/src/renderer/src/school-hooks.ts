@@ -4,9 +4,10 @@ import type { SchoolConnection, SchoolSnapshot, SchoolTask, WorkStatus } from '.
 
 export const workStatusLabels: Record<WorkStatus, string> = { todo: '할 일', doing: '진행 중', review: '제출', done: '완료' }
 export const submissionLabels: Record<WorkStatus, string> = {todo:'미제출', doing:'준비 중', review:'확인 대기', done:'확인 완료'}
+const seoulYear = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric' })
 export function taskDeadline(task: Pick<SchoolTask, 'dueDate' | 'dueTime'>): string {
   if (!task.dueDate) return '기한 없음'
-  const currentYear = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric' }).format(new Date())
+  const currentYear = seoulYear.format(new Date())
   const date = (task.dueDate.startsWith(currentYear + '-') ? task.dueDate.slice(5) : task.dueDate).replaceAll('-', '. ')
   return date + (task.dueTime ? ` · ${task.dueTime}` : '')
 }
@@ -54,6 +55,7 @@ export function useSchool() {
     const requestEpoch = job.epoch
     setLoading(true)
     const load = async (): Promise<void> => {
+      let startupCache: SchoolSnapshot | null = null
       try {
         const current = await window.coolcalendar.school.connection()
         if (requestEpoch !== epoch.current) return
@@ -66,19 +68,26 @@ export function useSchool() {
         if (!sameConnection && current.username) {
           setOnline(false)
           setData(null)
-          const cached = await window.coolcalendar.school.request<SchoolSnapshot | null>('snapshot', { offline: true }).catch(() => null)
+          startupCache = await window.coolcalendar.school.request<SchoolSnapshot | null>('snapshot', { offline: true }).catch(() => null)
           if (requestEpoch !== epoch.current) return
           connectionKey.current = `${current.serverUrl}\n${current.username}`
           previousSnapshot.current = null
-          if (cached) setData(cached)
+          // Shared calendars may have been deleted or access revoked while the app was closed.
+          // Keep the saved calendar for offline use only if the initial sync fails.
+          if (startupCache) setData({ ...startupCache, calendar: undefined, calendarAlerts: [] })
         }
         const snapshot = await window.coolcalendar.school.request<SchoolSnapshot>('snapshot', {
           compact: compact.current, taskId: activeTask.current,
+          sinceCalendar: sameConnection ? previous?.calendar?.revision : undefined,
           sinceTasks: sameConnection && previous?.capabilities?.taskDeltas ? previous.taskRevision : undefined,
           sinceDirectory: sameConnection ? previous?.directoryRevision : undefined
         })
         if (requestEpoch !== epoch.current) return
         compact.current = Boolean(snapshot.capabilities?.taskSummaries)
+        if (snapshot.calendarUnchanged) {
+          if (!sameConnection || !previous?.calendar || snapshot.user.id !== previous.user.id) throw new Error('학교 일정을 다시 불러와 주세요.')
+          snapshot.calendar = previous.calendar
+        }
         if (snapshot.tasksUnchanged) {
           if (!previous || snapshot.user.id !== previous.user.id || !sameConnection) throw new Error('업무 목록을 다시 불러와 주세요.')
           snapshot.tasks = previous.tasks
@@ -93,10 +102,16 @@ export function useSchool() {
         setData(snapshot); setError(''); setOnline(true)
       } catch (reason) {
         if (requestEpoch !== epoch.current) return
+        // A working event stream doesn't mean the calendar snapshot succeeded.
+        // Retry at the disconnected cadence until a full request succeeds.
+        streamLive.current = false
         setError(schoolError(reason)); setOnline(false)
         const current = await window.coolcalendar.school.connection().catch(() => null)
         if (requestEpoch !== epoch.current) return
         if (current && !current.authenticated) { authenticated.current = false; previousSnapshot.current = null; setConnection(current); setData(null) }
+        else if (startupCache && current?.authenticated && connectionKey.current === `${current.serverUrl}\n${current.username}`) {
+          setData(startupCache)
+        }
       }
     }
     job.promise = (async () => {
@@ -125,8 +140,18 @@ export function useSchool() {
       void refresh(true)
     }, 5_000)
     const focus = (): void => { ticks = 0; if (authenticated.current !== false) void refresh(true) }
+    // A network change can arrive before the old connection reports its failure.
+    // Queue one follow-up even if a request is still in flight.
+    const reconnect = (): void => { ticks = 0; if (authenticated.current !== false) void refresh() }
     window.addEventListener('focus', focus)
-    return () => { unsubscribe?.(); epoch.current++; window.clearInterval(timer); window.removeEventListener('focus', focus) }
+    window.addEventListener('online', reconnect)
+    return () => {
+      unsubscribe?.()
+      epoch.current++
+      window.clearInterval(timer)
+      window.removeEventListener('focus', focus)
+      window.removeEventListener('online', reconnect)
+    }
   }, [refresh])
   const selectTask = useCallback((id: string | null) => {
     if (activeTask.current === id) return

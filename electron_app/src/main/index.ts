@@ -1,5 +1,6 @@
 import type { ReportUpload } from '../shared/upload-progress'
 import { MessageDraftWindows } from './services/message-draft-windows'
+import { MailWindows } from './services/mail-windows'
 import { registerUpdates } from './services/app-updates'
 import { chooseMessageAssets, discardMessageAssets, messageImagePreview } from './services/message-compose-assets'
 import { getMessageEmoticons, getRecentMessageEmoticons, listMessageEmoticonPacks, prepareMessageEmoticon } from './services/message-emoticons'
@@ -17,7 +18,7 @@ import { readLocalWorkLinks } from './services/work-links'
 import { placeWindowOnDesktop, revealDesktop } from './native-window'
 import { runSmokeTest, writeSmokeResult } from './smoke'
 import { execFile } from 'node:child_process'
-import { closeSchoolNotices, uploadNoticeImage, noticeImage, chooseTaskFiles, sendTaskFile, discardTaskFiles, uploadChannelFile, downloadChannelFile, downloadSchoolFile, schoolConnection, findSchoolServers, schoolLogin, schoolLogout, schoolRequest, schoolWorkLinks, uploadSchoolFile } from './services/school'
+import { closeSchoolNotices, uploadNoticeImage, noticeImage, attachmentImage, chooseTaskFiles, sendTaskFile, discardTaskFiles, uploadChannelFile, downloadChannelFile, downloadSchoolFile, schoolConnection, findSchoolServers, schoolLogin, schoolLogout, schoolRequest, schoolWorkLinks, uploadSchoolFile } from './services/school'
 import type { AppConfig, EventInput, MessageDirection, MessagePageRequest, MessengerLoginInput, RecallMessageInput, SendMessageInput } from '../shared/types'
 
 let mainWindow: BrowserWindow | null = null
@@ -27,16 +28,15 @@ const badge = new NotificationBadge(() => mainWindow, () => tray, () => appIconP
 let controller: AppController | null = null
 let quitting = false
 let boundsSaveTimer: NodeJS.Timeout | undefined
+const mailWindows = new MailWindows()
 
 const EDITABLE_CONFIG_KEYS: Array<keyof AppConfig> = [
   'dbPath', 'eventDir', 'refreshSeconds', 'autoSaveAttachments', 'attachmentSaveDir',
   'uiTheme', 'uiFontFamily', 'uiFontScale', 'messageDensity', 'overlayTheme', 'overlayOpacity', 'overlayFontScale',
-  'overlayEnabled', 'messageAnalysisEnabled',
+  'overlayEnabled', 'messageAnalysisEnabled', 'mailWindowMode', 'popupReaderMode',
   'memoNotifications', 'memoReminderMinutes', 'notificationSound', 'notificationPreview', 'notificationTone', 'notificationMode',
   'notificationBackground', 'notificationTransparency', 'notificationFont', 'notificationWidth', 'notificationPositionX', 'notificationPositionY', 'notificationSeconds',
-  'openaiApiKey', 'openaiModel', 'aiAutoEnabled', 'aiEventSuggestionPopup', 'googleCalendarEnabled',
-  'googleCalendarId', 'googleCredentialsPath', 'googleOauthClientId', 'googleOauthClientSecret',
-  'googleTokenPath', 'googleTimezone', 'launchAtLogin'
+  'openaiApiKey', 'openaiModel', 'aiAutoEnabled', 'aiEventSuggestionPopup', 'launchAtLogin'
 ]
 
 const smokeTest = app.commandLine.hasSwitch('smoke-test')
@@ -81,11 +81,19 @@ function validBounds(bounds: AppConfig['mainBounds'], fallback: Electron.Rectang
   return visible ? candidate : fallback
 }
 
-function pageUrl(window: BrowserWindow, route: 'main' | 'overlay' | 'compose'): void {
+type Page = 'index.html' | 'compose.html'
+
+function devPage(page: Page): URL {
+  const root = new URL(process.env.ELECTRON_RENDERER_URL!)
+  return page === 'index.html' ? root : new URL(page, root)
+}
+
+function pageUrl(window: BrowserWindow, route: 'main' | 'overlay' | 'compose' | 'compose-standby'): void {
+  const page = route.startsWith('compose') ? 'compose.html' : 'index.html'
   if (process.env.ELECTRON_RENDERER_URL) {
-    void window.loadURL(`${process.env.ELECTRON_RENDERER_URL}#/${route}`)
+    void window.loadURL(devPage(page).href + '#/' + route)
   } else {
-    void window.loadFile(join(__dirname, '../renderer/index.html'), { hash: `/${route}` })
+    void window.loadFile(join(__dirname, '../renderer', page), { hash: '/' + route })
   }
 }
 
@@ -99,51 +107,111 @@ function editableConfigPatch(value: unknown): Partial<AppConfig> {
   return result as Partial<AppConfig>
 }
 
-function isTrustedRendererNavigation(url: string): boolean {
+function isTrustedRendererNavigation(url: string, entry: Page): boolean {
   try {
     if (process.env.ELECTRON_RENDERER_URL) {
-      const page = new URL(process.env.ELECTRON_RENDERER_URL)
+      const page = devPage(entry)
       const target = new URL(url)
       return target.origin === page.origin && target.pathname === page.pathname
     }
-    const page = pathToFileURL(join(__dirname, '../renderer/index.html')).href
+    const page = pathToFileURL(join(__dirname, '../renderer', entry)).href
     return url === page || url.startsWith(`${page}#`)
   } catch {
     return false
   }
 }
 
-function secureRenderer(window: BrowserWindow): void {
+function secureRenderer(window: BrowserWindow, entry: Page = 'index.html'): void {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => {
-    if (!isTrustedRendererNavigation(url)) event.preventDefault()
+    if (!isTrustedRendererNavigation(url, entry)) event.preventDefault()
   })
+}
+
+function composeBounds(): Electron.Rectangle {
+  const area = screen.getDisplayMatching(mainWindow?.getBounds() || screen.getPrimaryDisplay().bounds).workArea
+  const width = Math.min(1200, area.width), height = Math.min(960, area.height)
+  return { width, height, x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2) }
+}
+
+function composeTitleBar(): Electron.TitleBarOverlay {
+  const dark = controller!.getConfig().uiTheme === 'dark'
+  return { height: 46, color: dark ? '#292929' : '#f5f5f3', symbolColor: dark ? '#ededed' : '#37352f' }
+}
+
+function createComposeWindow(title: string): BrowserWindow {
+  const win = new BrowserWindow({ title, ...composeBounds(), titleBarStyle: 'hidden', titleBarOverlay: composeTitleBar(),
+    minWidth: 460, minHeight: 420, show: false, autoHideMenuBar: true, icon: appIconPath(),
+    webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+  secureRenderer(win, 'compose.html')
+  win.on('page-title-updated', event => event.preventDefault())
+  return win
+}
+
+// Only keep an unused renderer while the workspace is visible. It is never
+// registered with MessageDraftWindows or given an account until claimed.
+let standby: BrowserWindow | undefined
+let prepareTimer: NodeJS.Timeout | undefined
+let prepareEnabled = false
+function dropStandby(): void {
+  clearTimeout(prepareTimer)
+  prepareTimer = undefined
+  if (standby && !standby.isDestroyed()) standby.destroy()
+  standby = undefined
+}
+function prepareComposeWindow(): void {
+  if (!prepareEnabled || quitting || standby || prepareTimer) return
+  prepareTimer = setTimeout(() => {
+    prepareTimer = undefined
+    if (!mainWindow?.isVisible() || mainWindow.isMinimized() || quitting) return
+    try {
+      const win = createComposeWindow('새 쪽지')
+      standby = win
+      win.once('closed', () => { if (standby === win) standby = undefined })
+      const discard = (): void => { if (standby === win) dropStandby() }
+      win.webContents.once('render-process-gone', discard)
+      win.webContents.once('did-fail-load', discard)
+      pageUrl(win, 'compose-standby')
+    } catch (error) { dropStandby(); console.warn('쪽지 작성창 미리 준비 실패', error) }
+  }, 450)
+}
+
+function openComposeWindow(title: string): BrowserWindow {
+  const win = standby
+  standby = undefined
+  // Don't start two Chromium renderers at once on a cold open.
+  clearTimeout(prepareTimer)
+  prepareTimer = undefined
+  if (!win || win.isDestroyed()) {
+    const fresh = createComposeWindow(title)
+    fresh.webContents.once('dom-ready', () => { if (!fresh.isDestroyed()) fresh.show() })
+    pageUrl(fresh, 'compose')
+    return fresh
+  }
+  win.setTitle(title)
+  win.setBounds(composeBounds())
+  if (process.platform === 'win32' || process.platform === 'linux') win.setTitleBarOverlay(composeTitleBar())
+  const activate = (): void => {
+    if (win.isDestroyed()) return
+    win.webContents.send('composer-activate')
+    if (!win.isVisible()) win.show()
+  }
+  if (win.webContents.isLoadingMainFrame()) {
+    win.webContents.once('did-finish-load', activate)
+    win.show()
+  } else activate()
+  return win
 }
 
 const composers = new MessageDraftWindows(
   () => controller!.getSnapshot(),
-  title => {
-    const area = screen.getDisplayMatching(mainWindow?.getBounds() || screen.getPrimaryDisplay().bounds).workArea
-    const width = Math.min(1200, area.width), height = Math.min(960, area.height)
-    const x = area.x + Math.round((area.width - width) / 2)
-    const y = area.y + Math.round((area.height - height) / 2)
-    const dark = controller!.getSnapshot().config.uiTheme === 'dark'
-    const win = new BrowserWindow({ title, x, y,
-      titleBarStyle: 'hidden',
-      titleBarOverlay: { height: 46, color: dark ? '#292929' : '#f5f5f3', symbolColor: dark ? '#ededed' : '#37352f' },
-      width, height, minWidth: 460, minHeight: 420, show: false, autoHideMenuBar: true, icon: appIconPath(),
-      webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
-    secureRenderer(win)
-    win.on('page-title-updated', event => event.preventDefault())
-    win.once('ready-to-show', () => win.show())
-    pageUrl(win, 'compose')
-    return win
-  },
+  openComposeWindow,
   () => mainWindow?.webContents.send('composer-changed'),
   (scope, result) => mainWindow?.webContents.send('composer-sent', { scope, result })
 )
 const composeChannels = new Set(['composer:load', 'composer:save', 'composer:close', 'composer:pin', 'message:choose-assets',
-  'message:emoticon-packs', 'message:emoticons', 'message:recent-emoticons', 'message:prepare-emoticon', 'message:content', 'message:send'])
+  'message:emoticon-packs', 'message:emoticons', 'message:recent-emoticons', 'message:prepare-emoticon', 'message:content', 'message:send',
+  'message:recipient-favorite'])
 
 function defaultMainBounds(area: Electron.Rectangle): Electron.Rectangle {
   const width = Math.min(area.width, 1360, Math.max(960, Math.round(area.width * 0.76)))
@@ -175,6 +243,13 @@ function createMainWindow(config: AppConfig, showOnReady: boolean): BrowserWindo
     }
   })
   secureRenderer(window)
+  mailWindows.attach(window, appIconPath(), () => controller!.getConfig(), composeTitleBar,
+    (kind, bounds) => controller?.saveWindowBounds(kind, bounds), () => badge.stopBlinking())
+  window.on('show', prepareComposeWindow)
+  window.on('restore', prepareComposeWindow)
+  window.on('hide', dropStandby)
+  window.on('minimize', dropStandby)
+  window.on('closed', dropStandby)
   window.on('focus', () => badge.stopBlinking())
   window.on('restore', () => badge.restoreTaskbarButton(window))
   window.once('ready-to-show', () => { badge.refresh(); if (showOnReady) window.show() })
@@ -320,7 +395,7 @@ const handle: typeof ipcMain.handle = (channel, listener) => {
     const fromMain = mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
     const fromOverlay = overlayWindow && !overlayWindow.isDestroyed() && event.sender === overlayWindow.webContents && overlayChannels.has(channel)
     const fromComposer = composers.has(event.sender) && composeChannels.has(channel)
-    if ((!fromMain && !fromOverlay && !fromComposer) || !frame || frame !== event.sender.mainFrame || !isTrustedRendererNavigation(frame.url)) {
+    if ((!fromMain && !fromOverlay && !fromComposer) || !frame || frame !== event.sender.mainFrame || !isTrustedRendererNavigation(frame.url, fromComposer ? 'compose.html' : 'index.html')) {
       throw new Error('허용되지 않은 앱 화면 요청입니다.')
     }
     if (fromComposer && channel !== 'composer:save' && channel !== 'composer:close') composers.check(event.sender)
@@ -340,6 +415,7 @@ function registerIpc(): void {
   handle('school:request', (_event, action, input) => schoolRequest(action, input, controller!.getConfig(), () => badge.notifyArrival()))
   handle('school:upload-notice-image', (_event, channelId) => uploadNoticeImage(channelId))
   handle('school:notice-image', (_event, fileId) => noticeImage(fileId))
+  handle('school:attachment-image', (_event, source, fileId) => attachmentImage(source, fileId))
   function uploadReporter(sender: Electron.WebContents, id?: string): ReportUpload | undefined {
     if (!id) return undefined
     let lastTime = 0, lastName = ''
@@ -351,7 +427,7 @@ function registerIpc(): void {
       if (!sender.isDestroyed()) sender.send('file:upload-progress', id, progress)
     }
   }
-  handle('school:upload-channel', (event, channelId, path, id) => uploadChannelFile(channelId, path, uploadReporter(event.sender, id)))
+  handle('school:upload-channel', (event, channelId, source, id) => uploadChannelFile(channelId, source, uploadReporter(event.sender, id)))
   handle('school:download-channel', (_event, fileId, name) => downloadChannelFile(fileId, name))
   handle('school:upload', (_event, taskId, conversationId) => uploadSchoolFile(taskId, conversationId))
   handle('school:choose-task-files', (_event, limit, paths) => chooseTaskFiles(limit, paths))
@@ -365,6 +441,8 @@ function registerIpc(): void {
   handle('app:get-overlay-snapshot', () => controller!.getOverlaySnapshot())
   handle('app:refresh', () => controller!.refresh())
   handle('message:page', (_event, request: MessagePageRequest) => controller!.getMessagePage(request))
+  handle('message:resolve-preview', (_event, scope, key, direction, memoId) =>
+    controller!.resolveMessagePreview(scope, key, direction, memoId))
   handle('message:check-delivery', () => controller!.checkDelivery())
   handle('message:sent-copies', (_event, scope, request) => controller!.sentCopies(scope, request))
   handle('message:archives', (_event, scope) => controller!.getMessageArchives(scope))
@@ -374,6 +452,7 @@ function registerIpc(): void {
   handle('config:save', async (_event, patch: Partial<AppConfig>) => {
     const previewWasEnabled = controller!.getConfig().notificationPreview
     const config = controller!.updateConfig(editableConfigPatch(patch))
+    mailWindows.updateAppearance(config.uiFontScale / 100, composeTitleBar())
     if (previewWasEnabled && !config.notificationPreview) closeSchoolNotices()
     if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.setOpacity(config.overlayOpacity / 100)
     if (!config.overlayEnabled && overlayWindow?.isVisible()) toggleOverlay(false)
@@ -393,6 +472,10 @@ function registerIpc(): void {
   handle('event:restore', (_event, path: string) => controller!.restoreCalendarEvent(path))
   handle('event:delete-forever', (_event, path: string) => controller!.deleteForever(path))
   handle('event:set-completed', (_event, path: string, done: boolean) => controller!.setCompleted(path, done))
+  handle('messenger:school-directory', async () => {
+    await schoolRequest('admin-cool-directory', {}, controller!.getConfig())
+    return controller!.readSchoolDirectory()
+  })
   handle('messenger:login', (_event, input: MessengerLoginInput) => controller!.loginCoolMessenger(input))
   handle('messenger:logout', () => controller!.logoutCoolMessenger())
   handle('survey:messages', () => controller!.getSurveyMessages())
@@ -405,12 +488,12 @@ function registerIpc(): void {
   handle('message:download-attachments', (_event, key: number, direction: MessageDirection, indices?: number[], destination?: 'default' | 'choose' | 'save-as') => {
     if (destination === 'save-as') {
       return controller!.downloadMessageAttachments(key, direction, indices, undefined, async defaultPath => {
-        const result = await dialog.showSaveDialog(mainWindow!, { title: '다른 이름으로 저장', defaultPath })
+        const result = await dialog.showSaveDialog(mailWindows.dialogOwner(mainWindow!), { title: '다른 이름으로 저장', defaultPath })
         return result.canceled ? undefined : result.filePath
       })
     }
     return controller!.downloadMessageAttachments(key, direction, indices, destination === 'default' ? undefined : async () => {
-      const selection = await dialog.showOpenDialog(mainWindow!, {
+      const selection = await dialog.showOpenDialog(mailWindows.dialogOwner(mainWindow!), {
         title: '쪽지 첨부파일을 저장할 폴더 선택', buttonLabel: '여기에 저장', properties: ['openDirectory', 'createDirectory']
       })
       return selection.canceled ? undefined : selection.filePaths[0]
@@ -424,7 +507,7 @@ function registerIpc(): void {
     if (!Number.isInteger(key) || key <= 0 || !['recv', 'send'].includes(direction)) throw new Error('쪽지를 찾을 수 없습니다.')
     return controller!.getMessageAttachmentPaths(key, direction)
   })
-  handle('message:mark-read', (_event, key: number) => controller!.markMessageRead(key))
+  handle('message:mark-read', (_event, key: number, scope?: string) => controller!.markMessageRead(key, scope))
   handle('message:print-preview', event => event.sender.printToPDF({ pageSize: 'A4', printBackground: true }))
   handle('message:printers', async event => (await event.sender.getPrintersAsync()).map(printer => ({
     name: printer.name, label: printer.displayName || printer.name
@@ -445,10 +528,18 @@ function registerIpc(): void {
       else reject(new Error('인쇄하지 못했습니다. 프린터 연결과 인쇄 설정을 확인해 주세요.'))
     })
   }))
+  handle('composer:prepare', (_event, enabled) => {
+    prepareEnabled = enabled === true
+    if (prepareEnabled) prepareComposeWindow()
+    else dropStandby()
+  })
   handle('composer:open', (_event, scope, request) => composers.open(scope, request))
   handle('composer:list', (_event, scope) => composers.list(scope))
   handle('composer:remove', (_event, scope, id) => composers.remove(scope, id))
-  handle('composer:load', event => composers.load(event.sender, original => controller!.getForwardSource(original)))
+  handle('composer:load', event => {
+    prepareComposeWindow()
+    return composers.load(event.sender, original => controller!.getForwardSource(original))
+  })
   handle('composer:save', (event, draft) => composers.save(event.sender, draft))
   handle('composer:close', event => composers.close(event.sender))
   handle('composer:pin', (event, value) => {
@@ -456,7 +547,7 @@ function registerIpc(): void {
     win.setAlwaysOnTop(value === true)
     return win.isAlwaysOnTop()
   })
-  handle('message:choose-assets', async (event, kind: 'image' | 'file', paths?: string[]) => {
+  handle('message:choose-assets', async (event, kind: 'image' | 'file', paths?: (string | Uint8Array)[]) => {
     const chosen = await chooseMessageAssets(BrowserWindow.fromWebContents(event.sender)!, kind, paths)
     return composers.has(event.sender) ? composers.stage(event.sender, chosen) : chosen
   })
@@ -469,6 +560,8 @@ function registerIpc(): void {
     return composers.has(event.sender) ? (await composers.stage(event.sender, [item]))[0] : item
   })
   handle('message:discard-assets', (_event, ids: string[]) => discardMessageAssets(ids))
+  handle('message:recipient-favorite', (_event, scope: string, key: number, favorite: boolean) =>
+    controller!.setRecipientFavorite(scope, key, favorite))
   handle('message:send', (event, input: SendMessageInput, id?: string) => {
     const report = uploadReporter(event.sender, id)
     const send = () => controller!.sendMessage(input, report)
@@ -494,10 +587,16 @@ function registerIpc(): void {
     if (!Number.isInteger(key) || key <= 0) throw new Error('일정 후보 메시지를 찾을 수 없습니다.')
     controller!.dismissAiEventSuggestion(key)
   })
-  handle('google:connect', () => controller!.connectGoogle())
+  handle('google:status', () => controller!.googleStatus())
+  handle('google:connect', (_, copyLocal) => controller!.connectGoogle(copyLocal === true))
+  handle('google:disconnect', () => controller!.disconnectGoogle())
+  handle('google:sources', (_, selected, scope) => controller!.googleSources(selected, scope))
+  handle('google:auto', (_, enabled) => controller!.googleAuto(enabled === true))
   handle('google:sync', () => controller!.syncGoogle())
   handle('overlay:show', (_event, visible: boolean) => toggleOverlay(Boolean(visible)))
   handle('window:show-main', () => showMainWindow())
+  handle('mail-window:prepare', (_event, kind) => mailWindows.prepare(kind))
+  handle('mail-window:control', (_event, id, action, motion) => mailWindows.control(id, action, motion))
   handle('shell:open', async (_event, target: string) => {
     if (typeof target !== 'string' || target.length > 4096) throw new Error('열 수 없는 대상입니다.')
     if (/^https?:\/\//i.test(target) || /^mailto:/i.test(target)) await shell.openExternal(target)
@@ -558,6 +657,7 @@ else if (singleInstance) app.whenReady().then(async () => {
 app.on('before-quit', event => {
   if (!quitting && composers.closeForQuit(() => app.quit())) { event.preventDefault(); return }
   quitting = true
+  dropStandby()
   badge.clear()
   controller?.dispose()
 })

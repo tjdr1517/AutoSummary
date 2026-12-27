@@ -5,7 +5,8 @@ import { schoolError } from './school-hooks'
 import { confirmAction } from './confirmation'
 import { Modal } from './components'
 import { WorkIcon } from './work-icons'
-import { schoolDays as days, periods, timetableStatus, schoolDate, shiftDate } from './timetable-clock'
+import { schoolDays as days, periods, timetableStatus, schoolDate, schoolWeekDates, schoolWeekLabel, shiftDate } from './timetable-clock'
+import { lessonColors, type WidgetDesign } from './home-layout'
 import './teacher-timetables.css'
 
 interface WeekGridProps {
@@ -17,16 +18,24 @@ interface WeekGridProps {
   onEdit?: (index: number, value: string) => void
   disabled?: boolean
   showPeriodTimes?: boolean
+  colors?: Map<string, string>
 }
-function WeekGrid({ slots, dates, annotations, today = timetableStatus(Date.now()).today, currentSlot, onEdit, disabled, showPeriodTimes }: WeekGridProps): React.JSX.Element {
-  return <div className="tt-scroll"><table className="tt-week" aria-label="월요일부터 금요일까지의 주간 시간표"><thead><tr><th scope="col">교시</th>{days.map((day, index) => <th scope="col" key={day} className={day === today ? 'tt-today' : ''}>{day}{dates && <small>{dates[index].slice(5)}</small>}{day === today && <small>오늘</small>}</th>)}</tr></thead>
+function WeekGrid({ slots, dates, annotations, today = timetableStatus(Date.now()).today, currentSlot, onEdit, disabled, showPeriodTimes, colors }: WeekGridProps): React.JSX.Element {
+  return <div className="tt-scroll"><table className="tt-week" aria-label="월요일부터 금요일까지의 주간 시간표">
+    <thead><tr><th scope="col">교시</th>{days.map((day, index) =>
+      <th scope="col" key={day} className={day === today ? 'tt-today' : ''} aria-current={day === today ? 'date' : undefined}>
+        {day}{dates && <small className="tt-date">{dates[index].slice(5).replace('-', '.')}</small>}
+        {day === today && <small className="tt-today-label">오늘</small>}
+      </th>)}</tr></thead>
     <tbody>{periods.map(([start],period) => <tr key={period}><th scope="row">{period+1}<small>교시</small>{showPeriodTimes && <time>{start}</time>}</th>{days.map((day,d) => {
       const index = d * 7 + period
       const annotation = annotations?.[index]
       const value = slots[index] || annotation?.before || '', [subject,...detail] = value.split('\n')
       if (onEdit) return <td key={day}><textarea aria-label={`${day}요일 ${period + 1}교시`}
         value={value} rows={2} maxLength={200} disabled={disabled} onChange={event => onEdit(index, event.target.value)}/></td>
-      return <td key={day} aria-current={index === currentSlot ? 'time' : undefined} className={[day === today ? 'tt-today' : '', annotation ? 'tt-adjusted' : '', annotation && !annotation.after ? 'tt-removed' : ''].join(' ')}>{annotation && <em>{annotation.label}</em>}{value ? <><b>{subject}</b>{detail.length > 0 && <small>{detail.join('\n')}</small>}</> : <span className="tt-free" aria-label="공강">·</span>}{annotation?.peer && <small>{annotation.peer}</small>}</td>
+      const color = colors?.get(subject.trim())
+      return <td key={day} data-subject={color ? subject.trim() : undefined} style={color ? { '--lesson': color } as React.CSSProperties : undefined}
+        aria-current={index === currentSlot ? 'time' : undefined} className={[day === today ? 'tt-today' : '', annotation ? 'tt-adjusted' : '', annotation && !annotation.after ? 'tt-removed' : ''].join(' ')}>{annotation && <em>{annotation.label}</em>}{value ? <><b>{subject}</b>{detail.length > 0 && <small className="tt-detail">{detail.join('\n')}</small>}</> : <span className="tt-free" aria-label="공강">·</span>}{annotation?.peer && <small>{annotation.peer}</small>}</td>
     })}</tr>)}</tbody></table></div>
 }
 
@@ -79,26 +88,61 @@ export function TimetableSettings({ name, enabled, onLinked, onClose }: {
   </div></Modal>
 }
 
-export function HomeTimetable({ slots, changesEnabled, online = true }: { online?:boolean; slots?: string[] | null; changesEnabled?: boolean }): React.JSX.Element | null {
-  return slots ? <LinkedTimetable slots={slots} changesEnabled={changesEnabled} online={online}/> : null
+export interface HomeTimetableProps {
+  slots?: string[] | null
+  online?: boolean
+  changesEnabled?: boolean
+  design?: WidgetDesign
+  title?: string
 }
 
-function LinkedTimetable({ slots, changesEnabled, online }: { online:boolean; slots: string[]; changesEnabled?: boolean }): React.JSX.Element {
+function tableColors(design: WidgetDesign | undefined, slots: string[], current: string[] = []) {
+  return design?.cells === 'blocks' || design?.cells === 'stripe'
+    ? lessonColors([...slots, ...current], design.subjects) : undefined
+}
+
+export function TimetableSample({ design, title }: Pick<HomeTimetableProps, 'design' | 'title'>) {
+  const slots = [
+    '국어', '', '문학', '', '독서', '', '', '화법', '독서', '', '국어', '', '문학', '',
+    '문학', '국어', '', '독서', '', '', '화법', '', '화법', '국어', '', '문학', '', '',
+    '독서', '', '화법', '문학', '', '국어', ''
+  ].map((name, index) => name && name + '\n' + (Math.floor(index / 7) + 1) + '반')
+  return <section className="hub-card tt-home home-tt-example">
+    {title && <h2 className="home-tt-title">{title}</h2>}
+    <p>예시 시간표 · 연결 후 내 수업으로 표시됩니다</p>
+    <WeekGrid showPeriodTimes slots={slots} colors={tableColors(design, slots)} today="수" currentSlot={15}/>
+  </section>
+}
+
+export function HomeTimetable({ slots, online = true, ...options }: HomeTimetableProps): React.JSX.Element | null {
+  return slots ? <LinkedTimetable slots={slots} online={online} {...options}/> : null
+}
+
+function LinkedTimetable({ slots, changesEnabled, online, design, title }: HomeTimetableProps & { online: boolean; slots: string[] }): React.JSX.Element {
   const [now, setNow] = useState(() => Date.now())
-  const [weekOffset, setWeekOffset] = useState(0)
-  const [week, setWeek] = useState<TimetableWeek | null>(null), [error, setError] = useState('')
+  const [offset, setOffset] = useState(0)
+  const navigate = changesEnabled && !design?.hideWeekNav
+  const weekOffset = navigate ? offset : 0
+  const previous = useRef<HTMLButtonElement>(null)
+  const [result, setResult] = useState<{ date: string; week: TimetableWeek | null; error: string }>()
   const date = shiftDate(schoolDate(), weekOffset * 7)
+  const response = changesEnabled && result?.date === date ? result : undefined
+  const week = response?.week
+  const error = response?.error
+  const loading = online && changesEnabled && !response
   useEffect(() => {
+    if (!changesEnabled) return
     let live = true
-    setWeek(null); setError('')
     async function refresh(): Promise<void> {
       try {
-        const result = await window.coolcalendar.school.request<TimetableWeek | null>('timetable-week', { date, offline: !online })
-        if (live) { setWeek(result); setError('') }
-      } catch (e) { if (live) setError(schoolError(e)) }
+        const week = await window.coolcalendar.school.request<TimetableWeek | null>('timetable-week', { date, offline: !online })
+        if (live) setResult({ date, week, error: '' })
+      } catch (e) {
+        if (live) setResult(last => ({ date, week: last?.date === date ? last.week : null, error: schoolError(e) }))
+      }
     }
-    if (changesEnabled) void refresh()
-    const timer = changesEnabled && online ? window.setInterval(() => void refresh(), 30000) : undefined
+    void refresh()
+    const timer = online ? window.setInterval(() => void refresh(), 30000) : undefined
     return () => { live = false; window.clearInterval(timer) }
   }, [changesEnabled, date, online])
   useEffect(() => {
@@ -120,20 +164,36 @@ function LinkedTimetable({ slots, changesEnabled, online }: { online:boolean; sl
   }, [])
   const displaySlots = week?.slots ?? slots
   const status = timetableStatus(now, displaySlots)
-  const showStatus = weekOffset === 0 && (!changesEnabled || !!week || !online || !!error)
-  const weekLabel = week ? `${week.dates[0].replaceAll('-', '.')} – ${week.dates[4].slice(5).replace('-', '.')}` : date.replaceAll('-', '.')
-  return <section className="hub-card tt-home" aria-label="내 시간표" aria-description={showStatus ? [status.label, status.detail].filter(Boolean).join(' · ') : undefined}>
-    {changesEnabled && <nav className="tt-home-weeks" aria-label="시간표 주 이동">
-      <div className="tt-week-switch">
-        <button aria-label="이전 주" onClick={() => setWeekOffset(value => value - 1)}><WorkIcon name="chevronLeft" size={16}/></button>
-        <span>{weekLabel}</span>
-        <button aria-label="다음 주" onClick={() => setWeekOffset(value => value + 1)}><WorkIcon name="chevronRight" size={16}/></button>
-      </div>
-      {weekOffset !== 0 && <button className="tt-week-reset" onClick={() => setWeekOffset(0)}>이번 주</button>}
+  const current = weekOffset === 0
+  const dates = week?.dates ?? (changesEnabled ? schoolWeekDates(date) : undefined)
+  const description = current && !loading ? [status.label, status.detail].filter(Boolean).join(' · ') : undefined
+  return <section className="hub-card tt-home" aria-label="내 시간표" aria-description={description}>
+    {navigate && <nav className="tt-home-weeks" aria-label="시간표 주 이동">
+      <button ref={previous} aria-label="이전 주" title="이전 주" onClick={() => setOffset(value => value - 1)}>
+        <WorkIcon name="chevronLeft" size={18}/>
+      </button>
+      <button aria-label="다음 주" title="다음 주" onClick={() => setOffset(value => value + 1)}>
+        <WorkIcon name="chevronRight" size={18}/>
+      </button>
     </nav>}
+    {(title || !current) && <div className="tt-home-heading">
+      {title && <h2 className="home-tt-title">{title}</h2>}
+      {!current && dates && <div className="tt-other-week">
+        <span aria-live="polite" aria-atomic="true">{schoolWeekLabel(dates)}</span>
+        <button className="tt-week-reset" onClick={event => {
+          if (!event.detail) previous.current?.focus({ preventScroll: true })
+          setOffset(0)
+        }}><WorkIcon name="restore" size={14}/>이번 주로</button>
+      </div>}
+    </div>}
     {error && <p role="alert">{error}</p>}
-    {online && changesEnabled && !week && !error ? <p role="status">시간표를 불러오는 중…</p> : <WeekGrid showPeriodTimes slots={displaySlots} dates={week?.dates} annotations={week?.annotations} today={weekOffset === 0 ? status.today : ''} currentSlot={weekOffset === 0 ? status.currentSlot : null}/>}
-    </section>
+    <div className="tt-home-grid" aria-busy={!!loading}>
+      {loading && <p role="status">시간표를 불러오는 중…</p>}
+      <WeekGrid showPeriodTimes colors={tableColors(design, slots, displaySlots)} slots={displaySlots}
+        dates={dates} annotations={week?.annotations} today={current ? status.today : ''}
+        currentSlot={current ? status.currentSlot : null}/>
+    </div>
+  </section>
 }
 
 interface ImportProps {
@@ -180,7 +240,11 @@ export function TimetableManager({ users, busy, onDirty, onSave }: ImportProps):
   const rows = draft?.rows || [], linked = rows.filter(r => active.some(u => u.id === r.userId)).length
   const linkedIds = new Set(rows.map(row => row.userId))
   const missing = active.filter(person => !linkedIds.has(person.id))
-  const reviewResults = missing.filter(person => [person.name, person.username, person.department].some(value => value?.includes(reviewQuery.trim())))
+  const reviewTerms = reviewQuery.toLowerCase().trim().split(/\s+/)
+  const reviewResults = missing.filter(person => {
+    const text = [person.name, person.username, person.department].join(' ').toLowerCase()
+    return reviewTerms.every(term => text.includes(term))
+  })
   const lastReviewPage = Math.max(0, Math.ceil(reviewResults.length / 8) - 1)
   const reviewIndex = Math.min(reviewPage, lastReviewPage)
   const available = rows.filter(row => !active.some(person => person.id === row.userId))
@@ -233,14 +297,15 @@ export function TimetableManager({ users, busy, onDirty, onSave }: ImportProps):
   return <section className="school-control-card tt-admin">
     <div className="school-control-card-title"><div><h4>주간 시간표 일괄 등록</h4><p>엑셀의 ‘교사’ 시트에서 월~금 1~7교시를 가져옵니다. 이름이 유일하게 일치하면 계정을 미리 선택합니다.</p></div>
     </div><div className="tt-file-actions">
-      <button className="button secondary" disabled={!saved || reading || busy || downloading} onClick={() => void choose()}>{reading ? '엑셀 읽는 중…' : '엑셀 선택'}</button>
+      <button className="button primary" disabled={!saved || reading || busy || downloading} onClick={() => void choose()}>{reading ? '엑셀 읽는 중…' : '엑셀 선택'}</button>
       <button className="button secondary" disabled={!saved?.rows.length || downloading || busy || reading} onClick={() => void download('registered')}>등록 시간표 다운로드</button>
       <button className="button secondary" disabled={!saved || downloading || busy || reading} onClick={() => void download('template')}>빈 양식 다운로드</button>
+      {draft && !!rows.length && <button className="button secondary" disabled={busy || reading || !available.length} onClick={autoMatch}>이름으로 일괄 매칭</button>}
     </div>
     {draft && <section className="tt-account-review">
-      <div className="tt-file-actions"><button className="button secondary" disabled={busy || reading || !available.length} onClick={autoMatch}>이름으로 일괄 매칭</button></div>
       <details onToggle={e => setReviewOpen(e.currentTarget.open)}><summary>시간표 미연결 계정 {missing.length}명</summary>
         {reviewOpen && <><input type="search" aria-label="미연결 계정 검색" placeholder="이름·아이디·부서 검색" value={reviewQuery} onChange={e => { setReviewQuery(e.target.value); setReviewPage(0) }}/>
+        {reviewQuery.trim() && <p role="status">검색 결과 {reviewResults.length}명</p>}
         {reviewResults.length ? <div className="school-control-table-wrap"><table className="school-control-table"><thead><tr><th>교직원</th><th>확인 사항</th><th>시간표 연결</th></tr></thead><tbody>{reviewResults.slice(reviewIndex * 8, reviewIndex * 8 + 8).map(person => {
           const name = person.name.normalize('NFC').trim()
           const matches = rows.filter(row => row.name.normalize('NFC').trim() === name)

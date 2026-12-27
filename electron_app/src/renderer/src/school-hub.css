@@ -300,6 +300,7 @@
 .channel-pending-files { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px 12px; }
 .channel-pending-file { display: flex; gap: 9px; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 8px; width: min(280px, 100%); background: var(--hub-purple-soft); }
 .channel-pending-file > button { border: 0; display: grid; place-items: center; width: 28px; height: 28px; background: transparent; color: var(--muted); border-radius: 4px; cursor: pointer; flex-shrink: 0; }
+.channel-pending-file > img { flex-shrink: 0; border-radius: 4px; object-fit: contain; background: var(--panel); }
 .channel-pending-file > button:hover { background: var(--line); }
 
 /* Channel discovery and threaded discussions. */
@@ -529,7 +530,7 @@
 .message-pin-label { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
 .channel-reply-link { margin-top: 5px; padding: 3px 0; }
 .channel-composer { position: relative; overflow: visible; border-radius: 8px; margin: 8px 22px 16px; container: channel-composer / inline-size; }
-.channel-composer textarea { min-height: 54px; max-height: 180px; resize: none; font-size: 14px; line-height: 1.6; padding: 11px 12px; overflow-y: auto; }
+.channel-composer textarea { field-sizing: content; min-height: 54px; max-height: 180px; resize: none; font-size: 14px; line-height: 1.6; padding: 11px 12px; overflow-y: auto; }
 .channel-composer footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 5px 8px 8px; }
 .channel-composer-tools, .composer-tool-group, .composer-send-controls { display: flex; align-items: center; gap: 4px; }
 .channel-composer-tools { flex-wrap: wrap; gap: 6px 8px; }
@@ -679,3 +680,25 @@
 
 .directory-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .directory-page > h1 { margin: 18px 18px 0; font-size: 22px; }
+.school-directory-toolbar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px; margin: 14px 18px 0;
+}
+.school-directory-toolbar h1 { margin: 0; font-size: 23px; line-height: 1.25; letter-spacing: -.035em; }
+.school-directory-offline { display: flex; margin: 12px 18px 0; }
+.school-directory-toolbar + .org-browser .org-toolbar { padding-block: 12px 16px; flex-flow: row wrap; align-items: center; gap: 10px; }
+.school-directory-toolbar + .org-browser .org-search { flex: 1 1 250px; max-width: 380px; min-width: 0; }
+.school-directory-switch {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px;
+  background: var(--surface-hover); border-radius: 8px;
+}
+.school-directory-switch button {
+  min-height: 30px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--muted-bright); font-size: 13px; white-space: nowrap;
+  cursor: pointer; transition-property: none;
+}
+.school-directory-switch button:hover { color: var(--text); }
+.school-directory-switch button[aria-pressed=true] {
+  background: var(--surface); border-color: var(--line); color: var(--hub-purple); font-weight: 650;
+}
+.school-directory-toolbar > .button { gap: 6px; min-height: 36px; padding-inline: 10px; font-size: 13px; }

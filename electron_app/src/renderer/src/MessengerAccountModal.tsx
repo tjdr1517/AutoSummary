@@ -35,12 +35,14 @@ export function MessengerAccountModal({ account, hasSavedPassword, initial, onCl
   }
 
   return <Modal title="쿨메신저 로그인" subtitle="젠투에서 사용하는 서버 주소와 계정으로 접속하세요." onClose={() => { if (!busy) onClose() }}>
-    <form className="form-stack messenger-account-form" onSubmit={(event) => void submit(event)} aria-busy={busy}>
-      <label><span>서버 주소</span><input value={host} onChange={(event) => setHost(event.target.value)} placeholder="젠투 로그인 화면의 서버 주소" required maxLength={253} autoCapitalize="none" spellCheck={false} disabled={busy} data-autofocus={!account?.host || undefined} /></label>
-      <label><span>아이디</span><input value={officeId} onChange={(event) => setOfficeId(event.target.value)} required maxLength={128} autoComplete="username" autoCapitalize="none" spellCheck={false} disabled={busy} data-autofocus={Boolean(account?.host && !account.officeId) || undefined} /></label>
-      <label><span>비밀번호</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required={!savedPassword} placeholder={savedPassword ? '저장된 비밀번호 사용' : undefined} maxLength={256} autoComplete="current-password" disabled={busy} data-autofocus={Boolean(account?.host && account.officeId) || undefined} /></label>
-      <label className="checkbox-row"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} disabled={busy} /><span>이 PC에서 로그인 상태 유지</span></label>
-      <label className="checkbox-row"><input type="checkbox" checked={rememberPassword || remember} disabled={busy || remember} onChange={event => setRememberPassword(event.target.checked)} /><span>이 PC에 비밀번호 저장</span></label>
+    <form className="form-stack messenger-account-form modal-form" onSubmit={(event) => void submit(event)} aria-busy={busy}>
+      <div className="modal-form-body">
+        <label><span>서버 주소</span><input value={host} onChange={(event) => setHost(event.target.value)} placeholder="젠투 로그인 화면의 서버 주소" required maxLength={253} autoCapitalize="none" spellCheck={false} disabled={busy} data-autofocus={!account?.host || undefined} /></label>
+        <label><span>아이디</span><input value={officeId} onChange={(event) => setOfficeId(event.target.value)} required maxLength={128} autoComplete="username" autoCapitalize="none" spellCheck={false} disabled={busy} data-autofocus={Boolean(account?.host && !account.officeId) || undefined} /></label>
+        <label><span>비밀번호</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required={!savedPassword} placeholder={savedPassword ? '저장된 비밀번호 사용' : undefined} maxLength={256} autoComplete="current-password" disabled={busy} data-autofocus={Boolean(account?.host && account.officeId) || undefined} /></label>
+        <label className="checkbox-row"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} disabled={busy} /><span>이 PC에서 로그인 상태 유지</span></label>
+        <label className="checkbox-row"><input type="checkbox" checked={rememberPassword || remember} disabled={busy || remember} onChange={event => setRememberPassword(event.target.checked)} /><span>이 PC에 비밀번호 저장</span></label>
+      </div>
       {error && <div className="inline-alert error-alert" role="alert">{error}</div>}
       <footer className="modal-actions">
         <button type="button" className="button secondary" onClick={onClose} disabled={busy}>{initial ? '나중에' : '취소'}</button>

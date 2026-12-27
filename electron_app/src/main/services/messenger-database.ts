@@ -4,16 +4,19 @@ import type { checkDelivery, logDelivery } from './messenger-diagnostics'
 import type { SentCopyRequest, SentCopyResult } from '../../shared/types'
 
 export interface MessengerQueries {
+  inboxCheckpoint: (path: string, through?: number) => number | undefined
   checkDelivery: typeof checkDelivery
   logDelivery: typeof logDelivery
   replayDelivery: (path: string) => boolean
   readReceiptRow: typeof queries.readReceiptRow
+  deferRead: typeof queries.deferRead
+  deferredReads: typeof queries.deferredReads
   readMember: typeof queries.readMember
   syncMessengerMembers: typeof queries.syncMessengerMembers
   readOutgoingRow: typeof queries.readOutgoingRow
   saveOutgoingReceipt: typeof queries.saveOutgoingReceipt
   saveIncomingMemos: typeof queries.saveIncomingMemos
-  setLocallyRead: typeof queries.setLocallyRead
+  setLocallyRead: (...args: Parameters<typeof queries.setLocallyRead>) => boolean | void
   reserveOutgoingMessage: typeof queries.reserveOutgoingMessage
   deleteReservedOutgoingMessage: (path: string, key: number, token?: string) => boolean
   setOutgoingMemoId: (path: string, key: number, memoId: number, token?: string) => boolean

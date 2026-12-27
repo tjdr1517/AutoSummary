@@ -12,8 +12,8 @@ async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'school-admin-test-')), path = join(root, 'school.sqlite'), db = openStore(path)
   await initializeAdmin(db, 'admin', 'initial-password')
   const server = createSchoolServer({ db }); server.listen(0, '127.0.0.1'); await once(server, 'listening')
-  async function api(path, token, input, method = input ? 'POST' : 'GET') {
-    const response = await testRequest(`http://127.0.0.1:${server.address().port}${path}`, { method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(input ? { 'Content-Type': 'application/json' } : {}) }, body: input ? JSON.stringify(input) : undefined })
+  async function api(path, token, input, method = input ? 'POST' : 'GET', headers = {}) {
+    const response = await testRequest(`http://127.0.0.1:${server.address().port}${path}`, { method, headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(input ? { 'Content-Type': 'application/json' } : {}) }, body: input ? JSON.stringify(input) : undefined })
     return { status: response.status, data: await response.json() }
   }
   const admin = (await api('/api/login', null, { username: 'admin', password: 'initial-password' })).data
@@ -29,6 +29,186 @@ async function fixture(t) {
   t.after(async () => { await new Promise(resolve => { server.close(resolve); server.closeAllConnections() }); db.close(); rmSync(root, { recursive: true, force: true }) })
   return { root, path, db, api, admin, person, settings, update, items }
 }
+
+test('교무.zip 버전은 인증된 계정별로 갱신하며 관리자에게만 공개한다', async t => {
+  const f = await fixture(t), member = await f.person('teacher')
+  const overview = async () => (await f.api('/api/admin/overview', f.admin.token)).data.clientVersions
+  const headers = (version, key = 'a') => ({ 'X-Gyomu-Version': version, 'X-Gyomu-Profile': key.repeat(64) })
+  const report = async (version, key) => f.api('/api/snapshot', member.token, null, 'GET', headers(version,key))
+  assert.deepEqual(await overview(), { supported: true, reports: [] })
+  const credentials = { username: 'teacher', password: 'changed-password' }
+  assert.equal((await f.api('/api/login', null, { ...credentials, password: 'wrong' }, 'POST', headers('1.3.9'))).status, 401)
+  assert.equal((await report('bogus')).status, 200)
+  assert.equal((await report('1.2.3', 'z')).status, 200)
+  assert.equal((await overview()).reports.length, 0)
+  const login = await f.api('/api/login', null, credentials, 'POST', headers('1.3.9'))
+  assert.equal(login.status, 200)
+  assert.equal((await overview()).reports[0].status, 'unpublished')
+  f.db.exec("CREATE TABLE app_releases(version TEXT,published TEXT); INSERT INTO app_releases VALUES ('1.3.17','2026-12-16'),('1.3.18',NULL)")
+  assert.equal((await overview()).reports[0].status, 'outdated')
+  const snapshot = await report('1.3.17')
+  assert.equal(snapshot.data.clientVersions, undefined)
+  assert.equal((await f.api('/api/admin/overview', member.token)).status, 403)
+  assert.equal((await overview()).reports.length, 1)
+  await report('1.3.16','b')
+  await report('1.3.17-dev','c')
+  await report('1.3.18','d')
+  const { published, reports } = await overview()
+  assert.equal(published,'1.3.17')
+  assert.deepEqual(reports.map(r => r.status).sort(), ['current','development','newer','outdated'])
+  for (const item of reports) {
+    assert.equal(item.userId, member.user.id)
+    assert.ok(item.seenAt > 0)
+    assert.deepEqual(Object.keys(item).sort(), ['seenAt','status','userId','version'])
+  }
+  await f.api('/api/logout', member.token, {})
+  assert.deepEqual((await overview()).reports, reports)
+  assert.equal((await report('1.3.10')).status, 401)
+  const reopened = openStore(f.path)
+  try { assert.equal(reopened.prepare('SELECT COUNT(*) AS n FROM client_versions').get().n,4) }
+  finally { reopened.close() }
+})
+
+test('학교 조직도는 관리자만 부서를 이동하고 겸임 그룹을 관리하며 충돌과 부분 저장을 막는다', async t => {
+  const f = await fixture(t), person = await f.person('teacher'), id = person.user.id
+  const url = '/api/admin/organization'
+  const roster = async () => (await f.api(url, f.admin.token)).data
+  const save = (version, units) => f.api(url, f.admin.token, { version, units })
+  const before = (await f.api('/api/snapshot', person.token)).data
+  const initial = await roster()
+  assert.equal((await f.api(url, person.token)).status, 403)
+  assert.equal((await f.api(url, person.token, initial)).status, 403)
+  const units = initial.units.map(u => u.name === '교무부' ? { ...u, name: '교육연구부' } : u)
+  units.push({ kind: 'department', name: '빈 부서', userIds: [] })
+  units.push({ kind: 'group', name: '안전위원회', userIds: [id, f.admin.user.id] })
+  assert.equal((await save(initial.version, [...units, { kind: 'department', name: '중복 소속', userIds: [id] }])).status, 400)
+  assert.equal((await save(initial.version, [...units, { kind: 'group', name: '알 수 없음', userIds: [randomUUID()] }])).status, 400)
+  assert.equal((await save(initial.version, [...units, units.at(-1)])).status, 400)
+  assert.deepEqual(await roster(), initial)
+  const saved = await save(initial.version, units)
+  assert.equal(saved.status, 200)
+  assert.deepEqual((await roster()).units, units)
+  assert.equal((await save(initial.version, initial.units)).status, 409)
+  const after = (await f.api('/api/snapshot?sinceDirectory=' + before.directoryRevision, person.token)).data
+  assert.equal(after.directoryUnchanged, false)
+  assert.equal(after.user.department, '교육연구부')
+  assert.ok(after.user.profile.version > before.user.profile.version)
+  assert.deepEqual(after.organization.groups, [{ name: '안전위원회', userIds: [id, f.admin.user.id] }])
+  assert.ok((await f.items('audit')).some(item => item.action === '학교 조직도 변경'))
+  f.db.prepare("UPDATE users SET department='안전위원회' WHERE id=?").run(f.admin.user.id)
+  assert.equal((await save(saved.data.version, units)).status, 409)
+  assert.equal((await f.api('/api/snapshot', person.token)).data.organization.groups[0].name, '안전위원회 (학교 그룹)')
+  f.db.prepare('UPDATE users SET active=0 WHERE id=?').run(id)
+  assert.deepEqual((await f.api('/api/snapshot', f.admin.token)).data.organization.groups[0].userIds, [f.admin.user.id])
+  const latest = await roster()
+  assert.equal((await save(latest.version, latest.units.filter(u => u.kind === 'department' && u.name !== '교육연구부'))).status, 200)
+  assert.equal((await roster()).users.find(u => u.id === id).department, '')
+  assert.deepEqual((await f.api('/api/snapshot', f.admin.token)).data.organization.groups, [])
+})
+
+test('학교 쪽지 참조는 직접 수신과 구분해 한 번씩 전달하고 읽음 정보는 발신자에게만 공유한다', async t => {
+  const f = await fixture(t), sender = await f.person('sender'), to = await f.person('direct'), cc = await f.person('copy')
+  await f.api('/api/admin/settings', f.admin.token, { ...await f.settings(), noteMode:'school' })
+  const payload = {id:randomUUID(),title:'참조 테스트',message:'회의',recipients:[to.user.id],ccRecipients:[cc.user.id,cc.user.id],files:[{name:'a.txt',data:'YWJj'}]}
+  const post = input => f.api('/api/notes',sender.token,input)
+  for (const invalid of [[sender.user.id],[to.user.id],[randomUUID()], 'invalid']) {
+    assert.equal((await post({...payload,ccRecipients:invalid})).status,400)
+  }
+  assert.equal((await post({...payload,recipients:[]})).status,400)
+  assert.equal((await post(payload)).status,200)
+  assert.equal((await post(payload)).status,200)
+  assert.equal((await post({...payload,ccRecipients:[]})).status,409)
+  const path = '/api/notes/' + payload.id
+  assert.equal((await f.api(path,f.admin.token)).status,404)
+  assert.equal((await f.api(path+'/read',to.token,{})).status,200)
+  const copy = (await f.api(path,cc.token)).data
+  assert.deepEqual(copy.addresses,[{name:'direct',cc:0},{name:'copy',cc:1}])
+  assert.equal(copy.recipients.length,1)
+  assert.equal(copy.recipients[0].cc,1)
+  assert.equal(copy.files[0].size,3)
+  assert.equal((await f.api('/api/notes',cc.token)).data.rows.length,1)
+  assert.equal((await f.api('/api/snapshot',cc.token)).data.schoolNotes.unread,1)
+  assert.equal((await f.api(path+'/read',cc.token,{})).status,200)
+  const sent = (await f.api(path,sender.token)).data
+  assert.equal(sent.recipients.length,2)
+  assert.ok(sent.recipients.every(r=>r.readAt))
+})
+
+test('학교 자체 쪽지는 발신자와 수신자만 조회하고 전환 후에도 기록과 첨부를 보존한다', async t => {
+  const f = await fixture(t), sender = await f.person('sender'), receiver = await f.person('receiver')
+  const settings = async noteMode => f.api('/api/admin/settings', f.admin.token, { ...await f.settings(), noteMode })
+  const post = input => f.api('/api/notes',sender.token,input)
+  const payload = { id:randomUUID(),title:'주간 회의',message:'안녕하세요',recipients:[receiver.user.id], files:[{name:'a.txt',data:'YWJj'}] }
+  assert.equal((await post(payload)).status,409)
+  assert.equal((await settings('school')).status,200)
+  assert.equal((await post({...payload,recipients:[receiver.user.id,randomUUID()]})).status,400)
+  assert.equal((await post(payload)).status,200)
+  assert.equal((await post(payload)).status,200)
+  assert.equal((await post({...payload,title:'다른 제목'})).status,409)
+  const path = '/api/notes/' + payload.id
+  assert.equal((await f.api(path,f.admin.token)).status,404)
+  const note = (await f.api(path,receiver.token)).data
+  assert.equal(note.senderName,'sender')
+  assert.equal(note.files[0].size,3)
+  assert.equal((await f.api('/api/notes/' + note.files[0].id + '/file',f.admin.token)).status,404)
+  assert.equal((await f.api('/api/notes?box=sent&q=receiver',sender.token)).data.rows.length,1)
+  assert.equal((await f.api('/api/notes',receiver.token)).data.rows.length,1)
+  assert.equal((await f.api('/api/snapshot',receiver.token)).data.schoolNotes.unread,1)
+  assert.equal((await f.api(path+'/read',sender.token,{})).status,404)
+  assert.equal((await f.api(path+'/read',receiver.token,{})).status,200)
+  assert.ok((await f.api(path,sender.token)).data.recipients[0].readAt)
+  assert.equal((await f.api('/api/snapshot',receiver.token)).data.schoolNotes.unread,0)
+  assert.equal((await settings('cool')).status,200)
+  assert.equal((await post({...payload,id:randomUUID()})).status,409)
+  assert.equal((await f.api(path,sender.token)).data.message,'안녕하세요')
+})
+
+test('쿨메신저 조직도와 계정 매칭은 관리자 전용이며 중복, 다른 서버, 동시 편집과 부분 저장을 막는다', async t => {
+  const f = await fixture(t), member = await f.person('teacher')
+  const path = '/api/admin/cool-directory'
+  const api = input => f.api(path, f.admin.token, input)
+  for (const body of [undefined, {}]) assert.equal((await f.api(path, member.token, body)).status, 403)
+  const initial = (await api()).data
+  const row = { key: 1, name: 'teacher', displayName: 'teacher 부장', userId: member.user.id, excluded: false, missing: false }
+  const other = { ...row, key: 2, name: '전입', displayName: '', userId: null }
+  const groups = [{ key: 0, name: '전체', memberKeys: [1,2] }, { key: 2, name: '연구부', memberKeys: [1], published: true }]
+  const input = { revision: 0, usersVersion: initial.usersVersion, source: 'test.local', groups, contacts: [row, other], accounts: [], departments: [] }
+  for (const invalid of [
+    { contacts: [] }, { contacts: [row,row] }, { contacts: [row,{ ...other,userId:row.userId }] },
+    { groups: [{...groups[0],memberKeys:[9]}] }, { contacts: [{ ...row,userId:randomUUID() },other] },
+    { contacts: [{ ...row,excluded:true },other] }, { departments: [{key:2,groupKey:2}] }
+  ]) assert.equal((await api({ ...input,...invalid })).status, 400)
+  assert.equal((await api()).data.revision, 0)
+  const result = await api({ ...input, accounts: [{ key: 2, username: 'newuser', password: 'temporary-test-pass' }],
+    departments: [{key:1,groupKey:2}] })
+  assert.equal(result.status, 200)
+  assert.deepEqual(result.data.groups, groups)
+  const publicSnapshot = (await f.api('/api/snapshot', member.token)).data
+  assert.deepEqual(publicSnapshot.organization.groups, [{ name: '연구부', userIds: [row.userId] }])
+  // A department move must not leave a former member inside the same-named recipient list.
+  f.db.prepare("UPDATE users SET department='연구부' WHERE id=?").run(f.admin.user.id)
+  const separate = (await f.api('/api/snapshot', member.token)).data.organization.groups
+  assert.deepEqual(separate, [{ name: '연구부 (쿨메신저)', userIds: [row.userId] }])
+  f.db.prepare("UPDATE users SET department='관리' WHERE id=?").run(f.admin.user.id)
+  assert.equal(JSON.stringify(publicSnapshot).includes('test.local'),false)
+  assert.equal(result.data.users.find(u => u.id === row.userId).department,'연구부')
+  assert.equal(result.data.users.find(u => u.username === 'newuser').id, result.data.contacts[1].userId)
+  assert.equal(JSON.stringify(result.data).includes('temporary-test-pass'), false)
+  assert.equal(f.db.prepare("SELECT must_change FROM users WHERE username='newuser'").get().must_change, 1)
+  assert.equal((await api(input)).status, 409)
+  const next = { ...result.data, accounts: [], departments: [] }
+  assert.equal((await api({ ...next, source: 'other.local' })).status, 409)
+  assert.equal((await api({ ...next, contacts: [row], groups: [] })).status, 400)
+  const removed = await api({ ...next, groups: [], contacts: [row, { ...next.contacts[1], missing: true }] })
+  assert.equal(removed.status, 200)
+  assert.equal(removed.data.contacts[1].userId, next.contacts[1].userId)
+  assert.equal(removed.data.users.find(u => u.username === 'newuser').active, true)
+  await f.person('changed')
+  assert.equal((await api({ ...next, revision: 2 })).status, 409)
+  const reopened = openStore(f.path)
+  try { assert.equal(reopened.prepare('SELECT COUNT(*) AS n FROM cool_members').get().n, 2) } finally { reopened.close() }
+  assert.ok((await f.items('audit')).some(r => JSON.stringify(r).includes('쿨메신저 조직도')))
+})
 
 test('학교 설정은 관리자만 저장하며 서버 정책·세션 기간·동시 수정 검증에 적용된다', async t => {
   const f = await fixture(t), member = await f.person('teacher')
@@ -146,8 +326,10 @@ test('관리 목록의 상세 필터·정렬·검색·페이지 합계와 읽을
   assert.equal((await query({ kind: 'announcements', filter: 'published' })).total, 2)
   const pending = (await query({ kind: 'announcements', filter: 'unconfirmed' })).total
   assert.ok(pending > 0)
+  assert.equal((await f.api('/api/admin/overview', f.admin.token)).data.counts.unconfirmedAnnouncements, pending)
   f.db.prepare('UPDATE announcement_recipients SET acknowledged_at=?').run(new Date().toISOString())
   assert.equal((await query({ kind: 'announcements', filter: 'unconfirmed' })).total, 0)
+  assert.equal((await f.api('/api/admin/overview', f.admin.token)).data.counts.unconfirmedAnnouncements, 0)
   for (let i = 0; i < 53; i++) {
     const id = randomUUID()
     f.db.prepare('INSERT INTO channels VALUES (?,?,?,?,?,?)').run(id, f.admin.user.id, '필터 채널 ' + String(i).padStart(2, '0'), '', 'private', new Date().toISOString())
@@ -165,6 +347,7 @@ test('관리 목록의 상세 필터·정렬·검색·페이지 합계와 읽을
   assert.equal((await query({ kind: 'channels', q: '%' })).total, 0, '검색 와일드카드를 문자로 취급한다')
   for (const params of [{ kind: 'tasks', filter: 'private' }, { kind: 'channels', sort: 'deadline' }, { kind: 'tasks', sort: 'title; DROP TABLE tasks' }]) assert.equal((await f.api('/api/admin/items?' + new URLSearchParams(params), f.admin.token)).status, 400)
   const overview = (await f.api('/api/admin/overview', f.admin.token)).data
+  assert.ok(overview.recentAudit.some(row => row.targetLabel === '가독성 점검 채널'))
   assert.equal(overview.loginSessions.find(row => row.userId === member.user.id).count, 1)
   assert.ok(!JSON.stringify(overview).includes(member.token))
   await f.api('/api/admin/sessions', f.admin.token, { userId: member.user.id })

@@ -8,7 +8,9 @@ export class InboxAlerts {
   private notice?: DesktopNotice
   constructor(private highKey?: number) {}
 
-  update(messages: Message[], config: AppConfig, openInbox: () => void, unreadCount = messages.filter(message => message.direction === 'recv' && message.unread && !message.recalled).length, onNew?: (count: number) => void): void {
+  get lastKey(): number | undefined { return this.highKey }
+
+  update(messages: Message[], config: AppConfig, openInbox: (key?: number) => void, unreadCount = messages.filter(message => message.direction === 'recv' && message.unread && !message.recalled).length, onNew?: (count: number) => void): void {
     const previous = this.highKey
     const seen = new Set<string>()
     const fresh: Message[] = []
@@ -21,7 +23,7 @@ export class InboxAlerts {
       this.highKey = Math.max(this.highKey ?? 0, message.key)
     }
     this.highKey ??= 0
-    this.seen = seen
+    if (seen.size) this.seen = seen
     const minutes = config.memoNotifications ? config.memoReminderMinutes : 0
     const now = Date.now()
     const remind = !!minutes && unreadCount > 0 && this.unreadSince > 0 && now - this.unreadSince >= minutes * 60000 && !fresh.length
@@ -38,7 +40,8 @@ export class InboxAlerts {
       body: remind ? `받은 쪽지함에 읽지 않은 쪽지가 ${unreadCount}건 있습니다.` : fresh.length > 1 ? '새 쪽지가 여러 건 도착했습니다.' : preview ? (latest.title || latest.body || '새 쪽지가 도착했습니다.').slice(0, 180) : '새 쪽지가 도착했습니다.'
     }, config)
     this.notice = notice
-    notice.once('click', () => { if (this.notice === notice) openInbox() })
+    const target = fresh.length === 1 ? latest.key : undefined
+    notice.once('click', () => { if (this.notice === notice) openInbox(target) })
     notice.once('close', () => { if (this.notice === notice) this.notice = undefined })
     notice.show()
   }

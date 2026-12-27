@@ -13,7 +13,7 @@ const compiled = await build({
   bundle: true, write: false, platform: 'node', format: 'esm',
   plugins: [{ name: 'isolated-calendar-config', setup(build) {
     build.onResolve({ filter: /^\.\/config$/ }, () => ({ path: 'config', namespace: 'test' }))
-    build.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `import {join} from 'node:path'; export const dataPath = name => join(globalThis.eventReaderTestRoot, name);` }))
+    build.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `import {join} from 'node:path'; export const dataPath = (...parts) => join(globalThis.eventReaderTestRoot, ...parts);` }))
   } }]
 })
 const { EventReader, saveEvent, setEventCompleted } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`)
@@ -45,10 +45,14 @@ test('Google 일정 동기화는 UID가 중복되어도 폴더를 일정마다 �
   globalThis.eventReaderTestRoot = profile
   const stubs = {
     electron: 'export const shell = {}',
-    './config': 'import {join} from "node:path"; export const dataPath = name => join(globalThis.eventReaderTestRoot, name)',
+    './config': 'import {join} from "node:path"; export const dataPath = (...parts) => join(globalThis.eventReaderTestRoot, ...parts)',
     './google-tokens': 'export const readGoogleTokens = () => ({refresh_token: "test-token"}); export const writeGoogleTokens = () => {}',
+    './oauth-loopback': 'export const authorizeLoopback = async ({ exchange }) => exchange("http://127.0.0.1", "fixture", "verifier")',
     'google-auth-library': 'export const CodeChallengeMethod = {}',
-    googleapis: `class OAuth2 { setCredentials(credentials) { this.credentials = credentials }; on() {} }
+    googleapis: `class OAuth2 {
+      async getToken() { return { tokens: {id_token:'fixture', refresh_token:'fixture', scope:globalThis.testScope} } }
+      async verifyIdToken() { return { getPayload: () => ({sub:'teacher-a', email_verified:true, email:'teacher@example.com'}) } }
+      setCredentials(credentials) { this.credentials = credentials }; on() {} }
       export const google = {auth: {OAuth2}, calendar: () => ({events: {list: () => { throw Error("UID 준비 완료") }}})}`,
     'node:fs': `export * from "node:fs"; import {readdirSync as readDir} from "node:fs";
       export function readdirSync(...args) { globalThis.googleUidSyncScans++; return readDir(...args) }`
@@ -63,11 +67,39 @@ test('Google 일정 동기화는 UID가 중복되어도 폴더를 일정마다 �
       context.onLoad({ filter: /.*/, namespace: 'calendar-test' }, args => ({ contents: stubs[args.path] }))
     } }]
   })
-  const { syncGoogle } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`)
+  const { syncGoogle, prepareGoogleFolder, googleStatus, connectGoogle, moveSyncMappingToTrash } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`)
   const dir = join(profile, 'events')
   const input = { date: '2030-01-02', description: '', allDay: true, timeText: '' }
   const original = saveEvent(dir, { ...input, title: '00 원본' })
   const originalText = await readFile(original.filePath, 'utf8')
+  const first = await prepareGoogleFolder('teacher-a', dir)
+  const second = await prepareGoogleFolder('teacher-b')
+  assert.notEqual(first, second)
+  const { readdir } = await import('node:fs/promises')
+  assert.equal((await readdir(first)).length, 1)
+  assert.equal(await prepareGoogleFolder('teacher-b', dir), second)
+  assert.deepEqual(await readdir(second), [])
+  assert.equal(googleStatus({ googleCalendarEnabled: false }).connected, false)
+  await assert.rejects(syncGoogle({ googleCalendarEnabled: true, googleLocalDir: dir }, second), /폴더가 변경/)
+  const client = { eventDir: dir, googleOauthClientId: 'fixture', googleOauthClientSecret: 'fixture' }
+  globalThis.testScope = 'email'
+  await assert.rejects(connectGoogle(client, false), /권한/)
+  globalThis.testScope = 'https://www.googleapis.com/auth/calendar.events'
+  const linked = await connectGoogle(client, false)
+  assert.equal(linked.eventDir, first)
+  assert.equal(linked.googleLocalDir, dir)
+  assert.equal(linked.googleCalendarId, 'primary')
+  delete globalThis.testScope
+  const targetA = 'a'.repeat(64), targetB = 'b'.repeat(64)
+  const storePath = target => join(profile, 'google_sync_store_' + target + '.json')
+  await writeFile(join(profile, 'google_sync_target.json'), JSON.stringify({ target: targetA, targets: [targetA, targetB] }))
+  const old = join(first, 'example.ics'), trash = join(first, '.coolcalendar-trash', 'example.ics')
+  for (const [target, eventDir] of [[targetA, first], [targetB, second]]) {
+    await writeFile(storePath(target), JSON.stringify({ target, version: 2, eventDir, map: { [old]: 'remote' }, state: {} }))
+  }
+  moveSyncMappingToTrash(old, trash)
+  assert.equal(JSON.parse(await readFile(storePath(targetA))).state.tombstones[trash], 'remote')
+  assert.equal(JSON.parse(await readFile(storePath(targetB))).state.tombstones, undefined)
   const duplicate = join(dir, '2030-01-02-90-copy.ics')
   const missing = join(dir, '2030-01-02-91-missing.ics')
   await writeFile(duplicate, originalText.replace('SUMMARY:00 원본', 'SUMMARY:90 사본'))

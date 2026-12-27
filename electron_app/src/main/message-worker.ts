@@ -1,7 +1,8 @@
 import { parentPort } from 'node:worker_threads'
-import { readInboxHighKey, readMessageCounts, readMessagePage, readRecentMessages, readReceivedMessagesAfter, readMessageRichContent, readSurveyMessages, resolveMessageAttachmentPaths } from './services/messages'
+import { readMailboxUpdate } from './services/messages'
+import { backupPage, backupCounts, readInboxHighKey, readMessageCounts, readMessagePage, readRecentMessages, readReceivedMessagesAfter, readMessageRichContent, readSurveyMessages, resolveMessageAttachmentPaths } from './services/messages'
 
-const queries = { inboxHighKey: readInboxHighKey, recent: readRecentMessages, page: readMessagePage, counts: readMessageCounts, after: readReceivedMessagesAfter, rich: readMessageRichContent, surveys: readSurveyMessages, attachmentPaths: resolveMessageAttachmentPaths }
+const queries = { update: readMailboxUpdate, backupPage, backupCounts, inboxHighKey: readInboxHighKey, recent: readRecentMessages, page: readMessagePage, counts: readMessageCounts, after: readReceivedMessagesAfter, rich: readMessageRichContent, surveys: readSurveyMessages, attachmentPaths: resolveMessageAttachmentPaths }
 parentPort?.on('message', ({id,operation,args}) => {
   if (operation === 'close') { process.exit(0); return }
   try {

@@ -18,14 +18,14 @@ export type CopyChange = Reservation
   | { kind: 'recall'; memoId: number }
 
 export function sentReservation(token: string, key: number, args: Parameters<typeof reserveOutgoingMessage>): Reservation {
-  const [, recipients, title, body, compressed, sentAt, attachment, scheduledFor] = args
+  const [, recipients, title, body, compressed, sentAt, attachment, scheduledFor, ccKeys] = args
   const files = parseMessageAttachments(attachment?.filePath ?? '').map(({ name, size }, i) => ({
     name, size, sha256: attachment?.sources?.[i]?.sha256
   }))
   return {
     kind: 'reserve', token, key, title, body, compressed, sentAt, scheduledFor: scheduledFor ?? '',
     session: attachment?.sessionId ?? '', files,
-    members: recipients.map(m => ({ key: m.K_MemberID, name: m.MemberName || m.MemberID }))
+    members: recipients.map(m => ({ key: m.K_MemberID, name: (ccKeys?.includes(m.K_MemberID) ? '참조 · ' : '') + (m.MemberName || m.MemberID) }))
   }
 }
 

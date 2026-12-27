@@ -8,7 +8,10 @@ export function photoWidth(value: unknown): number | undefined {
 }
 
 export function escapeMessageText(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+  // Gentoo pairs literal apostrophes when storing the HTML and deriving the
+  // inbox preview. An HTML entity (&#39;) instead can leave a notification
+  // without a stored memo. Use only for text and double-quoted attributes.
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 export function messageImageIds(node: RichNode): string[] {
   return node.type === 'image' || node.type === 'emoticon' ? [String(node.attrs?.fileId || '')] : (node.content || []).flatMap(messageImageIds)

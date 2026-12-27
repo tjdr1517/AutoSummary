@@ -47,6 +47,8 @@ function defaultConfig(): AppConfig {
     uiFontFamily: 'coolcalendar',
     uiFontScale: 110,
     messageDensity: 'comfortable',
+    mailWindowMode: 'integrated',
+    popupReaderMode: 'window',
     memoNotifications: true,
     memoReminderMinutes: 5,
     ...normalizeNotificationStyle(),
@@ -72,14 +74,14 @@ function defaultConfig(): AppConfig {
   }
 }
 
-function asBounds(value: unknown): WindowBounds | undefined {
+function asBounds(value: unknown, minWidth = 480): WindowBounds | undefined {
   if (!value || typeof value !== 'object') return undefined
   const item = value as Partial<WindowBounds>
   if (!Number.isFinite(item.width) || !Number.isFinite(item.height)) return undefined
   return {
     x: Number.isFinite(item.x) ? Number(item.x) : undefined,
     y: Number.isFinite(item.y) ? Number(item.y) : undefined,
-    width: Math.max(480, Number(item.width)),
+    width: Math.max(minWidth, Number(item.width)),
     height: Math.max(320, Number(item.height))
   }
 }
@@ -109,6 +111,10 @@ function normalize(raw: Partial<AppConfig>): AppConfig {
     ...clean,
     dbPath: requestedDbPath && existsSync(requestedDbPath) ? requestedDbPath : defaults.dbPath,
     mainBounds: asBounds(clean.mainBounds),
+    inboxBounds: asBounds(clean.inboxBounds, 360),
+    readerBounds: asBounds(clean.readerBounds, 420),
+    mailWindowMode: clean.mailWindowMode === 'popup' ? 'popup' : 'integrated',
+    popupReaderMode: clean.popupReaderMode === 'right' ? 'right' : 'window',
     overlayBounds: asBounds(clean.overlayBounds),
     uiTheme: clean.uiTheme === 'dark' ? 'dark' : 'light',
     uiFontFamily: ['coolcalendar', 'malgun', 'system'].includes(String(clean.uiFontFamily))

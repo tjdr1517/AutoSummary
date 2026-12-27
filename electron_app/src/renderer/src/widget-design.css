@@ -1,0 +1,158 @@
+/* Widget controls */
+.home-controls:has(.home-options-head) { gap: 17px; }
+.home-options-head { gap: 2px; }
+.home-options-head strong { white-space: nowrap; letter-spacing: -.04em; }
+.home-inspector .home-options-head button { color: var(--studio-quiet); padding: 5px 3px; }
+.home-inspector .home-options-head .home-reset-design { font-size: 11px; gap: 3px; white-space: nowrap; flex-shrink: 0; }
+.home-option-section {
+  color: var(--studio-quiet); font-size: 12px; font-weight: 600; padding-top: 17px;
+  margin-top: 4px; border-top: 1px solid var(--studio-line);
+}
+.home-table-styles, .home-finishes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.home-inspector :is(.home-table-styles, .home-finishes) button {
+  padding: 4px; flex-direction: column; gap: 6px; font-size: 11px; font-weight: 500;
+}
+.home-inspector .home-table-styles button[aria-pressed=true] { border-color: var(--studio); }
+.home-table-styles span, .home-finishes span {
+  width: 100%; height: 40px; display: grid; border-radius: 5px; overflow: hidden;
+  border: 1px solid var(--studio-line); background-color: var(--panel);
+}
+.home-table-styles span { grid-template-columns: repeat(3, 1fr); padding: 4px; gap: 2px; }
+.home-table-styles i { --sample: #83b5e8; background: var(--sample); border-radius: 2px; }
+.home-table-styles i:nth-child(3n) { --sample: #a7d5be; }
+.home-table-styles i:nth-child(4n) { --sample: #c9b0eb; }
+.home-table-styles i:nth-child(2), .home-table-styles i:nth-child(6) { --sample: transparent; }
+.home-table-styles [data-style=stripe] i { border-left: 2px solid var(--sample); background: color-mix(in srgb, var(--sample) 22%, transparent); }
+.home-table-styles :is([data-style=lines], [data-style=grid]) span { gap: 0; }
+.home-table-styles :is([data-style=lines], [data-style=grid]) i { background: none; border-radius: 0; border-bottom: 1px solid var(--line-strong); }
+.home-table-styles :is([data-style=lines], [data-style=grid]) i:nth-child(3n+2) { background: #679ee535; }
+.home-table-styles [data-style=grid] i:not(:nth-child(3n)) { border-right: 1px solid var(--line-strong); }
+.home-finishes span {
+  --texture: color-mix(in srgb, currentColor 14%, transparent);
+  place-items: center; background-color: color-mix(in srgb, var(--swatch) 27%, white);
+}
+.home-finishes [data-shape=round] { border-radius: 13px; }
+.home-finishes [data-shape=leaf] { border-radius: 13px 3px; }
+.home-finishes [data-shape=square] { border-radius: 1px; }
+.home-subject-list { display: flex; gap: 5px; flex-wrap: wrap; max-height: 118px; overflow: auto; scrollbar-width: thin; margin-bottom: 13px; }
+.home-subject-list button { border-color: var(--studio-line); font-size: 12px; }
+.home-subject-list button[aria-pressed=true] { border-color: var(--studio); }
+.home-subject-list i { width: 10px; height: 10px; flex: none; border-radius: 50%; border: 1px solid #0001; }
+.home-subject-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-subjects [role=group] h4 { color: var(--studio-quiet); font-weight: 500; font-size: 12px; overflow-wrap: anywhere; }
+.home-table-toggles { display: flex; gap: 14px; flex-wrap: wrap; }
+.home-table-toggles label { display: flex; align-items: center; gap: 5px; cursor: pointer; font-size: 13px; }
+.home-table-toggles input { margin: 0; }
+.home-week-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer;
+  padding-block: 12px; border-block: 1px solid var(--studio-line);
+}
+.home-week-toggle small {
+  display: block; font-size: 11px; font-weight: 440; margin-top: 4px; color: var(--studio-quiet); line-height: 1.5; word-break: keep-all;
+}
+.home-week-toggle input {
+  flex: none; appearance: none; cursor: pointer; border: 0; border-radius: 16px; background: var(--studio-quiet);
+  width: 35px; height: 21px; margin: 0; padding: 3px;
+}
+.home-week-toggle input::before {
+  content: ''; display: block; width: 15px; height: 15px; border-radius: 50%; background: var(--panel); box-shadow: 0 1px 3px #0002;
+}
+.home-week-toggle input:checked { background: var(--studio); }
+.home-week-toggle input:checked::before { transform: translateX(14px); }
+@media (prefers-reduced-motion: no-preference) {
+  .home-week-toggle input::before { transition: transform 150ms var(--ease-out); }
+}
+
+/* Local finishes and typography */
+.home-tile .home-face { --texture: color-mix(in srgb, var(--widget-ink) 10%, transparent); }
+.home-tile[data-texture=dots] .home-face, .home-finishes [data-texture=dots] {
+  background-image: radial-gradient(var(--texture) 1px, transparent 1.3px); background-size: 13px 13px;
+}
+.home-tile[data-texture=grid] .home-face, .home-finishes [data-texture=grid] {
+  background-image: linear-gradient(90deg, var(--texture) 1px, transparent 1px), linear-gradient(var(--texture) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.home-tile[data-texture=mist] .home-face, .home-finishes [data-texture=mist] {
+  background-image: linear-gradient(125deg, transparent 20%, var(--texture));
+}
+.home-tile[data-size=small] { --step: -1.5px; --scale: .88; }
+.home-tile[data-size=large] { --step: 2px; --scale: 1.16; }
+.home-tile[data-size] :is(.home-widget > header, textarea, .home-check-list label, .pending-announcements h2) {
+  font-size: calc(14px + var(--step));
+}
+.home-tile[data-size=small] .tt-week td b { font-size: 13px; }
+.home-tile[data-size=large] .tt-week td b { font-size: 17px; }
+.home-tile[data-size] :is(.home-month button, .home-shortcuts button, .tt-week td small, .tt-week th time) { font-size: calc(12px + var(--step)); }
+.home-tile[data-size] :is(.home-deadlines button, .home-digits > span, .pending-announcements button b, .hub-stats > button > span, .tt-week th) {
+  font-size: calc(13px + var(--step));
+}
+.home-tile[data-size] .hub-stats strong { font-size: calc(29px * var(--scale)); }
+.home-tile[data-size] .hub-stats > .hub-new-message { font-size: calc(19px * var(--scale)); }
+.home-tile[data-size] .home-countdown strong { font-size: calc(clamp(27px, 15cqw, 48px) * var(--scale)); }
+.home-tile[data-size] .home-timer strong { font-size: calc(clamp(18px, 10cqw, 25px) * var(--scale)); }
+.home-tile[data-size] .home-clock strong { font-size: calc(clamp(26px, 18cqw, 54px) * var(--scale)); }
+.home-tile[data-size][data-kind=banner] strong { font-size: calc(clamp(18px, 3.3cqw, 30px) * var(--scale)); }
+.home-tile[data-align=center] { --justify: center; --align: center; }
+.home-tile[data-align=right] { --justify: flex-end; --align: right; }
+.home-tile[data-align] .hub-stats > button { text-align: var(--align); }
+.home-tile[data-align] .hub-stats :is(button, button > span:not(.hub-compose-icon)) { justify-content: var(--justify); }
+.home-tile[data-align] :is(.home-countdown, .home-clock) { align-items: var(--justify); text-align: var(--align); }
+.home-tile[data-align=right] .home-countdown::after { right: auto; left: -8px; transform: scaleX(-1); }
+.home-tile[data-hide-icon=true] :is(.hub-stats > button > span > svg, .hub-compose-icon, .home-widget > header > svg) { display: none; }
+.home-tile[data-square-days=true] .home-month button { border-radius: 6px; }
+.home-widget > .home-week-agenda { flex: 1; min-height: 38px; padding-top: 6px; overflow: auto; border-top: 1px solid var(--line); }
+.home-week-agenda button { width: 100%; padding: 6px 3px; text-align: left; font-size: calc(12px + var(--step, 0px)); }
+.home-week-agenda time { flex: none; color: var(--widget-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.home-week-agenda span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-week-agenda small, .home-week-agenda p { font-size: 11px; color: var(--muted); }
+.home-week-agenda p { text-align: center; margin: 9px 0; word-break: keep-all; }
+.home-tile[data-monochrome=true] .home-shortcuts button span { color: var(--widget-ink); background: var(--texture); }
+.home-tile .home-clock .home-landscape { z-index: -1; height: 55%; max-width: 95%; }
+.home-tile .home-clock:not(:has(.home-mountains)) strong { color: var(--widget-ink); }
+.home-tile .home-timer:not(:has(> svg)) strong { font-size: calc(clamp(22px, 16cqw, 40px) * var(--scale, 1)); color: var(--widget-ink); }
+.home-timer .home-check-progress { width: min(80%, 240px); margin: 10px 0 8px; height: 6px; }
+.home-tile .home-countdown[data-weeks=true] strong { font-size: calc(min(10cqw, 36px) * var(--scale, 1)); word-break: keep-all; }
+
+/* Only the home widget has these settings. Keep week changes and current period visible. */
+.home-tt-example p { margin: 0 0 12px; font-size: 12px; font-weight: 600; color: var(--widget-ink); }
+.home-tile .tt-home .home-tt-title {
+  margin-right: auto; font-size: calc(16px + var(--step, 0px)); font-weight: 700; letter-spacing: -.035em;
+  color: var(--widget-ink); overflow-wrap: anywhere;
+}
+.home-tile .tt-home > .home-tt-title { margin-bottom: 12px; }
+.home-editor .tt-home-weeks { display: none; }
+.home-tile[data-fixed=true] .tt-home-weeks {
+  position: sticky; top: 50%; margin-inline: calc(-1 * var(--tt-side));
+}
+.home-tile[data-density=compact] .tt-week :is(td, th) { padding-block: 4px; }
+.home-tile[data-density=roomy] .tt-week :is(td, th) { padding-block: 13px; }
+.home-tile[data-hide-times=true] .tt-week time, .home-tile[data-hide-details=true] .tt-week .tt-detail { display: none; }
+.home-tile[data-cells=grid] .tt-week :is(th, td) { border: 1px solid var(--line); }
+.home-tile:is([data-cells=blocks], [data-cells=stripe]) .tt-week { border-collapse: separate; border-spacing: 4px; }
+.home-tile:is([data-cells=blocks], [data-cells=stripe]) .tt-week :is(td, th) { border: none; border-radius: 7px; }
+.home-tile:is([data-cells=blocks], [data-cells=stripe]) .tt-week thead th { background: transparent; }
+.home-tile:is([data-cells=blocks], [data-cells=stripe]) .tt-week thead .tt-today {
+  background: var(--widget-ink); color: var(--panel); box-shadow: none;
+}
+.home-tile[data-cells] .tt-week .tt-today:not([aria-current]) { outline: 1px solid var(--texture); outline-offset: -1px; }
+.home-tile[data-cells] .tt-week td[data-subject] {
+  --lesson-ink: oklch(from var(--lesson) clamp(.33, l, .44) min(c, .15) h);
+  --lesson-paper: color-mix(in srgb, var(--lesson) 19%, var(--panel));
+  background: var(--lesson-paper); color: var(--lesson-ink);
+}
+:root[data-theme=dark] .home-tile[data-cells] .tt-week td[data-subject] {
+  --lesson-ink: oklch(from var(--lesson) clamp(.81, l, .94) min(c, .14) h);
+}
+.home-tile[data-cells=stripe] .tt-week td[data-subject] {
+  background: linear-gradient(90deg, var(--lesson) 3px, transparent 3px), color-mix(in srgb, var(--lesson) 7%, var(--panel));
+  border-radius: 3px 6px 6px 3px;
+}
+.home-tile[data-cells] .tt-week td[data-subject] .tt-detail { color: color-mix(in srgb, var(--lesson-ink) 78%, var(--tt-secondary)); }
+.home-tile[data-cells] .tt-week td.tt-today[data-subject]:not([aria-current]) { outline: 1px solid color-mix(in srgb, var(--widget-ink) 45%, transparent); outline-offset: -1px; }
+.home-tile .tt-week td[aria-current=time] { box-shadow: inset 0 0 0 2px var(--widget-ink); outline: none; }
+
+.home-tile[data-kind=timetable] .home-original { container: schedule / inline-size; }
+@container schedule (width < 470px) {
+  .home-original .tt-home { --tt-side: 23px; }
+  .home-original .tt-home .tt-week { min-width: 274px; border-spacing: 2px; }
+}

@@ -361,46 +361,48 @@ function WorkLinkEditor({ initial, editing, writable, onClose, onSave }: {
     }
   }
 
-  return <Modal title={editing ? '링크 수정' : '학교 링크 등록'} subtitle="이 학교의 모든 교직원이 볼 수 있습니다." size="small" onClose={close}>
-    <form className="work-form work-link-form" noValidate onSubmit={event => void submit(event)} aria-describedby={error && !error.field ? errorId : undefined}>
-      <label>웹 주소
-        <input ref={urlInput} type="url" dir="ltr" value={url} onChange={event => { setUrl(event.target.value); setError(null) }} placeholder="https://example.com" required maxLength={4096} spellCheck={false} readOnly={saving}
-          data-autofocus={initial ? undefined : ''} aria-invalid={error?.field === 'url'} aria-describedby={error?.field === 'url' ? errorId : undefined} />
-        {error?.field === 'url' && <span className="work-form-error" id={errorId} role="alert">{error.message}</span>}
-      </label>
-      <label>링크 이름
-        <input ref={titleInput} value={title} onChange={event => { setTitle(event.target.value); setError(null) }} placeholder="예: 업무 포털" required maxLength={120} readOnly={saving}
-          data-autofocus={initial ? '' : undefined} aria-invalid={error?.field === 'title'} aria-describedby={error?.field === 'title' ? errorId : undefined} />
-        {error?.field === 'title' && <span className="work-form-error" id={errorId} role="alert">{error.message}</span>}
-      </label>
-      <label><span>설명 <small>선택</small></span>
-        <textarea rows={3} value={description} onChange={event => { setDescription(event.target.value); setError(null) }} placeholder="예: 공문 확인 및 결재" maxLength={WORK_LINK_DESCRIPTION_LIMIT} readOnly={saving} />
-      </label>
-      <div className="work-link-appearance">
-        <fieldset disabled={saving} data-link-color={color}>
-          <legend>아이콘</legend>
-          <div className="work-link-choices">
-            {(Object.keys(workLinkIcons) as WorkLinkIcon[]).map(value => <label className="work-link-choice" key={value} title={workLinkIcons[value]}>
-              <input className="sr-only" type="radio" name={`${errorId}-icon`} aria-label={workLinkIcons[value]} checked={icon === value} onChange={() => setIcon(value)} />
-              <span><WorkIcon name={value} size={17} /></span>
-            </label>)}
-          </div>
-        </fieldset>
-        <fieldset disabled={saving}>
-          <legend>색상</legend>
-          <div className="work-link-choices">
-            {(Object.keys(workLinkColors) as WorkLinkColor[]).map(value => <label className="work-link-choice work-link-color-choice" key={value} title={workLinkColors[value]} data-link-color={value}>
-              <input className="sr-only" type="radio" name={`${errorId}-color`} aria-label={workLinkColors[value]} checked={color === value} onChange={() => setColor(value)} />
-              <span><i>{color === value && <WorkIcon name="check" size={12} />}</i></span>
-            </label>)}
-          </div>
-        </fieldset>
+  return <Modal title={editing ? '링크 수정' : '학교 링크 등록'} subtitle="이 학교의 모든 교직원이 볼 수 있습니다." onClose={close}>
+    <form className="work-form work-link-form modal-form" noValidate onSubmit={event => void submit(event)} aria-describedby={error && !error.field ? errorId : undefined}>
+      <div className="modal-form-body work-form">
+        <label>웹 주소
+          <input ref={urlInput} type="url" dir="ltr" value={url} onChange={event => { setUrl(event.target.value); setError(null) }} placeholder="https://example.com" required maxLength={4096} spellCheck={false} readOnly={saving}
+            data-autofocus={initial ? undefined : ''} aria-invalid={error?.field === 'url'} aria-describedby={error?.field === 'url' ? errorId : undefined} />
+          {error?.field === 'url' && <span className="work-form-error" id={errorId} role="alert">{error.message}</span>}
+        </label>
+        <label>링크 이름
+          <input ref={titleInput} value={title} onChange={event => { setTitle(event.target.value); setError(null) }} placeholder="예: 업무 포털" required maxLength={120} readOnly={saving}
+            data-autofocus={initial ? '' : undefined} aria-invalid={error?.field === 'title'} aria-describedby={error?.field === 'title' ? errorId : undefined} />
+          {error?.field === 'title' && <span className="work-form-error" id={errorId} role="alert">{error.message}</span>}
+        </label>
+        <label><span>설명 <small>선택</small></span>
+          <textarea rows={3} value={description} onChange={event => { setDescription(event.target.value); setError(null) }} placeholder="예: 공문 확인 및 결재" maxLength={WORK_LINK_DESCRIPTION_LIMIT} readOnly={saving} />
+        </label>
+        <div className="work-link-appearance">
+          <fieldset disabled={saving} data-link-color={color}>
+            <legend>아이콘</legend>
+            <div className="work-link-choices">
+              {(Object.keys(workLinkIcons) as WorkLinkIcon[]).map(value => <label className="work-link-choice" key={value} title={workLinkIcons[value]}>
+                <input className="sr-only" type="radio" name={`${errorId}-icon`} aria-label={workLinkIcons[value]} checked={icon === value} onChange={() => setIcon(value)} />
+                <span><WorkIcon name={value} size={17} /></span>
+              </label>)}
+            </div>
+          </fieldset>
+          <fieldset disabled={saving}>
+            <legend>색상</legend>
+            <div className="work-link-choices">
+              {(Object.keys(workLinkColors) as WorkLinkColor[]).map(value => <label className="work-link-choice work-link-color-choice" key={value} title={workLinkColors[value]} data-link-color={value}>
+                <input className="sr-only" type="radio" name={`${errorId}-color`} aria-label={workLinkColors[value]} checked={color === value} onChange={() => setColor(value)} />
+                <span><i>{color === value && <WorkIcon name="check" size={12} />}</i></span>
+              </label>)}
+            </div>
+          </fieldset>
+        </div>
       </div>
       {error && !error.field && <p className="work-form-error" id={errorId} role="alert">{error.message}</p>}
-      <div className="work-form-actions">
+      <footer className="work-form-actions">
         <button type="button" className="button secondary" disabled={saving} onClick={close}>취소</button>
         <button type="submit" className="button primary" disabled={!writable || saving}>{saving ? '저장 중…' : editing ? '변경 저장' : '학교에 등록'}</button>
-      </div>
+      </footer>
     </form>
   </Modal>
 }

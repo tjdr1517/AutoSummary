@@ -1,3 +1,4 @@
+import { visibleDialog } from './visible-dialog'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { TaskNotification } from '../../shared/school'
 import { isTaskReply } from '../../shared/task-notifications'
@@ -16,7 +17,7 @@ export function useTaskNewsRead(root: RefObject<HTMLDivElement | null>, notes: T
     let timer: ReturnType<typeof setTimeout> | undefined
     let disposed = false
     const flush = async (): Promise<void> => {
-      if (disposed || !document.hasFocus() || document.visibilityState !== 'visible' || document.querySelector('[role="dialog"]')) return
+      if (disposed || !document.hasFocus() || document.visibilityState !== 'visible' || visibleDialog()) return
       // Task changes are reflected in the detail view. Replies are read when their content is visible.
       const changesVisible = readChangesOnOpen && area.getClientRects().length > 0 && area.clientHeight > 0
       const ids = notes.filter(n=>!reading.current.has(n.id) && (isTaskReply(n)

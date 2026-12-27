@@ -132,7 +132,14 @@ async function verify() {
       await nav('조직도')
       assert.equal(await run("document.querySelector('.directory-page h1')?.textContent"), '조직도')
       assert.equal(await run("[...document.querySelectorAll('.hub-navigation > button span')].map(e=>e.textContent).indexOf('조직도') === [...document.querySelectorAll('.hub-navigation > button span')].map(e=>e.textContent).indexOf('알림')+1"), true)
-      const room = label => run(`[...document.querySelectorAll('.hub-channel-list button')].find(b=>b.textContent.includes(${JSON.stringify(label)})).click()`)
+      const room = async (label, direct = false) => {
+        await run(`document.querySelector('.conversation-switch button:${direct ? 'last' : 'first'}-child').click()`)
+        await until(() => run(`(() => {
+          const target = [...document.querySelectorAll('.conversation-list button')].find(b=>b.textContent.includes(${JSON.stringify(label)}))
+          target?.click()
+          return !!target
+        })()`), 'open ' + label)
+      }
       await room('학년 협의')
       await until(() => run("!!document.querySelector('.channel-alert-mode select')"), 'channel header')
       assert.match(await run("document.querySelector('.channel-title-row .channel-members').textContent"), /^\d+명$/)
@@ -240,9 +247,16 @@ async function verify() {
       assert.equal(await run("document.querySelector('.channel-alert-mode select').value"), 'mentions')
       await run("document.querySelector('.channel-main .channel-reply-link').click()")
       await until(() => run("document.querySelector('.thread-panel')?.textContent.includes('저장된 답글')"), 'offline thread')
-      await room(offlineDirect)
+      await room(offlineDirect, true)
       await until(() => run("!document.querySelector('.channel-members') && document.querySelector('#channel-header-menu')?.textContent.includes('참여자 보기')"), 'one-to-one participant menu')
       await until(() => run("document.querySelector('.channel-main')?.textContent.includes('대화에서 도착')"), 'offline direct messages')
+      assert.ok(await run("!!document.querySelector('.direct-sidebar-row .active .direct-avatar')"))
+      assert.ok(await run("!!document.querySelector('[aria-label=\"이 대화에서 검색\"]')"))
+      assert.equal(await run("document.querySelector('.channel-main .channel-composer').textContent.includes('모두에게 알림')"), false)
+      await control('.channel-filter', '일치하지않는대화')
+      await until(() => run("!!document.querySelector('.channel-group-empty')"), 'empty direct filter')
+      await run("document.querySelector('.channel-filter').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+      await until(() => run("!!document.querySelector('.direct-sidebar-row .active')"), 'restore direct list on Escape')
       console.log('PASS: directory navigation, saved channel alert mode and offline timetable, channel and direct history after reload')
       await run('window.coolcalendar.school.logout()')
       assert.equal(await run("window.coolcalendar.school.request('snapshot',{offline:true}).then(()=>true,()=>false)"), false)

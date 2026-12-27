@@ -84,6 +84,40 @@
 .archive-delete-summary { overflow-wrap: anywhere; }
 .archive-delete-summary p { font-size: 13px; line-height: 1.7; }
 .archive-editor .form-error { margin-top: 12px; }
+.mail-surface .popup-archive-dialog {
+  margin: auto; padding: 0; color: var(--text); border-radius: 13px;
+  max-width: calc(100vw - 28px); max-height: calc(100dvh - 84px);
+  top: 42px; bottom: 0; overscroll-behavior: contain;
+}
+.popup-archive-dialog::backdrop { background: rgb(18 16 29 / 28%); }
+.popup-archive-dialog.modal .modal-head { flex: none; gap: 10px; padding: 12px 14px 12px 20px; }
+.popup-archive-dialog .modal-head > div { flex: 1; }
+.popup-archive-dialog .modal-head h2 { font-size: 16px; }
+.popup-archive-dialog .modal-head h2:focus { outline: none; }
+.popup-archive-dialog.modal-small { width: min(374px, 100%); }
+.popup-archive-dialog.modal-small .mail-archive-form { display: flex; min-height: 0; flex-direction: column; overflow: auto; gap: 10px; padding: 12px 16px 16px; }
+.popup-archive-dialog.modal-small fieldset { flex: 1 0 auto; min-width: 0; max-height: 40dvh; }
+.popup-archive-dialog .mail-archive-option { min-height: 42px; font-size: 14px; }
+.popup-archive-dialog .mail-archive-option + .mail-archive-option { margin-top: 3px; }
+.popup-archive-dialog .mail-archive-option:has(:checked) { background: var(--hub-purple-soft); }
+.popup-archive-dialog .mail-archive-option input { accent-color: var(--hub-purple); }
+.popup-archive-dialog .mail-archive-new { align-self: flex-start; font-size: 13px; }
+.popup-archive-dialog .mail-archive-create input {
+  height: 34px; font-size: 13px; background: var(--surface); color: var(--text);
+  border-radius: 6px; border: 1px solid var(--line-strong); padding-inline: 8px;
+}
+.popup-archive-dialog .mail-archive-create .button { flex: none; }
+.popup-archive-dialog.modal-small .modal-actions { padding-top: 12px; border-top: 1px solid var(--line); }
+.popup-archive-dialog .archive-row-edit > svg { display: none; }
+.popup-archive-dialog .archive-manager-tools button { color: var(--hub-purple); font-weight: 600; }
+.popup-archive-dialog .archive-sidebar li[data-current=true] { background: var(--hub-purple-soft); box-shadow: none; color: var(--hub-purple); }
+.popup-archive-dialog .archive-editor-body { overflow-y: auto; min-height: 0; }
+.popup-archive-dialog .archive-editor input:focus-visible { outline: 2px solid var(--hub-purple-soft); outline-offset: 0; border-color: var(--hub-purple); }
+.popup-archive-dialog .archive-editor .modal-actions { flex: none; }
+.popup-archive-dialog .archive-appearance fieldset { min-inline-size: 0; }
+@media (hover:hover) and (pointer:fine) {
+  .popup-archive-dialog .mail-archive-option:hover, .popup-archive-dialog .modal-head .icon-button:hover { background: var(--surface-hover); }
+}
 @media (max-width: 660px) {
   .archive-manager { grid-template-columns: minmax(0, 1fr); }
   .archive-sidebar { border-right: 0; min-height: min(275px, 52vh); }
@@ -92,4 +126,24 @@
   .archive-editor-body { padding: 16px 20px 20px; }
   .archive-preview { margin-bottom: 18px; }
   .archive-editor .modal-actions { padding-inline: 20px; }
+  .popup-archive-dialog.modal-large { width: min(420px, 100%); }
+  .popup-archive-dialog .modal-head .archive-back { margin: 0 0 0 -10px; padding: 6px; }
+  .popup-archive-dialog .archive-sidebar { min-height: 0; background: var(--surface); padding: 12px; }
+  .popup-archive-dialog .archive-sidebar ul { overflow-y: auto; min-height: 48px; }
+  .popup-archive-dialog .archive-row-edit > svg { display: block; flex: none; color: var(--muted); }
+  .popup-archive-dialog .archive-manager-tools { margin-top: 8px; }
+  .popup-archive-dialog .archive-manager-tools button { justify-content: center; width: 100%; }
+  .popup-archive-dialog .archive-editor-body { padding: 12px 16px 16px; }
+  .popup-archive-dialog .archive-editor .modal-actions { padding: 10px 14px; }
+  .popup-archive-dialog .archive-appearance { gap: 12px; margin-top: 14px; }
+  .popup-archive-dialog .archive-appearance button { width: min(36px, calc(16.66% - 4px)); padding: 0; }
+}
+@media (max-height: 510px) {
+  .popup-archive-dialog.modal .modal-head { padding-block: 6px; }
+  .popup-archive-dialog .archive-preview { margin-bottom: 10px; }
+  .popup-archive-dialog .archive-editor-body { padding-block: 10px; }
+  .popup-archive-dialog .archive-editor-icon { width: 36px; height: 36px; border-radius: 10px; }
+  .popup-archive-dialog .archive-preview h3 { font-size: 16px; }
+  .popup-archive-dialog .archive-editor .modal-actions { padding-block: 7px; }
+  .popup-archive-dialog .archive-appearance { margin-top: 10px; gap: 8px; }
 }

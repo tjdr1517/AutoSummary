@@ -107,7 +107,11 @@ export function ChannelEditor({ users, user, online, defaultChannels = false, di
         </section>}
       </div>
       {(error || !online) && <p className="ce-error work-form-error" role="alert">{error || '학교 서버 연결을 확인해 주세요.'}</p>}
-      <footer className="ce-footer"><span aria-live="polite">{isPrivate ? `나 포함 ${selected.length + 1}명` : '학교 공개 채널'}</span>
+      <footer className="ce-footer">
+        <span aria-live="polite">{direct ? selected.length
+          ? selected.slice(0, 2).map(person => person.name).join(', ') + (selected.length > 2 ? ` 외 ${selected.length - 2}명` : '')
+          : '대화할 사람을 선택하세요'
+          : isPrivate ? `나 포함 ${selected.length + 1}명` : '학교 공개 채널'}</span>
         <button type="button" className="button secondary" disabled={busy} onClick={onClose}>취소</button>
         <button className="button primary" disabled={busy || !online || (direct ? !selected.length : !name.trim())}>{direct ? busy ? '여는 중…' : selected.length > 1 ? '그룹 대화 열기' : '대화 열기' : busy ? '만드는 중…' : '채널 만들기'}</button>
       </footer>

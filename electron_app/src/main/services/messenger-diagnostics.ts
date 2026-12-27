@@ -34,6 +34,18 @@ export function logDelivery(path: string, event: DeliveryEvent): void {
   withLog(path, db => appendEvents(db, [event]))
 }
 
+// Separate from Gentoo's schema and from the bounded diagnostic log. A mailbox
+// may be shared by multiple accounts, so the worker also supplies its owner.
+export function inboxCheckpoint(path: string, owner: string, through?: number): number | undefined {
+  return withLog(path, db => {
+    db.exec('CREATE TABLE IF NOT EXISTS inbox_sync (owner TEXT PRIMARY KEY, through INTEGER NOT NULL)')
+    if (through !== undefined) {
+      db.prepare('INSERT OR REPLACE INTO inbox_sync (owner, through) VALUES (?, ?)').run(owner, through)
+    }
+    return db.prepare('SELECT through FROM inbox_sync WHERE owner=?').pluck().get(owner) as number | undefined
+  })
+}
+
 type Identity = { MessageKey: number; SenderKey: string | null; MemoID: number; NativeKey?: number | null }
 function identity(row: Identity): string | undefined {
   const sender = canonicalSender(row.SenderKey)

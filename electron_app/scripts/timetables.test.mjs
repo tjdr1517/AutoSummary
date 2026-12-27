@@ -8,7 +8,13 @@ import { readTeacherWorkbook } from '../src/main/services/timetable-import.ts'
 import { teacherWorkbook } from '../src/main/services/timetable-export.ts'
 import { writeFile } from 'node:fs/promises'
 import { suggestTimetableAccounts } from '../src/shared/timetable-matching.ts'
-import { timetableStatus } from '../src/renderer/src/timetable-clock.ts'
+import { schoolWeekDates, schoolWeekLabel, timetableStatus } from '../src/renderer/src/timetable-clock.ts'
+
+test('주 이동 날짜 범위는 주말에도 월~금 기준이며 월말과 연말에 바뀐 달과 해를 표시한다', () => {
+  assert.equal(schoolWeekLabel(schoolWeekDates('2026-12-20')), '2026년 12월 14일 – 18일')
+  assert.equal(schoolWeekLabel(schoolWeekDates('2026-10-01')), '2026년 9월 28일 – 10월 2일')
+  assert.equal(schoolWeekLabel(schoolWeekDates('2027-01-01')), '2026년 12월 28일 – 2027년 1월 1일')
+})
 
 test('한국 시간 기준으로 각 교시의 시작은 포함하고 종료부터 다음 교시 전까지는 쉬는 시간으로 표시한다', () => {
   const at = (time, date = '2026-11-17') => timetableStatus(Date.parse(date + 'T' + time + ':00+09:00'))

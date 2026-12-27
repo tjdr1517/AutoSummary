@@ -86,3 +86,37 @@
 }
 
 .attachment-expired { flex: none; padding: 4px 8px; border-radius: 6px; background: var(--surface-soft); color: var(--muted-bright); font-size: 12px; }
+
+/* Keep download controls together and leave room for long filenames. */
+[data-received=true] .message-attachments { margin-top: 24px; padding-top: 16px; }
+[data-received=true] .message-file-list > summary { font-size: 14px; }
+[data-received=true] .message-file-list > summary .file-total-size { font-size: 12px; color: var(--muted); }
+[data-received=true] .message-file-download-all {
+  color: var(--hub-purple, var(--accent)); background: var(--hub-purple-soft, var(--accent-soft));
+  border-color: transparent; border-radius: 7px;
+}
+[data-received=true] .message-file-download-all:enabled:hover { border-color: currentColor; }
+[data-received=true] .message-file-download-all:disabled { color: var(--muted); background: var(--surface-soft); }
+[data-received=true] .message-file-list ul { gap: 8px 12px; margin-top: 10px; }
+[data-received=true] .message-file-list li {
+  container: attachment / inline-size; justify-content: center; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--surface);
+}
+[data-received=true] .message-file-list li:focus-within { border-color: var(--line-strong); }
+[data-received=true] .message-file-name {
+  white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+[data-received=true] .attachment-actions { padding-block: 0; }
+[data-received=true] .attachment-save-group { border-radius: 7px; }
+@container (min-width: 620px) {
+  [data-received=true] .message-file-list ul:has(li + li) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-received=true] .message-file-list li:only-child { grid-column: 1 / -1; }
+}
+@container (max-width: 360px) {
+  .message-file-list .file-total-size { display: none; }
+}
+@container attachment (max-width: 390px) {
+  .attachment-save-group .attachment-save > span:not(.spinner) { display: none; }
+  .attachment-save-group .attachment-save { min-width: 32px; }
+  .attachment-actions { gap: 5px; }
+}

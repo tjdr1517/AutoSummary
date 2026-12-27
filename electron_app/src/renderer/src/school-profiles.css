@@ -166,3 +166,9 @@
 .school-admin-editor-tools nav { display: flex; gap: 12px; }
 .school-admin-editor-tools button { border: 0; padding: 3px 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
 @media (max-width: 700px) { .school-admin-editor-tools nav { gap: 8px; } .school-admin-editor-tools button { font-size: 11px; } }
+
+.modal:has(> .school-profile-form) { width: min(700px, 100%); }
+.school-profile-form .school-profile-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(190px, 40%)), 1fr)); }
+.school-profile-form .school-photo-editor { padding: 0 0 16px; }
+.school-profile-form .work-help { margin: 0; }
+.school-profile-form .school-profile-fields { gap: 14px; }

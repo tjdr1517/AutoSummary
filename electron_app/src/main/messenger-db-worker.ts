@@ -2,7 +2,7 @@ import { processDelivery, persistCopies } from './services/messenger-delivery'
 import { closeSentCopies, sentReservation, sentCopies } from './services/sent-copies'
 import { parentPort, workerData } from 'node:worker_threads'
 import * as queries from './services/messenger-db'
-import { checkDelivery, logDelivery } from './services/messenger-diagnostics'
+import { checkDelivery, inboxCheckpoint, logDelivery } from './services/messenger-diagnostics'
 
 const owner = workerData?.owner as string | undefined
 const deliveryPaths = new Set<string>()
@@ -56,6 +56,12 @@ parentPort?.on('message', ({ id, operation, args }) => {
     if (owner && operation === 'recallCopy') {
       persistCopies(args[0], owner, [{ kind: 'recall', memoId: args[1] }])
       parentPort?.postMessage({ id })
+      return
+    }
+    if (operation === 'inboxCheckpoint') {
+      if (!owner || !args[0]) throw new Error('쪽지함에 먼저 로그인해 주세요.')
+      const result = inboxCheckpoint(args[0], owner, args[1])
+      parentPort?.postMessage({ id, result })
       return
     }
     if (operation === 'checkDelivery' || operation === 'logDelivery') {

@@ -3,9 +3,11 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('schoolConsole', {
   snapshot: () => ipcRenderer.invoke('console:snapshot'),
   refresh: () => ipcRenderer.invoke('console:refresh'),
+  clientVersions: () => ipcRenderer.invoke('console:client-versions'),
   start: () => ipcRenderer.invoke('console:start'),
   stop: () => ipcRenderer.invoke('console:stop'),
   restart: () => ipcRenderer.invoke('console:restart'),
+  updateServer: () => ipcRenderer.invoke('console:update-server'),
   account: (form) => ipcRenderer.invoke('console:account', form),
   backup: () => ipcRenderer.invoke('console:backup'),
   openBackups: () => ipcRenderer.invoke('console:open-backups'),

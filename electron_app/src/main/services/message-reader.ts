@@ -2,6 +2,9 @@ import { Worker } from 'node:worker_threads'
 import type * as queries from './messages'
 
 export interface MessageQueries {
+  update: typeof queries.readMailboxUpdate
+  backupPage: typeof queries.backupPage
+  backupCounts: typeof queries.backupCounts
   inboxHighKey: typeof queries.readInboxHighKey
   recent: typeof queries.readRecentMessages
   page: typeof queries.readMessagePage

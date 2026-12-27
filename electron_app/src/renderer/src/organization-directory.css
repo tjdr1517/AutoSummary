@@ -26,8 +26,13 @@
 .org-list-actions { display: flex; align-items: center; gap: 10px; }
 .org-roster > header { flex-wrap: wrap; }
 .org-fold-all { border: 0; border-right: 1px solid var(--line); padding: 3px 10px 3px 0; background: transparent; font: inherit; font-size: 12px; color: var(--muted-bright); cursor: pointer; }
-.org-list { flex: 1; overflow: auto; padding: 8px 10px 10px; }
-.org-list section + section { margin-top: 14px; }
+.org-list {
+  flex: 1; overflow: auto; padding: 8px 10px 10px; scrollbar-gutter: stable;
+  /* WindowedRows already compensates for wrapped rows above the viewport. */
+  overflow-anchor: none;
+}
+.org-list > div { overflow: clip; transition-property: none; }
+.org-list .org-section-heading { padding-top: 14px; }
 .org-group-toggle { display: flex; align-items: center; width: 100%; min-height: 34px; gap: 7px; padding: 6px 10px; border: 0; border-radius: 3px; background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 650; text-align: left; cursor: pointer; }
 .org-group-toggle::after { content: ""; height: 1px; flex: 1; background: var(--line); }
 .org-group-toggle:hover { background: var(--surface-hover); }
@@ -81,4 +86,90 @@
   .org-departments { display: flex; gap: 3px; padding: 5px; overflow: auto; border-right: 0; border-bottom: 1px solid var(--line); }
   .org-departments h2 { display: none; }
   .org-departments button { flex: none; width: auto; white-space: nowrap; }
+}
+
+/* The full directory shares one frame. Mail and compose popups keep their compact layout. */
+.directory-page .org-browser {
+  --org-ink: var(--hub-purple);
+  --org-wash: color-mix(in srgb, var(--org-ink) 10%, var(--surface));
+}
+:root[data-theme='dark'] .directory-page .org-browser { --org-ink: #bfafff; }
+.directory-page .org-layout {
+  gap: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+}
+.directory-page .org-departments { padding: 6px; background: var(--surface-soft); }
+.directory-page .org-departments button { padding: 10px; gap: 8px; overflow-wrap: anywhere; }
+.directory-page .org-departments button small { font-size: 12px; }
+.directory-page .org-departments button[aria-pressed=true] small { opacity: 1; }
+.directory-page .org-roster > .recipient-views {
+  margin: 0; padding: 0 16px; height: 48px; gap: 20px;
+  border-radius: 0; border-bottom: 1px solid var(--line); background: transparent;
+}
+.directory-page .recipient-views button {
+  flex: none; padding: 0 2px; border: 0; border-radius: 0; font-size: 13px;
+}
+.directory-page .recipient-views button[aria-pressed=true] {
+  background: transparent; box-shadow: inset 0 -2px currentColor;
+}
+.directory-page .org-roster > header { padding: 10px 16px; border: 0; }
+.directory-page .org-layout h2 { font-size: 14px; letter-spacing: -.02em; }
+.directory-page .org-layout h2 small {
+  padding: 2px 6px; border-radius: 6px; color: var(--org-ink); background: var(--org-wash);
+  font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.directory-page .org-list { padding: 0 8px 4px; }
+.directory-page .org-group-toggle { color: var(--muted-bright); }
+.directory-page .org-list .org-section-heading { padding-top: 6px; }
+.directory-page .recipient-line { padding-right: 6px; border-radius: 7px; }
+.directory-page .recipient-line:hover { background: var(--surface-hover); }
+.directory-page .recipient-line:has(.org-person[data-selected]) { background: var(--org-wash); }
+.directory-page .org-person { background: transparent; gap: 10px; }
+.directory-page .org-person:has(input:disabled) { cursor: default; }
+.directory-page .org-identity b { font-size: 14px; }
+.directory-page .org-name-input { border-color: var(--line); border-radius: 7px; font-size: 13px; }
+.directory-page .org-name-input:focus { outline: 2px solid var(--org-ink); outline-offset: -1px; }
+.directory-page .org-chips > button span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.directory-page .org-chips > button svg { flex: none; }
+.directory-page .org-write:enabled { background: var(--hub-purple); color: white; }
+.directory-page .org-write:enabled:hover { background: color-mix(in srgb, var(--hub-purple) 88%, black); }
+.directory-page .org-selection-hint, .directory-page .org-chips > button small { display: none; }
+@container (min-width: 451px) {
+  .directory-page .org-departments { padding: 0 8px 8px; border-right: 1px solid var(--line); }
+  .directory-page .org-departments h2 {
+    position: sticky; top: 0; z-index: 1; height: 48px; margin: 0 -8px 8px; padding: 0 16px;
+    color: var(--text); background: var(--surface-soft); border-bottom: 1px solid var(--line);
+  }
+}
+@container (min-width: 736px) {
+  .directory-page .org-layout { grid-template-columns: minmax(145px, 19%) minmax(0, 1fr) clamp(208px, 25%, 320px); }
+  .directory-page :is(.org-roster, .org-recipients) { border: 0; border-radius: 0; }
+  .directory-page .org-recipients { border-left: 1px solid var(--line); }
+  .directory-page .org-recipients header { flex: none; height: 48px; padding: 0 14px; }
+  .directory-page .org-name-input { margin: 12px 12px 0; padding: 9px 10px; }
+  .directory-page .org-chips { gap: 4px; padding: 10px 12px; }
+  .directory-page .org-selection-hint {
+    display: grid; justify-items: center; gap: 10px; width: 100%; margin-top: 24px;
+    font-size: 13px; line-height: 1.6; color: var(--muted); text-align: center;
+  }
+  .directory-page .org-selection-hint svg { color: var(--org-ink); }
+  .directory-page .org-chips > button {
+    width: 100%; justify-content: space-between; padding: 8px 10px; border-radius: 7px;
+    text-align: left; font-size: 13px; font-weight: 600; background: var(--org-wash);
+  }
+  .directory-page .org-chips > button small {
+    display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis;
+    font-size: 12px; font-weight: 400; color: var(--muted);
+  }
+  .directory-page .org-chips > button small:empty { display: none; }
+  .directory-page .org-chips > button svg { width: 16px; height: 16px; color: var(--muted-bright); }
+}
+@container (max-width: 735px) {
+  .directory-page .org-recipients { grid-template-columns: minmax(0,1fr) auto; }
+  .directory-page .org-departments h2 { height: 38px; }
+  .directory-page .org-departments button { padding: 8px 6px; }
+  .directory-page .org-roster > .recipient-views { height: 38px; gap: 14px; padding-inline: 10px; }
+  .directory-page .org-roster > header { min-height: 39px; padding: 6px 10px; }
+  .directory-page .org-chips:empty, .directory-page .org-chips:has(> .org-selection-hint) { display: none; }
+  .directory-page .org-chips > button { max-width: 100%; background: var(--org-wash); }
+  .directory-page .org-name-input { margin-bottom: 8px; }
 }

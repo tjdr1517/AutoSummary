@@ -5,6 +5,7 @@ import { isIPv4 } from 'node:net'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
+import { clientVersions } from './client-versions.mjs'
 import { isSchoolLanIPv4, isSchoolLoopback } from './school-address.mjs'
 import { configureConsoleAdmin, listenAddressIssue, networkAllowlist, openStore, resolveSchoolHost, schoolNetworkAddresses } from './server.mjs'
 
@@ -76,6 +77,15 @@ async function main() {
     : { host: 'auto', port: 17454, database: 'data/school.sqlite', loopbackHttp: true }
   const relative = (file) => resolve(dirname(configPath), file)
   const database = relative(config.database || 'data/school.sqlite')
+  if (action === 'versions') {
+    if (!existsSync(database)) throw new Error('학교 데이터베이스가 없습니다. 서버를 먼저 실행해 주세요.')
+    const db = new DatabaseSync(database, { readOnly: true, timeout: 1500 })
+    try {
+      const users = db.prepare('SELECT id,name,username,department FROM users WHERE active=1 ORDER BY name,username').all()
+      console.log(JSON.stringify({ ...clientVersions(db), users }))
+    } finally { db.close() }
+    return
+  }
   if (action === 'account') {
     if (!configured) throw new Error('먼저 네트워크 설정을 저장해 주세요.')
     const input = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, ''))

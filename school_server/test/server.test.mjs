@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,439 @@ import { openStore, initializeAdmin, configureConsoleAdmin, createSchoolServer, 
 import { announcementChannelId } from '../announcements.mjs'
 import { deflateSync } from 'node:zlib'
 import { testRequest } from './http.mjs'
+
+test('조직도 캘린더는 소속·겸임·학년을 동기화하고 개인 권한, 이름 변경과 이동을 반영한다', async t => {
+  const f=await fixture(t), a=await f.createUser('roster-a'), b=await f.createUser('roster-b'), c=await f.createUser('roster-c')
+  const request=(path,input,person=f.admin,method='POST')=>f.api(path,{method,input,token:person.token})
+  const post=(input,person)=>request('/api/calendar',input,person)
+  const groups=async person=>(await f.snapshot(person)).calendar.groups
+  const patch=(person,input)=>request('/api/users/'+person.user.id,input,f.admin,'PATCH')
+  const org='/api/admin/organization'
+  async function assign(units) {
+    const {result}=await f.api(org,{token:f.admin.token})
+    assert.equal((await request(org,{version:result.version,units})).status,200)
+  }
+  const home={kind:'department',name:'교육정보부',userIds:[a.user.id,b.user.id]}
+  const second={kind:'group',name:'정보 교과협의회',userIds:[a.user.id,c.user.id]}
+  await assign([home,second])
+  assert.equal((await patch(a,{profile:{assignment:'homeroom',grade:3,classroom:2,version:(await f.snapshot(a)).user.profile.version}})).status,200)
+  const mine=await groups(a)
+  assert.deepEqual(mine.map(g=>g.name).sort(),['교육정보부','정보 교과협의회','3학년'].sort())
+  const dept=mine.find(g=>g.source==='department'), groupId=dept.id
+  const input={kind:'department',groupId,date:'2027-05-10',title:'부서 협의회',allDay:true,action:'create'}
+  assert.equal((await post(input,c)).status,403)
+  assert.equal((await post(input,b)).status,200)
+  const [event]=(await f.snapshot(a)).calendar.events
+  async function roles(roles) {
+    const revision=(await f.snapshot()).calendar.revision
+    assert.equal((await post({action:'group',groupId,kind:'department',defaultRole:'reader',roles,revision,members:[c.user.id]})).status,200)
+  }
+  await roles({[a.user.id]:'writer'})
+  assert.equal((await post(input,b)).status,403)
+  assert.equal((await post({...event,action:'update'},a)).status,403)
+  await roles({[a.user.id]:'manager'})
+  assert.equal((await post({...event,action:'update',title:'변경'},a)).status,200)
+  assert.equal((await f.snapshot(b)).calendarAlerts.length,1)
+  const renamed={...home,name:'정보과학부',previousName:home.name}
+  await assign([renamed,second])
+  assert.equal((await groups(a)).find(g=>g.id===groupId).name,renamed.name)
+  assert.equal((await f.snapshot(b)).calendar.events[0].title,'변경')
+  const prev=(await f.snapshot(b)).calendar.revision
+  await assign([{...renamed,previousName:undefined,userIds:[a.user.id]},second])
+  const {result}=await f.api('/api/snapshot?sinceCalendar='+prev,{token:b.token})
+  assert.deepEqual(result.calendar.events,[])
+  assert.deepEqual(result.calendarAlerts,[])
+  assert.equal((await post(input,b)).status,403)
+  const profile={version:(await f.snapshot(b)).user.profile.version,assignment:'homeroom',grade:3,classroom:1}
+  assert.equal((await request('/api/profile',{department:renamed.name,profile},b,'PATCH')).status,200)
+  assert.deepEqual(await groups(b),[])
+  assert.equal((await f.snapshot()).users.find(u=>u.id===b.user.id).calendarPending,true)
+  assert.equal((await f.snapshot(a)).users.find(u=>u.id===b.user.id).calendarPending,undefined)
+  await assign([{...renamed,previousName:undefined},second])
+  assert.deepEqual(await groups(b),[])
+  assert.equal((await post(input,b)).status,403)
+  assert.equal((await patch(b,{department:renamed.name})).status,200)
+  assert.deepEqual((await groups(b)).map(g=>g.role),['reader'])
+  assert.equal((await post(input,b)).status,403)
+  assert.equal((await post({...event,version:2,action:'delete'},a)).status,200)
+})
+
+test('겸임자는 기존 부서의 일정과 권한을 공유하고 해제 시 일정·알림·개별 권한을 잃는다', async t => {
+  const f=await fixture(t), teacher=await f.createUser('secondary'), peer=await f.createUser('regular')
+  const id=teacher.user.id, org='/api/admin/organization'
+  const post=(path,input,person=f.admin)=>f.api(path,{method:'POST',input,token:person.token})
+  const save=async units=>{
+    const {result}=await f.api(org,{token:f.admin.token})
+    return post(org,{version:result.version,units})
+  }
+  const home={kind:'department',name:'교무부',userIds:[id]}
+  const dept={kind:'department',name:'연구부',userIds:[peer.user.id]}
+  const both={...dept,secondaryIds:[id]}
+  assert.equal((await save([home,dept])).status,200)
+  const groupId=(await f.snapshot(peer)).calendar.groups.find(g=>g.name===dept.name).id
+  const send=(input,person)=>post('/api/calendar',input,person)
+  const event={action:'create',kind:'department',groupId,title:'연구부 회의',date:'2027-05-04',allDay:true}
+  const roles=async roles=>{
+    const revision=(await f.snapshot()).calendar.revision
+    assert.equal((await send({action:'group',groupId,kind:'department',defaultRole:'reader',roles,revision})).status,200)
+  }
+  await roles({})
+  assert.equal((await send(event)).status,200)
+  assert.equal((await send(event,teacher)).status,403)
+  assert.equal((await save([home,{...dept,secondaryIds:['no-user']}])).status,400)
+  assert.equal((await save([home,both])).status,200)
+  const joined=await f.snapshot(teacher)
+  assert.equal(joined.user.department,home.name)
+  assert.equal(joined.calendar.events[0].title,event.title)
+  assert.equal(joined.calendar.groups.find(g=>g.id===groupId).role,'reader')
+  assert.ok(joined.organization.groups.some(g=>g.name===dept.name && g.userIds.includes(id)))
+  assert.equal((await send(event,teacher)).status,403)
+  await roles({[id]:'writer'})
+  assert.equal((await send(event,teacher)).status,200)
+  assert.equal((await send(event)).status,200)
+  assert.ok((await f.snapshot(teacher)).calendarAlerts.length)
+  const moved={...home,name:'교수학습부'}
+  assert.equal((await save([moved,dept])).status,200) // old client omits secondaryIds
+  assert.equal((await f.snapshot(teacher)).calendar.groups.find(g=>g.id===groupId).role,'writer')
+  assert.equal((await save([moved,{...dept,secondaryIds:[]}])).status,200)
+  const left=await f.snapshot(teacher)
+  assert.deepEqual(left.calendar.groups.map(g=>g.name),[moved.name])
+  assert.deepEqual(left.calendar.events,[])
+  assert.deepEqual(left.calendarAlerts,[])
+  assert.equal((await send(event,teacher)).status,403)
+  assert.equal((await save([moved,both])).status,200)
+  assert.equal((await send(event,teacher)).status,403)
+  const promoted=await save([{...both,userIds:[...dept.userIds,id]}])
+  assert.equal(promoted.status,200)
+  assert.equal(promoted.result.units.find(u=>u.name===dept.name).secondaryIds,undefined)
+  await save([home,dept])
+  assert.deepEqual((await f.snapshot(teacher)).calendar.groups.map(g=>g.name),[home.name])
+})
+
+test('교직원 공유 캘린더는 초대 수락 후에만 접근하며 양도 즉시 관리자가 바뀐다',async t=>{
+  const f=await fixture(t), a=await f.createUser('planner'), b=await f.createUser('invitee'), c=await f.createUser('other')
+  const calendar=async person=>(await f.snapshot(person)).calendar
+  const post=async(person,input)=>f.api('/api/calendar',{method:'POST',token:person.token,
+    input:{kind:'department',revision:(await calendar(person)).revision,...input}})
+  const create={action:'create-shared',name:'연수 준비팀',members:[b.user.id,c.user.id],roles:{[b.user.id]:'manager'}}
+  const policy={action:'policy',kind:'staff',writers:'all',staffCanCreate:false}
+  assert.equal((await calendar(a)).staffCanCreate,true)
+  assert.equal((await post(a,policy)).status,403)
+  const created=await post(a,create)
+  assert.equal(created.status,200)
+  const groupId=created.result.id
+  const group=async person=>(await calendar(person)).groups.find(g=>g.id===groupId)
+  const remove={action:'delete-group',groupId}
+  assert.equal((await group(a)).ownerId,a.user.id)
+  assert.equal((await group(a)).canDelete,true)
+  assert.deepEqual((await group(a)).members,[a.user.id])
+  assert.equal((await post(f.admin,policy)).status,200)
+  assert.equal((await post(a,{...create,name:'수업 연구팀'})).status,403)
+  const event={action:'create',date:'2027-06-01',title:'연수 회의',allDay:true,groupId}
+  assert.equal((await post(a,event)).status,200)
+  assert.equal(await group(b),undefined)
+  assert.ok(!(await calendar(b)).events.some(e=>e.groupId===groupId))
+  assert.equal((await post(b,event)).status,403)
+  const manage={action:'group',name:'연수 준비팀',groupId,members:[a.user.id,b.user.id]}
+  const transfer={action:'transfer-group',groupId,ownerId:b.user.id}
+  assert.equal((await post(a,transfer)).status,400)
+  assert.equal((await post(a,{action:'leave-group',groupId})).status,403)
+  const accept={action:'respond-invite',inviteId:(await calendar(b)).invitations[0].id,accept:true}
+  assert.equal((await post(c,accept)).status,404)
+  assert.equal((await post(b,accept)).status,200)
+  assert.equal((await post(b,accept)).status,404)
+  assert.equal((await group(b)).role,'manager')
+  assert.equal((await group(b)).canDelete,false)
+  assert.equal((await post(b,{...remove,ownerId:b.user.id,canDelete:true})).status,403)
+  assert.equal((await post(b,manage)).status,403)
+  assert.equal((await post(b,{...transfer,ownerId:a.user.id})).status,403)
+  assert.equal((await post(c,{...accept,inviteId:(await calendar(c)).invitations[0].id,accept:false})).status,200)
+  assert.equal(await group(c),undefined)
+  const stale=(await calendar(a)).revision
+  assert.equal((await post(a,transfer)).status,200)
+  assert.equal((await group(b)).ownerId,b.user.id)
+  assert.equal((await group(a)).role,'writer')
+  assert.equal((await group(a)).canDelete,false)
+  assert.equal((await post(a,remove)).status,403)
+  assert.equal((await group(b)).canDelete,true)
+  assert.equal((await post(b,{...remove,revision:stale})).status,409)
+  assert.equal((await post(a,manage)).status,403)
+  assert.equal((await post(b,{...manage,revision:stale})).status,409)
+  assert.equal((await post(b,{...manage,members:[a.user.id]})).status,400)
+  assert.equal((await post(b,{...manage,members:[...manage.members,c.user.id]})).status,200)
+  const pending=(await calendar(c)).invitations[0]
+  assert.equal(pending.inviter,b.user.name)
+  assert.equal((await post(f.admin,manage)).status,200)
+  assert.equal((await post(c,{...accept,inviteId:pending.id})).status,404)
+  assert.equal((await post(f.admin,{...transfer,ownerId:a.user.id})).status,200)
+  assert.equal((await group(a)).ownerId,a.user.id)
+  assert.equal((await post(b,remove)).status,403)
+  assert.equal((await post(a,remove)).status,200)
+  assert.equal(await group(b),undefined)
+  assert.ok(!(await calendar(b)).events.some(e=>e.groupId===groupId))
+})
+
+test('공유 캘린더 알림 설정과 탈퇴는 본인에게만 적용되고 삭제는 관리자만 가능하다', async t => {
+  const f=await fixture(t), a=await f.createUser('group-leaver'), b=await f.createUser('group-peer')
+  const post=(person,input)=>f.api('/api/calendar',{token:person.token,method:'POST',input})
+  const revision=async ()=>(await f.snapshot()).calendar.revision
+  const members=[a.user.id,b.user.id]
+  const create={action:'group',kind:'department',name:'축제 준비위원회',members,
+    defaultRole:'writer',roles:{[a.user.id]:'manager'},revision:await revision()}
+  const groupId=(await post(f.admin,create)).result.id
+  const group={groupId,kind:'department'}
+  const event={...group,action:'create',title:'협의회',date:'2027-04-07',allDay:true}
+  const alerts=async person=>(await f.snapshot(person)).calendarAlerts.filter(x=>x.groupId===groupId)
+  const toggle=muted=>post(a,{...group,action:'mute-group',muted})
+  const own=(await post(a,event)).result.id
+  assert.equal((await post(f.admin,event)).status,200)
+  assert.equal((await alerts(a)).length,1)
+  assert.equal((await toggle(true)).status,200)
+  assert.equal((await post(f.admin,event)).status,200)
+  assert.deepEqual(await alerts(a),[])
+  assert.equal((await alerts(b)).length,3)
+  assert.equal((await f.snapshot(a)).calendar.groups.find(g=>g.id===groupId).muted,true)
+  await toggle(false)
+  assert.deepEqual(await alerts(a),[])
+  await post(b,event)
+  assert.equal((await alerts(a)).length,1)
+  const stale=await revision()
+  const remove={...group,action:'delete-group',revision:stale}
+  assert.equal((await post(a,remove)).status,403)
+  assert.equal((await post(a,{...group,action:'leave-group',userId:b.user.id})).status,200)
+  assert.equal((await post(f.admin,remove)).status,409)
+  assert.equal((await post(f.admin,{...create,groupId,revision:stale})).status,409)
+  assert.deepEqual(await alerts(a),[])
+  assert.ok((await f.snapshot(b)).calendar.events.some(e=>e.id===own))
+  assert.equal((await post(a,event)).status,403)
+  assert.equal((await toggle(true)).status,403)
+  await post(b,event)
+  await post(f.admin,{...event,action:'update',id:own,version:1,title:'변경'})
+  assert.deepEqual(await alerts(a),[])
+  assert.ok(!(await f.snapshot(a)).calendar.events.some(e=>e.groupId===groupId))
+  const retained=(await f.snapshot()).calendar.groups.find(g=>g.id===groupId)
+  assert.deepEqual(retained.members,[b.user.id])
+  assert.deepEqual(retained.roles,{})
+  assert.equal((await post(f.admin,{...create,roles:{},groupId,revision:await revision()})).status,200)
+  assert.deepEqual(await alerts(a),[])
+  await post(b,event)
+  assert.equal((await alerts(a)).length,1)
+  const linked=(await f.snapshot(a)).calendar.groups.find(g=>g.source==='department')
+  assert.ok(linked)
+  assert.equal((await post(a,{...group,groupId:linked.id,action:'leave-group'})).status,403)
+  assert.equal((await post(f.admin,{...remove,groupId:linked.id,revision:await revision()})).status,403)
+  assert.equal((await post(f.admin,{...remove,revision:await revision()})).status,200)
+  for(const person of [a,b,f.admin]){
+    const {calendar}=await f.snapshot(person)
+    assert.ok(!calendar.groups.some(g=>g.id===groupId))
+    assert.ok(!calendar.events.some(e=>e.groupId===groupId))
+    assert.deepEqual(await alerts(person),[])
+  }
+})
+
+test('학교 캘린더의 공개 범위, 등록 권한, 버전 충돌과 변경분 동기화', async t => {
+  const f = await fixture(t)
+  const teacher = await f.createUser('calendar-owner'), other = await f.createUser('calendar-reader')
+  const post = async (person,input) => f.api('/api/calendar',{token:person.token,method:'POST',input})
+  const read = async (suffix='') => (await f.api('/api/snapshot'+suffix,{token:other.token})).result
+  const input = {action:'create',kind:'official',title:'개학식',date:'2027-03-02',allDay:true}
+  assert.equal((await post(teacher,input)).status,403)
+  const {revision} = (await read()).calendar
+  assert.equal((await read('?sinceCalendar='+revision)).calendarUnchanged,true)
+  const grant = {action:'policy',kind:'official',writers:[teacher.user.id],revision}
+  assert.equal((await post(other,grant)).status,403)
+  assert.equal((await post(f.admin,grant)).status,200)
+  assert.equal((await post(f.admin,grant)).status,409)
+  assert.equal((await post(teacher,{...input,date:'2027-02-29'})).status,400)
+  assert.equal((await post(teacher,{...input,allDay:false,timeText:'10:00',endTimeText:'09:00'})).status,400)
+  assert.equal((await post(teacher,{...input,author:other.user.id})).status,200)
+  const [event] = (await read('?sinceCalendar='+revision)).calendar.events
+  assert.equal(event.author,teacher.user.id)
+  assert.equal((await post(other,{...event,action:'delete',kind:'staff'})).status,404)
+  assert.equal((await post(teacher,{...event,action:'update',title:'개학'})).status,200)
+  assert.equal((await post(f.admin,{...event,action:'delete'})).status,409)
+  assert.equal((await post(f.admin,{...event,action:'delete',version:2})).status,200)
+  assert.equal((await post(other,{...input,kind:'staff'})).status,200)
+  const [shared] = (await read()).calendar.events
+  assert.equal((await post(teacher,{...shared,action:'update'})).status,403)
+  assert.equal((await post(other,{...shared,action:'delete'})).status,200)
+  assert.deepEqual((await read()).calendar.events,[])
+})
+
+test('학년·부서 명단과 알림은 서버에서 제한하고 전출 시 즉시 회수한다', async t => {
+  const f = await fixture(t), a = await f.createUser('group-a'), b = await f.createUser('group-b'), c = await f.createUser('group-c')
+  const post = (person,input) => f.api('/api/calendar',{token:person.token,method:'POST',input})
+  for (const kind of ['grade','department']) {
+    const group = {action:'group',kind,name:kind==='grade'?'3학년':'교무부',members:[a.user.id,b.user.id],revision:(await f.snapshot()).calendar.revision}
+    assert.equal((await post(c,group)).status,403)
+    const groupId = (await post(f.admin,group)).result.id
+    const input = {action:'create',kind,groupId,date:'2027-04-01',allDay:true,title:'협의회'}
+    assert.equal((await post(c,input)).status,403)
+    assert.equal((await post(a,input)).status,200)
+    const mine = await f.snapshot(b)
+    const event = mine.calendar.events.find(row=>row.groupId===groupId)
+    assert.ok(event)
+    assert.equal(mine.calendarAlerts[0].action,'create')
+    assert.equal((await f.snapshot(c)).calendar.events.length,0)
+    assert.equal((await f.snapshot(c)).calendarAlerts.length,0)
+    assert.equal((await post(a,{...event,action:'update',date:'2027-04-02'})).status,200)
+    const [alert] = (await f.snapshot(b)).calendarAlerts
+    assert.match(alert.previous,/04-01/)
+    assert.match(alert.current,/04-02/)
+    await post(c,{action:'read',alertId:alert.id})
+    assert.equal((await f.snapshot(b)).calendarAlerts.length,1)
+    await post(b,{action:'read',alertId:alert.id})
+    assert.equal((await f.snapshot(b)).calendarAlerts.length,0)
+    assert.equal((await post(f.admin,{...group,groupId,revision:(await f.snapshot()).calendar.revision,members:[a.user.id]})).status,200)
+    assert.equal((await f.snapshot(b)).calendar.events.length,0)
+    assert.equal((await post(f.admin,{...event,action:'delete',version:2})).status,200)
+    assert.equal((await f.snapshot(a)).calendarAlerts[0].action,'delete')
+    assert.equal((await f.snapshot(b)).calendarAlerts.length,0)
+  }
+})
+
+test('공지와 일정은 함께 저장하고 선택 공지 대상에게만 일정과 알림을 전달한다', async t => {
+  const f = await fixture(t), a = await f.createUser('notice-cal-a'), b = await f.createUser('notice-cal-b'), c = await f.createUser('notice-cal-c')
+  const post = input => f.api('/api/announcements',{method:'POST',token:a.token,input})
+  const input = {id:randomUUID(),title:'학부모 상담',body:'세부 내용',audienceMode:'selected',recipientIds:[b.user.id],
+    calendarEvent:{kind:'staff',date:'2027-03-11',timeText:'14:00'}}
+  assert.equal((await post({...input,calendarEvent:{...input.calendarEvent,kind:'official'}})).status,403)
+  assert.equal((await f.snapshot()).calendar.events.length,0)
+  assert.equal((await post(input)).status,201)
+  assert.equal((await post(input)).status,200)
+  const mine = await f.snapshot(b)
+  assert.equal(mine.calendar.events.length,1)
+  assert.equal(mine.calendar.events[0].announcementId,input.id)
+  assert.equal(mine.calendarAlerts[0].title,input.title)
+  assert.equal((await f.snapshot(c)).calendar.events.length,0)
+  assert.equal((await f.snapshot(c)).calendarAlerts.length,0)
+  const change = {...mine.calendar.events[0],action:'update',announcementId:null,title:'일정 변경'}
+  assert.equal((await f.api('/api/calendar',{method:'POST',token:a.token,input:change})).status,200)
+  assert.equal((await f.snapshot(c)).calendar.events.length,0)
+  assert.equal((await f.snapshot(c)).calendarAlerts.length,0)
+})
+
+test('일정 가져오기 설정, AI 3종과 나이스 조회, 중복 방지 및 수정 보호',async t=>{
+  const calls=[]
+  const calendarRequest=async (url,options)=>{
+    calls.push({url,options})
+    if(url.includes('/schoolInfo?')) return Response.json({schoolInfo:[{head:[]},{row:[{SCHUL_NM:'테스트학교',ATPT_OFCDC_SC_CODE:'B10',SD_SCHUL_CODE:'1234567'}]}]})
+    if(url.includes('/SchoolSchedule?')) return Response.json({SchoolSchedule:[{head:[]},{row:[{AA_YMD:'20261214',EVENT_NM:'학교행사',EVENT_CNTNT:'운동장 집합<br>체육복 착용',ONE_GRADE_EVENT_YN:'Y',TW_GRADE_EVENT_YN:'Y',SCHUL_NM:'테스트학교'}]}]})
+    const text=JSON.stringify({events:[
+      {title:'교직원 연수',date:'2026-12-14',evidence:'교직원 연수',description:'강당에서 연수가 열립니다. 개인 노트북을 지참해야 합니다.'},
+      {title:'잘못된 날짜',date:'2026-13-32'},
+      {title:'참여 신청',description:'희망자는 12. 11.까지 신청할 수 있습니다. 현장 접수는 받지 않습니다.',evidence:'현장 접수는 받지 않습니다.'},
+      {title:'학년 회의',description:'학년 회의가 2층 회의실에서 열릴 예정입니다.\n안건은 12. 10.까지 제출해 주세요.'},
+      {title:'체육대회',description:'우천 시 취소\n장소 미정'}
+    ]})
+    return Response.json(url.includes('openai')?{choices:[{message:{content:text}}]}:url.includes('anthropic')?{content:[{type:'text',text}]}:{candidates:[{content:{parts:[{text}]}}]})
+  }
+  const f=await fixture(t,{calendarRequest}), teacher=await f.createUser('importer')
+  const api=(input,user=f.admin)=>f.api('/api/calendar-import',{method:'POST',token:user.token,input})
+  const config={action:'save',version:0,keys:{openai:'secret-ai',anthropic:'secret-claude',gemini:'secret-gemini',neis:'secret-neis'},
+    models:{openai:'model-1',anthropic:'model-2',gemini:'model-3'},office:'B10',school:'1234567',provider:'openai'}
+  assert.equal((await f.snapshot()).calendarDocumentImportEnabled,true)
+  assert.equal((await f.snapshot(teacher)).calendarDocumentImportEnabled,false)
+  assert.equal((await api(config,teacher)).status,403)
+  for(const provider of ['openai','anthropic','gemini']){
+    const saved=await api({...config,provider})
+    assert.equal(saved.status,200)
+    assert.ok(!JSON.stringify(saved.result).includes('secret-'))
+    assert.ok(!f.db.prepare('SELECT config FROM calendar_integrations').get().config.includes('secret-'))
+    config.version++
+    const analysis=await api({action:'analyze',text:'교직원 연수. 현장 접수는 받지 않습니다.'})
+    assert.match(calls.at(-1).options.body,/명사형/)
+    assert.equal(analysis.result[0].title,'교직원 연수')
+    assert.deepEqual(analysis.result.map(e=>e.description),[
+      '강당에서 연수가 열릴 예정\n개인 노트북을 지참해야 함','',
+      '희망자는 12. 11.까지 신청 가능\n현장 접수는 받지 않음',
+      '학년 회의가 2층 회의실에서 열릴 예정\n안건은 12. 10.까지 제출',
+      '우천 시 취소\n장소 미정'
+    ])
+    assert.equal(analysis.result[2].evidence,'현장 접수는 받지 않습니다.')
+    assert.ok(analysis.result[1].warning)
+    assert.ok(!calls.at(-1).options.body.includes('secret-'))
+  }
+  assert.equal((await api({action:'analyze',text:'test'},teacher)).status,403)
+  assert.equal((await api({action:'schools',name:'테스트'})).result[0].school,'1234567')
+  const preview=await api({action:'neis',from:'2026-12',to:'2026-12'})
+  assert.equal(preview.result[0].date,'2026-12-14')
+  assert.equal(preview.result[0].description,'운동장 집합\n체육복 착용\n대상 학년 · 1·2학년')
+  assert.ok(calls.at(-1).url.includes('AA_YMD=202612'))
+  assert.equal((await f.snapshot()).calendar.events.length,0)
+  const input={action:'commit',kind:'official',source:'neis',rows:[...preview.result,{title:'종업식',date:'2026-12-23'}]}
+  assert.equal((await api(input,teacher)).status,403)
+  assert.equal((await api({...input,rows:[...input.rows,{title:'오류',date:'2026-12-45'}]})).status,400)
+  assert.equal((await f.snapshot()).calendar.events.length,0)
+  assert.deepEqual((await api(input)).result,{added:2,skipped:0})
+  assert.deepEqual((await api(input)).result,{added:0,skipped:2})
+  const [batch]=(await api({action:'history'})).result
+  const [event]=(await f.snapshot()).calendar.events
+  assert.equal(event.importBatch,batch.id)
+  assert.equal(event.importSource,'neis')
+  await f.api('/api/calendar',{method:'POST',token:f.admin.token,input:{...event,action:'update',title:'수정됨'}})
+  assert.equal((await api({action:'undo',id:batch.id})).result.removed,1)
+  assert.equal((await f.snapshot()).calendar.events[0].title,'수정됨')
+  const revision=(await f.snapshot(teacher)).calendar.revision
+  const delta=async()=> (await f.api('/api/snapshot?sinceCalendar='+revision,{token:teacher.token})).result
+  assert.equal((await delta()).calendarDocumentImportEnabled,false)
+  assert.equal((await api({...config,allowStaff:true,keys:{neis:null}})).status,200)
+  const granted=await delta()
+  assert.equal(granted.calendarUnchanged,true)
+  assert.equal(granted.calendarDocumentImportEnabled,true)
+  assert.equal((await api({action:'analyze',text:'교직원 연수'},teacher)).status,200)
+  assert.equal((await api({action:'neis',from:'2026-12',to:'2026-12'})).status,409)
+  assert.equal((await api({...config,version:++config.version,allowStaff:true,keys:{openai:null}})).status,200)
+  assert.equal((await delta()).calendarDocumentImportEnabled,false)
+  assert.equal((await api({...config,version:++config.version,allowStaff:false})).status,200)
+  assert.equal((await delta()).calendarDocumentImportEnabled,false)
+})
+
+test('학교 AI 모델 조회, 캐시, 추론, 지침, 권한과 월별 호출 한도',async t=>{
+  const calls=[]
+  const calendarRequest=async (url,options)=>{
+    if(url.endsWith('/v1/models')) return Response.json({data:[{id:'gpt-6.1-terra'},{id:'gpt-image-1'}]})
+    if(url.includes('/models?')) return Response.json({models:[{name:'models/gemini-2.5-flash',supportedGenerationMethods:['generateContent']}],data:[{id:'claude-sonnet-4-6'}]})
+    const body=JSON.parse(options.body)
+    calls.push(body)
+    const text='{"events":[]}'
+    if(url.endsWith('/responses')) return Response.json({output:[{content:[{type:'output_text',text}]}],usage:{input_tokens:2000,input_tokens_details:{cached_tokens:1200,cache_write_tokens:100},output_tokens:50}})
+    if(url.endsWith('/messages')) return Response.json({content:[{type:'text',text}],usage:{input_tokens:100,cache_read_input_tokens:20,cache_creation_input_tokens:10,output_tokens:8}})
+    return Response.json({candidates:[{content:{parts:[{text}]}}],usageMetadata:{promptTokenCount:200,cachedContentTokenCount:50,candidatesTokenCount:30,thoughtsTokenCount:15}})
+  }
+  const f=await fixture(t,{calendarRequest}), member=await f.createUser('ai-staff')
+  const api=(input,user=f.admin)=>f.api('/api/calendar-import',{method:'POST',token:user.token,input})
+  const draft={version:0,provider:'openai',keys:{openai:'test-only',anthropic:'claude-test',gemini:'gemini-test'},
+    models:{openai:'gpt-6.1-terra',anthropic:'claude-sonnet-4-6',gemini:'gemini-2.5-flash'},allowStaff:true,
+    guidance:'장소를 포함하세요.',effort:{openai:'medium',anthropic:'low',gemini:'high'},cache:true,monthlyLimit:4}
+  for(const action of ['usage','models','test']) assert.equal((await api({...draft,action},member)).status,403)
+  for(const provider of Object.keys(draft.models)) {
+    assert.deepEqual((await api({...draft,provider,action:'models'})).result,[draft.models[provider]])
+    const test=await api({...draft,provider,action:'test',text:'should never send'})
+    assert.equal(test.status,200)
+    assert.equal(JSON.stringify(calls.at(-1)).includes('should never send'),false)
+  }
+  assert.equal(calls[0].reasoning.effort,'medium')
+  assert.equal(calls[0].input[0].content[0].prompt_cache_breakpoint.mode,'explicit')
+  assert.equal(calls[0].input[1].prompt_cache_breakpoint,undefined)
+  assert.match(calls[0].input[0].content[0].text,/장소를 포함/)
+  assert.equal(calls[1].output_config.effort,'low')
+  assert.equal(calls[1].system[0].cache_control.type,'ephemeral')
+  assert.equal(calls[2].generationConfig.thinkingConfig.thinkingBudget,1536)
+  assert.equal((await api({action:'settings'})).result.version,0)
+  assert.equal((await api({...draft,action:'save',effort:{openai:'extreme'}})).status,400)
+  assert.equal((await api({...draft,action:'save'})).status,200)
+  assert.equal((await api({action:'analyze',text:'교직원 연수'},member)).status,200)
+  assert.equal((await api({action:'analyze',text:'추가 요청'})).status,429)
+  assert.equal((await api({...draft,version:1,action:'test',monthlyLimit:0})).status,429)
+  const report=(await api({action:'usage'})).result
+  assert.equal(report.rows.length,4)
+  assert.equal(report.rows.find(row=>row.provider==='anthropic').input,130)
+  assert.equal(report.rows.find(row=>row.provider==='gemini').output,45)
+  assert.equal(report.rows.find(row=>row.userId===member.user.id).cached,1200)
+  assert.equal(JSON.stringify(report).includes('교직원 연수'),false)
+  assert.deepEqual((await api({action:'usage',month:'2000-01'})).result.rows,[])
+})
 
 function profilePng(width = 1, pixels = Buffer.from([0, 255, 100, 50, 255]), metadata = false) {
   function chunk(type, data) {
@@ -96,6 +529,32 @@ test('쪽지 보관함은 같은 계정의 PC 간 공유되며 다른 계정 격
   assert.equal((await get('/content/'+item,outsider)).status,404)
   assert.equal((await f.api('/api/mail-archives/'+'c'.repeat(64)+'/content/'+item,{token:owner.token})).status,404)
   assert.equal((await post('/save',{ref,folderIds:[],previous:['important']},otherPC)).status,409)
+  const backupPath = '/api/mail-archives/' + 'e'.repeat(64)
+  const batch = items => f.api(backupPath+'/backup-import',{token:owner.token,method:'POST',input:{mailboxLabel:'이전 기록',items}})
+  assert.equal((await batch([copy,{}])).status,400)
+  assert.equal((await f.api(backupPath,{token:owner.token})).result.length,1)
+  assert.equal((await batch([copy])).result.added,1)
+  assert.equal((await batch([copy])).result.added,0)
+  const backupFolders = (await f.api(backupPath,{token:otherPC.token})).result
+  assert.equal(backupFolders[1].name,'가져온 받은 쪽지')
+  assert.equal(backupFolders[1].items.length,1)
+  assert.equal((await f.api(backupPath+'/content/'+(-backupFolders[1].items[0].key),{token:outsider.token})).status,404)
+  const filePath = backupPath+'/backup-files/'+ref+'/0'
+  const digest = raw => createHash('sha256').update(raw).digest('hex')
+  const attach = (raw,person=owner,checksum=digest(raw)) => f.api(filePath,{token:person.token,method:'POST',raw,headers:{'X-Content-Sha256':checksum}})
+  const original = Buffer.from('hello')
+  assert.equal((await attach(original,outsider)).status,404)
+  assert.equal((await attach(Buffer.from('hi'))).status,400)
+  assert.equal((await attach(original,owner,'bad')).status,400)
+  assert.equal((await attach(original)).result.added,true)
+  assert.equal((await attach(original)).result.added,false)
+  assert.equal((await attach(Buffer.from('other'))).status,409)
+  assert.equal((await f.api(filePath,{token:outsider.token})).status,404)
+  assert.deepEqual((await f.api(filePath,{token:otherPC.token})).result,original)
+  const archived = await f.api(backupPath+'/folders/'+backupFolders[1].id,{token:owner.token})
+  assert.equal(archived.result.messages[0].attachments[0].backup.digest,digest(original))
+  assert.equal((await f.api(backupPath+'/delete-folder',{token:owner.token,method:'POST',input:{id:backupFolders[1].id,previousName:backupFolders[1].name}})).status,200)
+  assert.equal((await f.api(filePath,{token:otherPC.token})).status,404)
   const imported = {...copy,folderName:'학년 업무',operation:'d'.repeat(64)}
   assert.equal((await post('/import',imported)).status,200)
   assert.equal((await get('/folders/'+folder)).result.messages.length,1)
@@ -1310,11 +1769,15 @@ test('질문별 답글은 채널 목록과 분리되며 첨부·페이지 이동
   const post=(person,input,cid=id)=>f.api(`/api/channels/${cid}/messages`,{token:person.token,method:'POST',input})
   const root=randomUUID(), other=randomUUID(), reply=randomUUID(), file=randomUUID()
   const first=await post(f.admin,{id:root,body:'문의드립니다'})
+  assert.equal(first.result.message.authorId,f.admin.user.id)
+  assert.equal(first.result.message.parentId,null)
+  assert.ok(Number.isFinite(Date.parse(first.result.message.createdAt)))
   await post(f.admin,{id:other,body:'다른 질문'})
   assert.equal((await f.api(`/api/channels/${id}/files`,{method:'POST',token:teacher.token,raw:Buffer.from('답변 자료'),headers:{'X-File-Id':file,'X-File-Name':'answer.txt'}})).status,201)
   const input={id:reply,parentId:root,body:'자료를 확인해 주세요',fileIds:[file]}
-  assert.equal((await post(teacher,input)).status,201)
-  assert.equal((await post(teacher,input)).status,200)
+  const sent=await post(teacher,input), retried=await post(teacher,input)
+  assert.equal(sent.status,201)
+  assert.equal(retried.status,200)
   assert.equal((await post(teacher,{...input,parentId:other})).status,409)
   assert.equal((await post(teacher,{id:randomUUID(),parentId:reply,body:'중첩 답글'})).status,404)
   const wrongChannel=randomUUID()
@@ -1325,6 +1788,8 @@ test('질문별 답글은 채널 목록과 분리되며 첨부·페이지 이동
   assert.equal(history.messages.find(m=>m.id===root).replyCount,1)
   let thread=(await f.api(`/api/channels/${id}/threads/${root}`,{token:teacher.token})).result
   assert.equal(thread.messages.length,1); assert.equal(thread.messages[0].files[0].id,file)
+  assert.deepEqual(sent.result.message,thread.messages[0])
+  assert.deepEqual(retried.result.message,thread.messages[0])
   assert.equal(thread.messages[0].parentId,root)
   assert.equal((await f.api(`/api/channel-files/${file}`,{token:f.admin.token})).result.toString(),'답변 자료')
   const insert=f.db.prepare('INSERT INTO channel_messages(id,channel_id,author_id,body,created_at,parent_id) VALUES (?,?,?,?,?,?)')

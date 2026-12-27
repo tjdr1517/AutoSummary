@@ -1,13 +1,19 @@
+import { syncCalendarDirectory } from './calendar-directory.mjs'
 import { installTaskDocuments, taskDocuments, maxDocumentBody } from './task-documents.mjs'
 import { installAssignmentCorrections, assignmentCorrections, updateSubmissionStatus } from './assignment-corrections.mjs'
 import { installTimetableChanges, timetableDay, personalWeek, createTimetableChange, cancelTimetableChange, requireTimetableManager } from './timetable-changes.mjs'
 import { releaseRoutes } from './releases.mjs'
+import { clientReporter, installClientVersions } from './client-versions.mjs'
 import { validateRichTask, richTaskText, MAX_RICH_TASK_BYTES } from './rich-task.mjs'
 import { installTaskCollection, collectionService } from './task-collection.mjs'
 import { installTimetables, personalTimetable, timetableChoices, selectTimetable } from './timetables.mjs'
+import { installSchoolNotes, noteCounts, schoolNoteRoutes } from './school-notes.mjs'
+import { organizationGroups } from './organization.mjs'
 import { installAdministration, administration, unlimitedSessionExpiry } from './administration.mjs'
 import { installProfiles, profileService, profileSummary } from './profiles.mjs'
 import { installMessageArchives, messageArchiveRoutes } from './message-archives.mjs'
+import { calendarImports } from './calendar-import.mjs'
+import { installCalendar, calendarSnapshot, changeCalendar } from './calendar.mjs'
 import { installWorkLinks, schoolWorkLinks } from './work-links.mjs'
 import { installAnnouncements, announcementService, announcementChannelId } from './announcements.mjs'
 import { installPolls, createPoll, pollView } from './polls.mjs'
@@ -213,8 +219,11 @@ export function openStore(path) {
   installAssignmentCorrections(db)
   installProfiles(db)
   installMessageArchives(db)
+  installCalendar(db)
   installWorkLinks(db)
   installAdministration(db)
+  installClientVersions(db)
+  installSchoolNotes(db)
   installTimetables(db)
   installTimetableChanges(db)
   return db
@@ -289,7 +298,7 @@ export function resolveSchoolHost(config, addresses = schoolNetworkAddresses()) 
   return matches[0]
 }
 
-export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher = 'admin', releasePublicKey, allowedNetworks, loginLimit = 10, loginIpLimit = Math.max(50, loginLimit * 5), loginClock = Date.now, reminderClock = Date.now, presenceClock = Date.now }) {
+export function createSchoolServer({ db, calendarKeyPath, calendarRequest, tls, releaseDirectory, releasePublisher = 'admin', releasePublicKey, allowedNetworks, loginLimit = 10, loginIpLimit = Math.max(50, loginLimit * 5), loginClock = Date.now, reminderClock = Date.now, presenceClock = Date.now }) {
   const allowlist = networkAllowlist(allowedNetworks)
   const documents = taskDocuments({ db, requireThat, now, touch, announce, transaction })
   const collection = collectionService({ db, requireThat })
@@ -302,11 +311,13 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
     const changes = totalChanges.get().count
     if (cachedDirectory?.version === version && cachedDirectory.changes === changes) return cachedDirectory
     const users = profiles.list().map(publicUser)
-    const organization = admin.settings()
+    const organization = { ...admin.settings(), groups: organizationGroups(db, users) }
+    const pending = new Set(db.prepare('SELECT user_id FROM calendar_pending').all().map(r=>r.user_id))
     cachedDirectory = {
       version, changes, users, organization,
+      adminUsers: users.map(u=>pending.has(u.id)?{...u,calendarPending:true}:u),
       byId: new Map(users.map(user => [user.id, user])),
-      revision: hash(JSON.stringify([users, organization]))
+      revision: hash(JSON.stringify([users, organization,[...pending]]))
     }
     return cachedDirectory
   }
@@ -337,6 +348,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
   }
   // Presence expires unless an authenticated client keeps checking in.
   const connectedSessions = new Map()
+  const reportVersion = clientReporter(db)
   const validSessions = db.prepare('SELECT s.token,s.user_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.expires>? AND u.active=1 AND u.must_change=0')
   const sessionUser = db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active=1')
   const streams = new Set()
@@ -345,6 +357,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
     const user = sessionUser.get(stream.token, Date.now())
     if (!user || user.must_change || !stream.res.write(data)) { stream.res.destroy(); streams.delete(stream); return }
     connectedSessions.set(stream.token, presenceClock())
+    stream.reportVersion?.()
   }
   function changed(matches = () => true, archive = false) {
     for (const stream of streams) if (matches(stream.userId, stream.token)) {
@@ -388,7 +401,13 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
     admin.enforce(user, req.method, path)
     return user
   }
-  const announcements = announcementService({ db, now, requireThat, body, actor, text, uuid, transaction, send })
+  const announcements = announcementService({ db, now, requireThat, body, actor, text, uuid, transaction, send,
+    addCalendarEvent(user, id, title, selectedAudience, event) {
+      requireThat(event && ['official','staff'].includes(event.kind), '공지 일정의 캘린더를 선택하세요.')
+      changeCalendar(db, user, {action:'create', kind:event.kind, date:event.date, timeText:event.timeText,
+        allDay:!event.timeText, title, selectedAudience}, requireThat, announcements, id)
+    }
+  })
   const archiveRoute = messageArchiveRoutes({db,requireThat,actor,body,transaction,send})
   const workLinks = schoolWorkLinks({db,requireThat,actor,body,transaction,send,text,uuid})
   const corrections = assignmentCorrections({ db, requireThat, uuid, text, now, touch })
@@ -499,6 +518,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
     const reactions=db.prepare('SELECT emoji,user_id AS userId FROM reactions WHERE message_id=?').all(message.id)
     return { ...message, ...state, poll: state.deleted ? undefined : pollView(db,message.id,user), announcement: announcements.forMessage(message.id,user), announcementId: db.prepare('SELECT id FROM announcements WHERE id=?').get(message.id)?.id, reactions, ...(!message.parentId ? threadSummary(message.id) : {}), files: db.prepare('SELECT id,name,size,created_at AS createdAt FROM channel_files WHERE message_id=? ORDER BY created_at,id').all(message.id) }
   }
+  const sentMessage = db.prepare('SELECT seq,id,author_id AS authorId,body,created_at AS createdAt,parent_id AS parentId FROM channel_messages WHERE id=?')
   function threadRoot(id, channelId, user) {
     const root = db.prepare('SELECT seq,id,author_id AS authorId,body,created_at AS createdAt,parent_id AS parentId FROM channel_messages WHERE id=? AND channel_id=? AND parent_id IS NULL').get(id,channelId)
     requireThat(root, '원래 대화를 찾을 수 없습니다.', 404); announcements.requireMessage(id,user); return root
@@ -624,7 +644,9 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
     res.end(JSON.stringify(data))
   }
-  const admin = administration({ db, requireThat, text, body, actor, transaction, send, now, due, onlineUserIds })
+  transaction(()=>syncCalendarDirectory(db))
+  const admin = administration({ db, requireThat, text, body, actor, transaction, send, now, due, onlineUserIds, accountUsername, passwordHash })
+  const notes = schoolNoteRoutes({ db, requireThat, body, actor, text, uuid, now, send, transaction, settings:admin.settings })
   function requirePublisher(user) {
     requireThat(user.role === 'admin' && user.username === releasePublisher && !user.must_change, '지정된 배포 담당자 계정으로 로그인해 주세요.', 403)
   }
@@ -632,6 +654,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
     transaction, authorize: req => requirePublisher(actor(req)), published(version) {
       for (const stream of streams) writeSignal(stream, `data: release ${version}\n\n`)
     } })
+  const {handle:importCalendar,staffImportEnabled} = calendarImports({db,transaction,announcements,check:requireThat,keyPath:calendarKeyPath,request:calendarRequest})
   async function handle(req, res) {
     const path = new URL(req.url, 'http://localhost').pathname
     const releaseApi = path === '/api/releases' || path.startsWith('/api/releases/')
@@ -666,6 +689,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
       const days = admin.settings().sessionDays
       db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(hash(token), user.id, days === 0 ? unlimitedSessionExpiry : Date.now() + days * 86400_000)
       admin.recordAccess(current, '로그인')
+      if (!releaseLogin) reportVersion(current.id, req.headers)
       connectedSessions.set(hash(token), presenceClock())
       return send(res, { token, user: publicUser(current) })
     }
@@ -673,7 +697,8 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
     if (req.method === 'GET' && path === '/api/events') {
       requireThat(streams.size < 2048 && [...streams].filter(s => s.userId === user.id).length < 8, '열린 알림 연결이 너무 많습니다.', 429)
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' })
-      const stream = { res, userId: user.id, token: hash(req.headers.authorization.slice(7)), dirty: false }
+      const stream = { res, userId: user.id, token: hash(req.headers.authorization.slice(7)), dirty: false,
+        reportVersion: reportVersion(user.id, req.headers) }
       streams.add(stream)
       res.once('close', () => streams.delete(stream))
       writeSignal(stream, 'data: ready\n\n')
@@ -683,6 +708,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
       }
       return
     }
+    if (req.method === 'GET' && path === '/api/snapshot') reportVersion(user.id, req.headers)
     res.once('finish', () => {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         try { if (path !== '/api/admin/items') admin.audit(user, req.method, path) } catch (error) { console.error('관리 기록 저장 실패:', error.message) }
@@ -724,20 +750,35 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
       const directoryUnchanged = options.get('sinceDirectory') === directory.revision
       const announcementStatus = { pending: announcements.pending(user), unread: announcements.unread(user) }
       return send(res, {
-        user: directory.byId.get(user.id), users: directoryUnchanged ? [] : directory.users,
-        directoryRevision: directory.revision, directoryUnchanged,
+        user: directory.byId.get(user.id), users: directoryUnchanged ? [] : user.role==='admin' ? directory.adminUsers : directory.users,
+        directoryRevision: directory.revision, directoryUnchanged, schoolNotes: noteCounts(db,user.id),
         myTimetable: personalTimetable(db, user.id), onlineUserIds: onlineUserIds(), organization: directoryUnchanged ? undefined : directory.organization,
         tasks: tasksUnchanged ? [] : tasksView(user, compact, detailId), taskRevision, tasksUnchanged,
-        channels: channelsView(user, false, announcementStatus), threadActivity: threadActivity(user), notificationMessages: notificationMessages(user), pendingAnnouncements: announcementStatus.pending, announcementNotifications: announcementStatus.unread, capabilities: { taskDocuments: true, timetableChanges: true, timetableSelection: true, teacherTimetables: true, taskRecipientAdditions: true, taskGroupChat: true, taskRichComments: true, taskRichText: true, submissionCheck: true, taskCollection: true, administration: true, profiles: true, taskDeltas: true, taskSummaries: true, announcements: true, announcementOptions: true, announcementRichText: true, announcementAuthorFilter: true, announcementReadFilter: true, collaboration: true, channelFiles: true, channelOrganization: true, channelManagement: true, defaultChannels: true, channelAccessSettings: true, directHiding: true, channelPolls: true, taskAnswers: true, shortAnswerForms: true, mixedAnswerForms: true, threads: true, taskLists: true, taskReminders: true, taskNotificationRead: true, submissionConversations: true, channelWideMentions: true },
+        channels: channelsView(user, false, announcementStatus), threadActivity: threadActivity(user), notificationMessages: notificationMessages(user), pendingAnnouncements: announcementStatus.pending, announcementNotifications: announcementStatus.unread, capabilities: { taskDocuments: true, timetableChanges: true, timetableSelection: true, teacherTimetables: true, taskRecipientAdditions: true, taskGroupChat: true, taskRichComments: true, taskRichText: true, submissionCheck: true, taskCollection: true, administration: true, organizationManagement: true, coolDirectory: true, noteCc: true, mailBackupImport: true, mailBackupFiles: true, profiles: true, taskDeltas: true, taskSummaries: true, announcements: true, announcementOptions: true, announcementRichText: true, announcementAuthorFilter: true, announcementReadFilter: true, collaboration: true, channelFiles: true, channelOrganization: true, channelManagement: true, defaultChannels: true, channelAccessSettings: true, directHiding: true, channelPolls: true, taskAnswers: true, shortAnswerForms: true, mixedAnswerForms: true, threads: true, taskLists: true, taskReminders: true, taskNotificationRead: true, submissionConversations: true, channelWideMentions: true },
         notifications: db.prepare(`SELECT n.id,n.task_id AS taskId,n.message,n.comment_id AS commentId,n.conversation_id AS conversationId,n.created_at AS createdAt FROM notifications n WHERE n.user_id=? AND n.read=0
           AND (EXISTS(SELECT 1 FROM members m WHERE m.task_id=n.task_id AND m.user_id=n.user_id) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=n.task_id AND t.creator_id=n.user_id)
           OR EXISTS(SELECT 1 FROM assignment_corrections c WHERE c.result_notice=n.id AND c.requester=n.user_id)) ORDER BY n.id DESC`).all(user.id),
         mentions: db.prepare(`SELECT m.id AS messageId,m.channel_id AS channelId,COALESCE(m.parent_id,m.id) AS rootId,m.body,m.author_id AS authorId FROM mentions n JOIN channel_messages m ON m.id=n.message_id JOIN channels c ON c.id=m.channel_id WHERE n.user_id=? AND n.read=0 AND m.deleted=0 AND ${announcements.visibleSql('COALESCE(m.parent_id,m.id)',user)} AND (c.id='00000000-0000-4000-8000-000000000001' OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=?)) ORDER BY m.seq DESC LIMIT 100`).all(user.id,user.id),
-        workLinksRevision: workLinks.revision(), serverTime: now()
+        calendarImports: true, calendarDocumentImportEnabled: user.role==='admin' || staffImportEnabled(),
+        ...calendarSnapshot(db, options.has('sinceDirectory') && !directoryUnchanged ? null : options.get('sinceCalendar'), user, announcements), workLinksRevision: workLinks.revision(), serverTime: now()
       })
     }
     requireThat(!user.must_change, '임시 비밀번호를 먼저 변경해 주세요.', 403)
+    if (path.startsWith('/api/notes') && await notes(req,res,path,user)) return
     if ((path === '/api/mail-archives' || path.startsWith('/api/mail-archives/')) && await archiveRoute(req,res,path,user)) return
+    if (path === '/api/calendar-import' && req.method === 'POST') {
+      const input = await body(req, 4_000_000)
+      user = actor(req)
+      const result = await importCalendar(user,input)
+      const current = actor(req)
+      requireThat(current.id===user.id && current.role===user.role,'학교 계정 권한이 변경되었습니다.',403)
+      return send(res,result)
+    }
+    if (path === '/api/calendar' && req.method === 'POST') {
+      const input = await body(req, 100_000)
+      user = actor(req)
+      return send(res, transaction(() => changeCalendar(db, user, input, requireThat, announcements)))
+    }
     if (path === '/api/work-links') return workLinks.handle(req,res)
     if (path === '/api/timetables/week' && req.method === 'GET') return send(res, personalWeek(db, user.id, new URL(req.url, 'http://localhost').searchParams.get('date'), requireThat))
     if (path === '/api/timetables/day' && req.method === 'GET') {
@@ -960,7 +1001,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
         const existing = db.prepare('SELECT channel_id,author_id,seq,parent_id FROM channel_messages WHERE id=?').get(messageId)
         if (existing) {
           requireThat(existing.channel_id === id && existing.author_id === user.id && existing.parent_id === parentId, '요청 번호가 이미 사용 중입니다.', 409)
-          return send(res, { id: messageId, seq: existing.seq, message: messageView(db.prepare('SELECT * FROM channel_messages WHERE id=?').get(messageId), user) })
+          return send(res, { id: messageId, seq: existing.seq, message: messageView(sentMessage.get(messageId), user) })
         }
         requireThat(input.mentionIds===undefined || Array.isArray(input.mentionIds),'멘션 대상을 확인하세요.')
         requireThat(input.notifyAll === undefined || typeof input.notifyAll === 'boolean', '알림 대상을 확인하세요.')
@@ -1006,7 +1047,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
           }
           return result
         })
-        return send(res, { id: messageId, seq: Number(inserted.lastInsertRowid), message: messageView(db.prepare('SELECT * FROM channel_messages WHERE id=?').get(messageId), user) }, 201)
+        return send(res, { id: messageId, seq: Number(inserted.lastInsertRowid), message: messageView(sentMessage.get(messageId), user) }, 201)
       }
     }
     if (req.method === 'POST' && path === '/api/notifications/read') {
@@ -1028,7 +1069,14 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
       const profile = profiles.prepare(input.profile, user.id)
       transaction(() => {
         db.prepare('UPDATE users SET name=?,department=? WHERE id=?').run(name, department, user.id)
+        // Self-reported assignments cannot grant access to another team's events.
+        const pending = db.prepare('INSERT OR IGNORE INTO calendar_pending VALUES(?,?)')
+        if (user.role!=='admin') {
+          if (department!==user.department) pending.run(user.id,'department')
+          if (profile.grade!==(profiles.get(user.id).grade ?? null)) pending.run(user.id,'grade')
+        }
         profiles.save(user.id, profile)
+        syncCalendarDirectory(db)
       })
       return send(res, { user: publicUser(profiles.get(user.id)) })
     }
@@ -1064,6 +1112,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
           insert.run(id, row.username, row.name, row.department, row.encoded)
           joinChannel.run(announcementChannelId, id)
         }
+        syncCalendarDirectory(db)
       })
       return send(res, { count: prepared.length }, 201)
     }
@@ -1084,6 +1133,7 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
         db.prepare('INSERT INTO users VALUES (?,?,?,?,?,1,1,?)').run(id, username, name, department, role, encoded)
         db.prepare('INSERT OR IGNORE INTO channel_members VALUES (?,?)').run(announcementChannelId,id)
         if (profile) profiles.save(id, profile)
+        syncCalendarDirectory(db)
       })
       return send(res, { id }, 201)
     }
@@ -1105,6 +1155,10 @@ export function createSchoolServer({ db, tls, releaseDirectory, releasePublisher
         if (profile) profiles.save(target.id, profile)
         db.prepare('UPDATE users SET name=?,department=?,role=?,active=? WHERE id=?').run(name, department, role, input.active === undefined ? target.active : Number(input.active), target.id)
         if (encoded) db.prepare('UPDATE users SET password=?,must_change=1 WHERE id=?').run(encoded, target.id)
+        const approve = db.prepare('DELETE FROM calendar_pending WHERE user_id=? AND field=?')
+        if (input.department!==undefined) approve.run(target.id,'department')
+        if (input.profile?.grade!==undefined) approve.run(target.id,'grade')
+        syncCalendarDirectory(db)
         if (encoded || input.active === false || role !== target.role) db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id)
       })
       return send(res, { ok: true })
@@ -1427,7 +1481,7 @@ async function main() {
   requireThat(Number.isInteger(port) && port > 0 && port <= 65535, '서버 포트를 확인해 주세요.')
   const origin = schoolOrigin(config, host)
   const tls = schoolTls(configPath, config, host)
-  const server = createSchoolServer({ db, tls, releaseDirectory: resolve(dirname(databasePath), 'releases'), releasePublisher: config.releasePublisher, allowedNetworks: config.allowedNetworks })
+  const server = createSchoolServer({ db, tls, calendarKeyPath: relativePath('calendar-secrets.key'), releaseDirectory: resolve(dirname(databasePath), 'releases'), releasePublisher: config.releasePublisher, allowedNetworks: config.allowedNetworks })
   let loopback
   if (config.loopbackHttp === true && isSchoolLanIPv4(host)) {
     requireThat(networkAllowlist(config.allowedNetworks)?.check('127.0.0.1'), '로컬 접속을 병행하려면 허용 대역에 127.0.0.1/32를 포함해 주세요.')

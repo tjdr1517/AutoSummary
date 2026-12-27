@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 export function installMessageArchives(db) {
   db.exec(`
@@ -14,6 +14,11 @@ export function installMessageArchives(db) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL REFERENCES users(id), mailbox TEXT NOT NULL,
       ref TEXT NOT NULL, direction TEXT NOT NULL, message TEXT NOT NULL, rich TEXT NOT NULL,
       search_text TEXT NOT NULL, has_files INTEGER NOT NULL, UNIQUE(owner,mailbox,ref)
+    );
+    CREATE TABLE IF NOT EXISTS mail_backup_files (
+      copy_id INTEGER NOT NULL REFERENCES mail_copies(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL, digest TEXT NOT NULL, data BLOB NOT NULL,
+      PRIMARY KEY(copy_id,position)
     );
     CREATE TABLE IF NOT EXISTS mail_filings (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, copy_id INTEGER NOT NULL REFERENCES mail_copies(id) ON DELETE CASCADE,
@@ -112,11 +117,19 @@ export function messageArchiveRoutes({ db, requireThat, actor, body, transaction
       const rows = db.prepare(`SELECT -c.id AS key,c.ref,c.message,f.seq FROM mail_copies c JOIN mail_filings f ON c.id=f.copy_id
         WHERE c.owner=? AND c.mailbox=? AND f.folder=? AND f.seq<? AND c.has_files>=? AND instr(c.search_text,?)>0 ORDER BY f.seq DESC LIMIT ?`)
         .iterate(owner,box,id,before,Number(params.get('files')==='1'),(params.get('q')||'').toLowerCase(),limit+1)
+      const fileInfo = db.prepare('SELECT position,digest,length(data) AS size FROM mail_backup_files WHERE copy_id=?')
       const messages = []
       let size = 0, cursor, hasMore = false
       for (const row of rows) {
         if (messages.length === limit || (messages.length && size+Buffer.byteLength(row.message)>8*1024*1024)) { hasMore=true; break }
-        messages.push({...JSON.parse(row.message),key:row.key,archiveRef:row.ref})
+        const message = JSON.parse(row.message)
+        if (message.attachments.length) {
+          for (const file of fileInfo.all(-row.key)) {
+            const attachment = message.attachments[file.position]
+            if (attachment) attachment.backup = { mailbox:box, digest:file.digest, size:file.size }
+          }
+        }
+        messages.push({...message,key:row.key,archiveRef:row.ref,archiveMailbox:box})
         cursor=row.seq
         size+=Buffer.byteLength(row.message)
       }
@@ -168,6 +181,45 @@ export function messageArchiveRoutes({ db, requireThat, actor, body, transaction
         }
       })
       send(res,catalog(owner,box))
+    } else if (['GET','POST'].includes(req.method) && /^backup-files\/[0-9a-f]{64}\/\d{1,6}$/.test(part)) {
+      const [,ref,index] = part.split('/'), position = Number(index)
+      const data = req.method === 'POST' ? await body(req,20*1024*1024,true) : undefined
+      requireThat(actor(req).id === owner,'학교 계정이 변경되었습니다.',403)
+      const record = db.prepare('SELECT id,message FROM mail_copies WHERE owner=? AND mailbox=? AND ref=?').get(owner,box,ref)
+      const attachment = record && JSON.parse(record.message).attachments[position]
+      requireThat(attachment,'첨부파일을 찾을 수 없습니다.',404)
+      if (data) {
+        requireThat(data.length && (!attachment.size || attachment.size === data.length),'첨부파일 크기가 다릅니다.')
+        const checksum = createHash('sha256').update(data).digest('hex')
+        requireThat(checksum === req.headers['x-content-sha256'],'첨부파일 전송 결과가 일치하지 않습니다.')
+        const old = db.prepare('SELECT digest FROM mail_backup_files WHERE copy_id=? AND position=?').get(record.id,position)
+        requireThat(!old || old.digest === checksum,'이미 다른 내용의 원본이 보관되어 있습니다.',409)
+        if (!old) db.prepare('INSERT INTO mail_backup_files VALUES(?,?,?,?)').run(record.id,position,checksum,data)
+        send(res,{added:!old,digest:checksum})
+      } else {
+        const file = db.prepare('SELECT data FROM mail_backup_files WHERE copy_id=? AND position=?').get(record.id,position)
+        requireThat(file,'보관한 첨부 원본을 찾을 수 없습니다.',404)
+        res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'no-store'})
+        res.end(file.data)
+      }
+    } else if (req.method === 'POST' && part === 'backup-import') {
+      const input = await body(req,32*1024*1024)
+      requireThat(actor(req).id === owner && Array.isArray(input?.items) && input.items.length > 0 && input.items.length <= 50 &&
+        typeof input.mailboxLabel === 'string' && input.mailboxLabel.length <= 255, '가져올 백업 내용을 확인해 주세요.')
+      const added = transaction(() => {
+        db.prepare('INSERT OR IGNORE INTO mail_accounts VALUES(?,?,?)').run(owner, box, input.mailboxLabel)
+        const file = db.prepare('INSERT OR IGNORE INTO mail_filings(copy_id,folder) VALUES(?,?)')
+        const destinations = new Map()
+        let count = 0
+        for (const item of input.items) {
+          requireThat(item?.message && ['recv','send'].includes(item.message.direction), '쪽지 방향을 확인해 주세요.')
+          const name = item.message.direction === 'recv' ? '가져온 받은 쪽지' : '가져온 보낸 쪽지'
+          if (!destinations.has(name)) destinations.set(name, createFolder(owner,box,name,true))
+          count += Number(file.run(copyId(owner,box,item),destinations.get(name)).changes)
+        }
+        return count
+      })
+      send(res,{ added })
     } else if (req.method === 'POST' && ['save','import'].includes(part)) {
       const input = await body(req,32*1024*1024)
       requireThat(actor(req).id === owner && input && typeof input === 'object','계정을 다시 확인해 주세요.')

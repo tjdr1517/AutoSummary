@@ -35,27 +35,32 @@ export async function registerForwardedFile(path: string, name: string): Promise
   assets.set(item.id, { ...item, path, modified: info.mtimeMs, created: Date.now(), kind: 'file' })
   return item
 }
-export async function chooseMessageAssets(window: BrowserWindow, kind: 'image' | 'file', paths?: string[]): Promise<MessageComposeAsset[]> {
+export async function chooseMessageAssets(window: BrowserWindow, kind: 'image' | 'file', paths?: (string | Uint8Array)[]): Promise<MessageComposeAsset[]> {
   if (kind !== 'image' && kind !== 'file') throw new Error('지원하지 않는 첨부 형식입니다.')
   const result = paths ? { filePaths: paths, canceled: false } : await dialog.showOpenDialog(window, { title: kind === 'image' ? '본문에 넣을 사진' : '쪽지에 첨부할 파일', properties: ['openFile', 'multiSelections'], ...(kind === 'image' ? { filters: [{ name: '사진', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }] } : {}) })
   if (result.canceled) return []
   pruneExpiredAssets()
   const selected: Asset[] = []
-  for (const path of result.filePaths) {
-    const info = await stat(path)
-    if (!info.isFile()) throw new Error('첨부할 파일을 선택해 주세요.')
-    const name = basename(path)
+  for (const source of result.filePaths) {
+    const path = typeof source === 'string' ? source : ''
+    const info = path ? await stat(path) : null
+    if (info && !info.isFile()) throw new Error('첨부할 파일을 선택해 주세요.')
+    if (!info && (kind !== 'image' || !(source instanceof Uint8Array) || !source.length || source.length > 20 * 1024 * 1024)) {
+      throw new Error('20 MB 이하의 이미지를 붙여넣어 주세요.')
+    }
+    const name = path ? basename(path) : '붙여넣은 이미지.png'
     if (/[|\r\n]/.test(path)) throw new Error('파일 이름이나 경로에 | 또는 줄바꿈을 사용할 수 없습니다.')
     let dataUrl: string | undefined
     if (kind === 'image') {
-      let image = nativeImage.createFromBuffer(await readFile(path))
+      const bytes = typeof source === 'string' ? await readFile(path) : Buffer.from(source)
+      let image = nativeImage.createFromBuffer(bytes)
       if (image.isEmpty()) throw new Error('사진을 읽을 수 없습니다.')
       const size = image.getSize()
       if (Math.max(size.width, size.height) > 1600) image = image.resize(size.width >= size.height ? { width: 1600 } : { height: 1600 })
       // JPEG drops alpha and turns transparent artwork black. Keep PNG transparency.
       dataUrl = `data:image/png;base64,${image.toPNG().toString('base64')}`
     }
-    selected.push({ id: randomUUID(), name, size: info.size, path, modified: info.mtimeMs, created: Date.now(), kind, ...(dataUrl ? { dataUrl } : {}) })
+    selected.push({ id: randomUUID(), name, size: info?.size ?? source.length, path, modified: info?.mtimeMs ?? 0, created: Date.now(), kind, ...(dataUrl ? { dataUrl } : {}) })
   }
   selected.forEach(asset => assets.set(asset.id, asset))
   return selected.map(({ id, name, size, dataUrl }) => ({ id, name, size, ...(dataUrl ? { dataUrl } : {}) }))

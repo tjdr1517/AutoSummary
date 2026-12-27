@@ -138,6 +138,7 @@ async function verify() {
     await run("const nameField=document.querySelector('.ce-field input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(nameField,'교직원 기본'); nameField.dispatchEvent(new Event('input',{bubbles:true}))")
     await click('채널 만들기')
     await until(async () => (await request('admin-items',{kind:'channels'})).items.some(row=>row.title==='교직원 기본' && row.lockLeave && row.memberIds.length===5),'default channel created with all staff')
+    await until(() => run("document.querySelector('.channel-main')?.getAttribute('aria-label') === '교직원 기본 대화'"), 'open newly created channel after refresh')
     console.log('PASS: administrator dev UI, unlimited sessions, real Excel template and import, unique and ambiguous matches, manual timetable creation and access logs')
   } finally {
     server.closeSchoolEvents()

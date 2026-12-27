@@ -30,7 +30,7 @@ const content = `
   }
   createRoot(document.getElementById('root')).render(<Demo/>)
 `
-buildSync({stdin:{resolveDir:root,loader:'tsx',contents:content},bundle:true,jsx:'automatic',loader:{'.ttf':'file','.png':'file'},outfile:path.join(dir,'app.js')})
+buildSync({stdin:{resolveDir:root,loader:'tsx',contents:content},bundle:true,jsx:'automatic',loader:{'.ttf':'file','.png':'file','.svg':'file'},outfile:path.join(dir,'app.js')})
 fs.writeFileSync(path.join(dir,'index.html'),'<meta charset="utf-8"><link rel="stylesheet" href="app.css"><style>#root>.school-workspace{height:100vh}</style><div id="root"></div><script src="app.js"></script>')
 app.whenReady().then(async()=>{
   const win=new BrowserWindow({width:1250,height:820,show:false,webPreferences:{backgroundThrottling:false}})
@@ -38,7 +38,7 @@ app.whenReady().then(async()=>{
   const click=async(selector,label)=>{await run(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(b=>b.textContent.trim()===${JSON.stringify(label)}).click()`);await settle()}
   try {
     await win.loadFile(path.join(dir,'index.html'));await settle()
-    assert.equal(await run("document.querySelector('.hub-navigation').textContent.includes('학교 관리 센터')"),false)
+    assert.equal(await run("document.querySelector('#school-account-options').textContent.includes('학교 관리 센터')"),false)
     assert.equal(await run("document.querySelector('.tt-home')"),null)
     await click('.tt-first-link','내 시간표 연결하기')
     assert.equal(await run("document.querySelectorAll('.tt-picker li').length"),1)
@@ -57,7 +57,8 @@ app.whenReady().then(async()=>{
     assert.ok(await run("document.querySelector('.tt-picker').textContent.includes('나선생 · 12번')"))
     await run("document.querySelector('.modal-head button').click()");await settle()
     await run('window.asAdmin()');await settle()
-    await click('.hub-navigation button','학교 관리 센터')
+    await run("document.querySelector('.hub-profile-trigger').click()");await settle()
+    await click('#school-account-options button','학교 관리 센터')
     assert.equal(await run("document.querySelector('[role=dialog]')===null"),true)
     assert.equal(await run("document.querySelector('.admin-facts').textContent.includes('미연결 37명')"),true)
     assert.equal(await run("document.querySelector('.admin-audit-feed').textContent.includes('계정 등록')"),true)

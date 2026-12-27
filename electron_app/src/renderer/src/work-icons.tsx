@@ -1,5 +1,15 @@
 export function WorkIcon({ name, size = 20 }: { name: string; size?: number }): React.JSX.Element {
   const paths: Record<string, React.ReactNode> = {
+    folder: <path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>,
+    sidebarOpen: <><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16m5-11 3 3-3 3"/></>,
+    sidebarClose: <><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16m8-11-3 3 3 3"/></>,
+    agendaPanel: <><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16M6.5 9h4M6.5 13h4"/></>,
+    tiles: <>{[3, 14].flatMap(x => [3, 14].map(y => <rect key={x + '-' + y} x={x} y={y} width="7" height="7" rx="1.6"/>))}</>,
+    eyeOff: <><path d="M3 3l18 18M9 5.5A10 10 0 0 1 12 5c6 0 10 7 10 7s-1 2-3 4M6 7C3.5 9 2 12 2 12s4 7 10 7c1.6 0 3-.4 4.3-1M10 10a3 3 0 0 0 4 4"/></>,
+    eye: <><path d="M2 12S6 5 12 5s10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>,
+    palette: <><path d="M12 3a9 9 0 0 0 0 18h1.5a2 2 0 0 0 1.7-3c-1.6-2.7 0-4 2-4H19a2 2 0 0 0 2-2A9 9 0 0 0 12 3Z"/><path strokeWidth="3" d="M7 12h.01M10 8h.01M15 8h.01"/></>,
+    play: <path fill="currentColor" stroke="none" d="M7 4.5a1 1 0 0 1 1.5-.86l12 7.5a1 1 0 0 1 0 1.72l-12 7.5A1 1 0 0 1 7 19.5Z"/>,
+    pause: <path strokeWidth="4" d="M8 6v12m8-12v12"/>,
     table: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 4v16"/></>,
     pin: <path d="M8 3h8l-1 7 3 3v1H6v-1l3-3-1-7ZM12 14v7" />,
     type: <path d="M3 5h12M9 5v15M15 10h7m-3.5 0v10" />,

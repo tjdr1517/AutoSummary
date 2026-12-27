@@ -1,5 +1,5 @@
 .modal-backdrop:has(.channel-editor) { padding: clamp(12px, 3vmin, 32px); grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
-.modal:has(> .channel-editor) { width: min(960px, 90vw, 100%); height: min(620px, 84dvh); max-height: 100%; }
+.modal:has(> .channel-editor) { width: min(1040px, 100%); height: min(680px, 100%); max-height: 100%; }
 .modal:has(> .channel-editor .channel-editor-body:not(.with-people)) { width: min(620px, 90vw, 100%); height: auto; }
 .modal:has(> .channel-editor) > .modal-head { flex: none; }
 .channel-editor { display: flex; flex: 1; flex-direction: column; min-height: 0; font-size: 14px; color: var(--text); }
@@ -69,7 +69,7 @@
   .ce-footer { padding-block: 8px; }
 }
 @media (max-width: 680px) {
-  .modal:has(> .channel-editor) { width: 100%; height: min(620px, 90dvh); }
+  .modal:has(> .channel-editor) { width: 100%; height: min(620px, 100%); }
   .channel-editor-body.with-people { grid-template-columns: minmax(155px, 34%) minmax(0, 1fr); }
   .ce-info, .ce-people { padding: 15px; }
   .ce-info { gap: 14px; }
@@ -83,7 +83,9 @@
   .ce-list { flex-basis: 0; }
 }
 
-.modal:has(> .direct-editor) { width: min(680px, 92vw); height: min(540px, 82dvh); }
+.modal:has(> .direct-editor) { width: min(740px, 100%); height: min(600px, 100%); }
 .direct-editor .channel-editor-body.with-people { display: flex; flex-direction: column; overflow: hidden; }
+.direct-editor .ce-footer > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.direct-editor .ce-footer > button { flex: none; }
 .direct-editor .ce-people { flex: 1; min-height: 0; border: 0; }
 .direct-editor .ce-person .ce-online { color: var(--accent); font-size: 11px; }

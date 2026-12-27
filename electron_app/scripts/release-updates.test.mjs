@@ -22,21 +22,33 @@ const { privateKey, publicKey } = generateKeyPairSync('ed25519')
 const bytes = Buffer.from('MZ test bytes, not an executable')
 const file = { version: '1.8.0', size: bytes.length, sha512: createHash('sha512').update(bytes).digest('base64') }
 const signed = signRelease(file, privateKey)
-test('a published release triggers a checked update and one popup per version', async t => {
+async function updateSession(t) {
   const app = Object.assign(new EventEmitter(), { isPackaged: true, getVersion: () => '1.3.12' })
-  const events = new EventEmitter(), messages = [], handlers = new Map()
+  const events = new EventEmitter(), dialogs = [], notices = [], handlers = new Map()
+  const win = { webContents: { send() {} }, isDestroyed: () => false, isFocused: () => false }
+  const event = { sender: win.webContents }
+  const calls = { checks: 0, opened: 0, installed: 0, response: 1 }
+  class Notification extends EventEmitter {
+    static isSupported() { return true }
+    constructor(options) { super(); this.options = options }
+    show() { notices.push(this) }
+    close() { this.closed = true }
+  }
   const updater = Object.assign(new EventEmitter(), {
     netSession: { fetch() {}, webRequest: { onBeforeRequest() {} } }, setFeedURL() {},
+    quitAndInstall() { calls.installed++ },
     async checkForUpdates() {
-      checks++
+      calls.checks++
       this.emit('update-available', { version: '1.3.13' })
-      this.emit('update-downloaded', { version: '1.3.13' })
       return {}
     }
   })
-  let checks = 0, opened = 0
   const deps = {
-    electron: { app, dialog: { async showMessageBox(options) { messages.push(options); return { response: 1 } } } },
+    electron: { app, Notification, dialog: { async showMessageBox(parent, options) {
+      assert.equal(parent, win)
+      dialogs.push(options)
+      return { response: calls.response }
+    } } },
     'electron-updater': { Provider: class {}, NsisUpdater: class { constructor() { return updater } } },
     './school': { schoolConnection: () => ({}), schoolReleaseEvents: events },
     './school-deployment': { bundledSchoolUrl: () => 'https://127.0.0.1', schoolClientCA: () => undefined },
@@ -49,18 +61,91 @@ test('a published release triggers a checked update and one popup per version', 
   const target = { exports: {} }, require = createRequire(import.meta.url)
   new Function('module', 'exports', 'require', 'process', compiled.outputFiles[0].text)(
     target, target.exports, id => deps[id] ?? require(id), { platform: 'win32', resourcesPath: '/fixture' })
-  target.exports.registerUpdates(() => null, (id, fn) => handlers.set(id, fn), () => opened++)
+  target.exports.registerUpdates(() => win, (id, fn) => handlers.set(id, fn), () => calls.opened++)
   t.after(() => app.emit('before-quit'))
+  const invoke = (action, ...args) => handlers.get('updates:' + action)(event, ...args)
+  return { win, updater, events, calls, notices, dialogs, invoke, state: () => invoke('status') }
+}
+
+test('publishing shows progress without a dialog and only notifies once the download is ready', async t => {
+  const { updater, events, calls, state, notices, dialogs } = await updateSession(t)
   events.emit('published', '1.3.12')
-  assert.equal(checks, 0)
+  assert.equal(calls.checks, 0)
   events.emit('published', '1.3.13')
   await new Promise(resolve => setImmediate(resolve))
   events.emit('published', '1.3.13')
-  assert.equal(checks, 1)
-  updater.emit('update-available', { version: '1.3.13' })
-  assert.equal(messages.length, 1)
-  assert.match(messages[0].message, /1\.3\.13/)
-  assert.equal(opened, 0)
+  assert.equal(calls.checks, 1)
+  assert.equal(state().phase, 'downloading')
+  updater.emit('download-progress', { percent: 52.7 })
+  updater.emit('download-progress', { percent: NaN })
+  assert.equal(state().progress, 52)
+  updater.emit('download-progress', { percent: 100 })
+  assert.equal(state().phase, 'downloading')
+  assert.equal(notices.length, 0)
+  updater.emit('update-downloaded', { version: '1.3.13' })
+  updater.emit('update-downloaded', { version: '1.3.13' })
+  updater.emit('download-progress', { percent: 99 })
+  assert.equal(state().phase, 'ready')
+  assert.equal(state().progress, undefined)
+  assert.equal(notices.length, 1)
+  assert.match(notices[0].options.title, /1\.3\.13/)
+  notices[0].emit('click')
+  assert.equal(calls.opened, 1)
+  assert.equal(dialogs.length, 0)
+  assert.equal(calls.installed, 0)
+})
+
+test('ready banner can be deferred for one hour, and installation requires confirmation', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const { win, updater, state, notices, dialogs, calls, invoke } = await updateSession(t)
+  win.isFocused = () => true
+  await invoke('check')
+  updater.emit('update-downloaded', { version: '1.3.13' })
+  assert.equal(notices.length, 0)
+  await invoke('remind-later', '1.3.12')
+  assert.equal(state().remindAt, undefined)
+  await invoke('remind-later', '1.3.13')
+  assert.equal(state().remindAt, Date.now() + 3600000)
+  win.isFocused = () => false
+  t.mock.timers.tick(3599999)
+  assert.equal(notices.length, 0)
+  t.mock.timers.tick(1)
+  assert.equal(state().remindAt, undefined)
+  assert.equal(notices.length, 1)
+  assert.equal(updater.autoInstallOnAppQuit, false)
+  await invoke('install')
+  assert.equal(dialogs[0].defaultId, dialogs[0].cancelId)
+  assert.equal(calls.installed, 0)
+  assert.equal(state().phase, 'ready')
+  await invoke('remind-later', '1.3.13')
+  calls.response = 0
+  await Promise.all([invoke('install'), invoke('install')])
+  t.mock.timers.tick(3600000)
+  assert.equal(calls.installed, 1)
+  assert.equal(notices.length, 1)
+  assert.equal(state().phase, 'installing')
+})
+
+test('retry and a superseding release cannot show a stale reminder', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const { updater, state, notices, events, invoke } = await updateSession(t)
+  await invoke('check')
+  updater.emit('error', new Error('offline'))
+  assert.equal(state().phase, 'error')
+  await invoke('check')
+  updater.emit('update-downloaded', { version: '1.3.13' })
+  await invoke('remind-later', '1.3.13')
+  updater.checkForUpdates = async () => {
+    updater.emit('update-available', { version: '1.3.14' })
+    updater.emit('update-downloaded', { version: '1.3.14' })
+    return {}
+  }
+  events.emit('published', '1.3.14')
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(3600000)
+  assert.equal(state().version, '1.3.14')
+  assert.equal(state().remindAt, undefined)
+  assert.equal(notices.length, 2)
 })
 const feed = new URL('http://192.168.10.20:17454/updates/')
 

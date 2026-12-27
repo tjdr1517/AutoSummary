@@ -39,6 +39,7 @@ export function saveSchoolSnapshot(data: SchoolSnapshot): void {
     user: data.user, users: data.directoryUnchanged ? snapshot?.users ?? [] : data.users,
     organization: data.directoryUnchanged ? snapshot?.organization : data.organization,
     channels: data.channels, myTimetable: data.myTimetable, capabilities: data.capabilities,
+    calendar: data.calendarUnchanged ? snapshot?.calendar : data.calendar,
     tasks: [], notifications: [], serverTime: data.serverTime
   }
   if (snapshot && JSON.stringify({...next,serverTime:snapshot.serverTime}) === JSON.stringify(snapshot)) return

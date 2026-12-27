@@ -211,17 +211,39 @@ export function ChannelGroups({ channels, activeChannel, render, attentionCounts
     }
   }, [activeId, activeDirect, isAnnouncement])
 
+  const list = useRef<HTMLDivElement>(null)
+  const filter = useRef<HTMLInputElement>(null)
   const direct = tab === 'direct'
   const rooms = channels.filter(c => !c.hidden && !c.archived && !c.announcements)
   const browse = direct ? undefined : onBrowseChannels
   const search = browse ? '' : query.trim().toLocaleLowerCase('ko')
   const visible = rooms.filter(c => Boolean(c.direct) === direct && c.name.toLocaleLowerCase('ko').includes(search))
     .sort((a, b) => {
-      const priority = direct
-        ? (b.lastMessage?.createdAt || '').localeCompare(a.lastMessage?.createdAt || '')
-        : Number(Boolean(b.starred)) - Number(Boolean(a.starred))
+      const favorite = Number(Boolean(b.starred)) - Number(Boolean(a.starred))
+      const priority = favorite || (direct ? (b.lastMessage?.createdAt || '').localeCompare(a.lastMessage?.createdAt || '') : 0)
       return priority || a.name.localeCompare(b.name, 'ko', { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id)
     })
+  const activeIndex = visible.findIndex(item => item.id === activeId)
+  useEffect(() => {
+    const container = list.current
+    if (!container) return
+    if (activeIndex < 0 || search) {
+      container.scrollTop = 0
+      return
+    }
+    // Scroll just the conversation list, leaving the rest of the sidebar in place.
+    const reveal = () => {
+      const row = container.querySelector('button[aria-current="page"]')
+      if (!row) return
+      const item = row.getBoundingClientRect()
+      const bounds = container.getBoundingClientRect()
+      if (item.top < bounds.top) container.scrollTop += item.top - bounds.top
+      else if (item.bottom > bounds.bottom) container.scrollTop += item.bottom - bounds.bottom
+    }
+    const observer = new ResizeObserver(reveal)
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [activeId, activeIndex, tab, search])
   const create = direct ? onCreateDirect : onCreateChannel
   const createLabel = direct ? '새 개인 대화' : '새 대화 채널 만들기'
   return <>
@@ -236,12 +258,31 @@ export function ChannelGroups({ channels, activeChannel, render, attentionCounts
     </div>
     <div className="conversation-tools">
       {browse ? <button type="button" className="channel-directory-trigger" onClick={browse}><WorkIcon name="search" size={15}/>학교 채널 찾기</button> :
-      <label className="channel-filter-wrap"><WorkIcon name="search" size={15}/><input className="channel-filter" aria-label="대화방 빠르게 찾기" placeholder={direct ? '개인 대화 찾기' : '학교 채널 찾기'} value={query} onChange={e => setQuery(e.target.value)}/>{query && <button type="button" aria-label="대화방 검색 지우기" onClick={()=>setQuery('')}><WorkIcon name="close" size={14}/></button>}</label>}
+      <div className="channel-filter-wrap">
+        <WorkIcon name="search" size={15}/>
+        <input ref={filter} className="channel-filter" aria-label={direct ? '개인 대화 찾기' : '학교 채널 찾기'}
+          placeholder={direct ? '개인 대화 찾기' : '학교 채널 찾기'} value={query} onChange={e => setQuery(e.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return
+            if (event.key === 'Escape' && query) { event.stopPropagation(); setQuery('') }
+            if (event.key === 'ArrowDown' || (event.key === 'Enter' && search)) {
+              const first = list.current?.querySelector<HTMLButtonElement>('.channel-group button')
+              if (!first) return
+              event.preventDefault()
+              if (event.key === 'ArrowDown') first.focus()
+              else first.click()
+            }
+          }}/>
+        {query && <button type="button" aria-label="대화방 검색 지우기" onClick={() => { setQuery(''); filter.current?.focus() }}><WorkIcon name="close" size={14}/></button>}
+      </div>}
       {create && <button type="button" className="channel-group-create" aria-label={createLabel} title={createLabel} disabled={direct ? createDirectDisabled : createChannelDisabled} onClick={create}><WorkIcon name="plus" size={17}/></button>}
     </div>
-    <div className="conversation-list" key={tab}>
+    <div className="conversation-list" key={tab} ref={list}>
       {visible.length > 0 && <div className={`channel-group channel-group-${tab}`}>{visible.map(render)}</div>}
-      {!visible.length && <p className="channel-group-hint" role="status">{search ? '일치하는 대화방이 없습니다.' : direct ? '아직 개인 대화가 없습니다.' : '표시할 학교 채널이 없습니다.'}</p>}
+      {!visible.length && <div className="channel-group-empty">
+        <p className="channel-group-hint" role="status">{search ? '검색 결과가 없습니다.' : direct ? '아직 개인 대화가 없습니다.' : '참여 중인 채널이 없습니다.'}</p>
+        {direct && create && !createDirectDisabled && <button type="button" onClick={create}><WorkIcon name="plus" size={15}/>새 개인 대화</button>}
+      </div>}
       {!direct && children}
     </div>
   </>

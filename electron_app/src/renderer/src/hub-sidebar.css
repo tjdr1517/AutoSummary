@@ -1,0 +1,86 @@
+.hub-menu-switch { position: relative; height: 0; z-index: 1; }
+.hub-menu-switch button, .hub-channel-trigger {
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: #d1cadd;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.hub-menu-switch button { position: absolute; right: 3px; top: 2px; width: 30px; height: 30px; padding: 0; }
+.hub-sidebar .hub-navigation button.home-edit-entry { right: 38px; }
+.hub-sidebar[data-compact=true] {
+  width: 60px;
+  padding: 10px 8px;
+  scrollbar-width: none;
+}
+.hub-sidebar[data-compact=true] .hub-menu-switch { height: 44px; }
+.hub-sidebar[data-compact=true] .hub-menu-switch button { position: static; width: 100%; height: 38px; }
+.hub-sidebar[data-compact=true] > .hub-navigation {
+  gap: 4px;
+  min-height: auto;
+  max-height: none;
+  overflow: visible;
+  flex: none;
+}
+.hub-sidebar[data-compact=true] :is(.hub-navigation > button, .hub-mail-entry > button, .hub-channel-trigger, .hub-profile-trigger) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  width: 100%;
+  min-height: 39px;
+  gap: 0;
+  border-radius: 7px;
+}
+.hub-sidebar[data-compact=true] :is(.hub-navigation > button, .hub-mail-entry > button) > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.hub-sidebar[data-compact=true] :is(.hub-profile-name, .hub-profile-more, #profile-server-status, .hub-mail-entry svg + span + svg) { display: none; }
+.hub-sidebar[data-compact=true] :is(.hub-navigation > button,.hub-mail-entry > button,.hub-channel-trigger) > :is(b,i) {
+  position: absolute; top: 3px; right: 4px; height: 8px; width: 8px; min-width: 0; padding: 0; background: #ff8596;
+  color: transparent; border-radius: 50%; overflow: hidden; grid-column: auto; grid-row: auto;
+}
+.hub-sidebar[data-compact=true] .hub-navigation button > .announcement-sidebar-count { background: #f5cf98; }
+.hub-channel-trigger { margin: 9px 0 12px; }
+.hub-sidebar[data-compact=true] .hub-sidebar-bottom { margin-top: auto; padding-top: 7px; }
+.hub-sidebar[data-compact=true] :is(.hub-channel-trigger[aria-pressed=true],.hub-channel-trigger:has(+ :popover-open),.hub-mail-folders:has(+ :popover-open)) { background: #ffffff20; color: white; }
+.hub-sidebar[data-compact=true] :is(.hub-channel-list,.hub-mail-navigation)[popover] {
+  position: fixed;
+  inset: 48px auto auto 66px;
+  width: min(254px, 100vw - 78px);
+  margin: 0;
+  padding: 12px;
+  background: #292735;
+  color: #eeeaf6;
+  border-radius: 10px;
+  border: 1px solid #ffffff26;
+  box-shadow: 0 6px 24px #0003;
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+}
+.hub-sidebar[data-compact=true] [popover]:is(.hub-channel-list,.hub-mail-navigation):not(:popover-open) { display: none; }
+.hub-sidebar[data-compact=true] .hub-channel-list[popover] { top: auto; bottom: max(12px, 100vh - 588px); height: fit-content; max-height: min(540px, 100vh - 60px); }
+.hub-sidebar[data-compact=true] .hub-channel-list[popover] > .conversation-list { flex: 0 1 auto; }
+.hub-sidebar[data-compact=true] .hub-mail-navigation[popover] { top: clamp(48px,100vh - 340px,185px); max-height: calc(100vh - 60px); }
+@media (hover:hover) {
+  .hub-menu-switch button:hover, .hub-channel-trigger:hover, .hub-sidebar[data-compact=true] .hub-profile-trigger:hover { background: #ffffff1c; color: white; }
+}
+@media (max-height: 560px) {
+  .hub-sidebar[data-compact=true] { padding-block: 4px; }
+  .hub-sidebar[data-compact=true] > .hub-navigation { gap: 1px; }
+  .hub-sidebar[data-compact=true] :is(.hub-navigation > button,.hub-mail-entry > button,.hub-channel-trigger,.hub-profile-trigger) { min-height: 31px; }
+  .hub-sidebar[data-compact=true] .hub-menu-switch, .hub-sidebar[data-compact=true] .hub-menu-switch button { height: 32px; }
+  .hub-channel-trigger { margin-block: 3px; }
+}
+
+@media (max-height: 430px) {
+  .hub-sidebar[data-compact=true] :is(.hub-navigation > button,.hub-mail-entry > button,.hub-channel-trigger,.hub-profile-trigger) { min-height: 28px; }
+  .hub-sidebar[data-compact=true] .hub-profile-trigger { padding: 0; }
+  .hub-sidebar[data-compact=true] .hub-sidebar-bottom { padding-top: 4px; }
+}

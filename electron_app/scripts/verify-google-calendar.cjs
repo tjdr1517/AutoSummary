@@ -1,0 +1,100 @@
+// Run with electron-vite dev --entry scripts/verify-google-calendar.cjs.
+const assert = require('node:assert/strict')
+const { once } = require('node:events')
+const { mkdtempSync, writeFileSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
+const { app, BrowserWindow } = require('electron')
+
+const profile = mkdtempSync(join(tmpdir(), 'home-dashboard-'))
+app.setPath('userData', profile)
+app.commandLine.appendSwitch('school-ui-test')
+app.commandLine.appendSwitch('test-data-dir', profile)
+async function until(check, label) {
+  for (let i = 0; i < 200; i++) {
+    const result = await check()
+    if (result) return result
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error('Timed out: ' + label)
+}
+async function verify() {
+  const { openStore, initializeAdmin, createSchoolServer } = await import('../../school_server/server.mjs')
+  const { schoolTls, schoolAuthority } = await import('../../school_server/school-tls.mjs')
+  const db = openStore(':memory:')
+  await initializeAdmin(db, 'admin', 'fixture-password')
+  const config = join(profile, 'server.json')
+  const server = createSchoolServer({ db, tls: schoolTls(config, {}, '127.0.0.1') })
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  try {
+    const address = 'https://127.0.0.1:' + server.address().port
+    process.env.COOLCALENDAR_DEV_SCHOOL_PROFILE = join(profile,'deployment.json')
+    writeFileSync(process.env.COOLCALENDAR_DEV_SCHOOL_PROFILE, JSON.stringify({serverUrl:address,certificateAuthority:schoolAuthority(config,{})}))
+    writeFileSync(join(profile,'school-connection.json'),JSON.stringify({serverUrl:address,username:'admin'}))
+    const googleTokenPath = join(profile, 'google_token.json')
+    writeFileSync(googleTokenPath, JSON.stringify({ refresh_token: 'fixture', email: 'teacher@example.com' }))
+    writeFileSync(join(profile, 'config.json'), JSON.stringify({ googleCalendarEnabled: true, googleAutoSync: false,
+      googleTokenPath, eventDir: join(profile, 'separate'), googleLocalDir: join(profile, 'events') }))
+    await import('../out/main/index.js')
+    const win = await until(() => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith(process.env.ELECTRON_RENDERER_URL)), 'dev window')
+    const run = code => win.webContents.executeJavaScript(code)
+    const click = label => until(() => run(`(() => { const b = [...document.querySelectorAll('button')].find(b => !b.disabled && b.textContent.trim().endsWith(${JSON.stringify(label)})); if (b) b.click(); return !!b })()`), label)
+    await until(() => run("document.querySelector('form.work-login input[autocomplete=username]')?.value === 'admin'"),'login')
+    await run(`const field = document.querySelector('form.work-login input[type=password]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'fixture-password'); field.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('form.work-login').requestSubmit()`)
+    await click('나중에')
+    win.webContents.setBackgroundThrottling(false)
+    // Keep desktop mouse movements from interrupting synthetic pointer capture.
+    win.setIgnoreMouseEvents(true)
+    win.showInactive()
+    win.setMinimumSize(760,540)
+    win.setContentSize(1360, 860)
+    const settle = () => run('new Promise(r => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 350) })')
+    const exists = selector => run(`!!document.querySelector(${JSON.stringify(selector)})`)
+    const wait = selector => until(() => exists(selector), selector)
+    const press = async (selector, label) => {
+      const ok = await run(`(() => {
+        const b = [...document.querySelectorAll(${JSON.stringify(selector)})].find(b => !b.disabled && (!${JSON.stringify(label)} || b.textContent.trim() === ${JSON.stringify(label)}))
+        b?.click()
+        return !!b
+      })()`)
+      assert.ok(ok, selector + ' ' + (label || ''))
+      await settle()
+    }
+    await click('캘린더')
+    await wait('.sync-top-action')
+    await press('.sync-top-action')
+    await wait('.google-panel strong')
+    assert.ok(await run("document.querySelector('.google-panel').innerText.includes('teacher@example.com')"))
+    const selected=()=>run("[...document.querySelectorAll('.google-sources input:checked')].map(i=>i.value)")
+    assert.deepEqual(await selected(),['personal'])
+    await press('.google-sources input[value=official]')
+    await press('.google-sources input[value=task]')
+    await press('.google-panel button','선택 저장')
+    await until(()=>run("!document.querySelector('.google-save')"),'saved sources')
+    await press('.modal-head .icon-button')
+    await press('.sync-top-action')
+    await wait('.google-sources')
+    assert.deepEqual(await selected(),['personal','official','task'])
+    assert.deepEqual(JSON.parse(require('node:fs').readFileSync(join(profile,'config.json'),'utf8')).googleSources.selected,['personal','official','task'])
+    await new Promise(r=>setTimeout(r,300))
+    if(process.env.CALENDAR_SHOT)writeFileSync(process.env.CALENDAR_SHOT,(await win.webContents.capturePage()).toPNG())
+    await press('.google-panel button', '연결 해제')
+    await press('.google-panel button', '이 PC에서 해제')
+    await until(() => run("document.querySelector('.google-panel')?.innerText.includes('Google 계정으로 연결')"), 'disconnected')
+    const status = await run('window.coolcalendar.googleStatus()')
+    assert.equal(status.connected, false)
+    assert.deepEqual(status.sources,['personal'])
+    assert.equal(await run("document.querySelector('.google-panel button').disabled"), !status.configured)
+    assert.equal(await run("document.querySelector('.google-panel input').checked"), false)
+    assert.ok(!await run("document.querySelector('.google-panel').innerText.includes('OAuth')"))
+    await settle()
+    const shot = join(profile, 'calendar.png')
+    writeFileSync(shot, (await win.webContents.capturePage()).toPNG())
+    console.log('PASS Google account panel, disconnect and opt-in', shot)
+  } finally {
+    server.closeSchoolEvents()
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections() })
+    db.close()
+  }
+}
+verify().then(()=>app.exit(0)).catch(error=>{console.error(error);app.exit(1)})

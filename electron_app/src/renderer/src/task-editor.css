@@ -155,7 +155,7 @@
 .task-answer-input label { display:flex; align-items:center; gap:8px; padding:6px; }
 
 .modal-backdrop:has(.task-recipient-dialog) { padding:clamp(12px, 3vmin, 32px); grid-template:minmax(0,1fr) / minmax(0,1fr); }
-.modal:has(> .task-recipient-dialog) { width:min(680px,100%); height:min(540px,84dvh); max-height:100%; }
+.modal:has(> .task-recipient-dialog) { width:min(760px,100%); height:min(620px,100%); max-height:100%; }
 .modal:has(> .task-recipient-dialog) > .modal-head { flex:none; }
 .task-recipient-dialog { flex:1; display:flex; flex-direction:column; min-height:0; }
 .task-recipient-dialog .ce-people { flex:1; min-height:0; border:0; padding-block:12px; }
@@ -253,6 +253,21 @@
   .task-progress-card header { font-size:12px; }
   .task-progress-card progress { margin:0; }
   .task-progress-card nav,.task-progress-card>small { display:none; }
-  .task-section-select { display:block; min-width:0; }
+  .task-progress-card .task-section-select { display:inline-flex; min-width:0; min-height:34px; padding:5px 10px; font-size:13px; }
   .task-scroll-editor .task-editor-scroll { padding:12px; }
+}
+
+@media (min-width: 530px) and (max-width: 760px) {
+  .task-scroll-editor .task-step-panel .task-editor-kind:has(input[name=task-kind]) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+    padding-inline: 10px;
+  }
+  .task-scroll-editor .task-editor-kind > label {
+    flex-direction: column;
+    justify-content: center;
+    padding: 9px 3px;
+    gap: 5px;
+  }
+  .task-scroll-editor .task-editor-kind b { font-size: 13px; word-break: keep-all; text-align: center; }
 }

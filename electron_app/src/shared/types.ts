@@ -11,6 +11,7 @@ export interface MessageDownloadResult {
 }
 
 export interface MessageAttachment {
+  backup?: { mailbox:string; digest:string; size:number }
   name: string
   size: number
   sourcePath: string
@@ -37,6 +38,9 @@ export interface MessageRecipient {
 }
 
 export interface Message {
+  /** Older popup rows are expanded through resolveMessagePreview before opening. */
+  preview?: boolean
+  archiveMailbox?: string
   archiveRef?: string
   archiveScope?: string
   archivedBody?: { key: number; scope: string }
@@ -58,6 +62,7 @@ export interface Message {
   attachments: MessageAttachment[]
   linkUrl: string
   receipts: MessageReceipt[]
+  incompleteRecipients?: boolean
   recipients?: MessageRecipient[]
   ccRecipients?: MessageRecipient[]
 }
@@ -72,11 +77,13 @@ export interface MessageCounts {
 }
 
 export interface MessagePageRequest {
+  preview?: boolean
   archive?: { scope: string; id: string }
   readFilter: MessageReadFilter
   messageFilter: MessageListFilter
   query: string
   beforeKey?: number
+  beforeWhen?: string
   limit?: number
 }
 
@@ -110,9 +117,13 @@ export interface MessagePage {
   counts: MessageCounts
   hasMore: boolean
   nextBeforeKey?: number
+  nextBeforeWhen?: string
 }
 
 export interface CalendarEvent {
+  calendarName?: string
+  localUid?: string
+  schoolEvent?: import('./school').SchoolEvent
   filePath: string
   date: string
   title: string
@@ -204,6 +215,10 @@ export interface AppConfig extends NotificationStyle {
   uiFontFamily: 'coolcalendar' | 'malgun' | 'system'
   uiFontScale: number
   messageDensity: 'comfortable' | 'compact'
+  mailWindowMode: 'integrated' | 'popup'
+  popupReaderMode: 'window' | 'right'
+  inboxBounds?: WindowBounds
+  readerBounds?: WindowBounds
   memoReminderMinutes: number
   memoNotifications: boolean
   mainBounds?: WindowBounds
@@ -221,6 +236,10 @@ export interface AppConfig extends NotificationStyle {
   aiLastProcessedMessageKey: number
   aiProcessingCursors: Record<string, number>
   googleCalendarEnabled: boolean
+  googleLocalDir?: string
+  googleAutoSync?: boolean
+  googleSources?: { scope: string; selected: GoogleSource[] }
+  googleLastSync?: number
   googleCalendarId: string
   googleCredentialsPath: string
   googleOauthClientId: string
@@ -315,6 +334,7 @@ export interface DeliveryReport extends DeliverySummary {
 }
 
 export interface MessengerDirectory {
+  shortcuts?: { scope: string; favoriteKeys: number[]; recentKeys: number[] }
   delivery?: DeliverySummary
   deliveryCheckFailed?: boolean
   incomingMemoError?: string
@@ -334,6 +354,7 @@ export interface MessengerDirectory {
 export interface AppSnapshot {
   config: RendererConfig
   messages: Message[]
+  mailChange?: { revision: number; reset: boolean; changed: string[]; removed: string[] }
   messageCounts?: MessageCounts
   events: CalendarEvent[]
   analyses: Record<number, MessageAnalysis>
@@ -371,6 +392,18 @@ export interface EventInput {
   messageDbId?: string
 }
 
+export type GoogleSource = 'personal' | import('./school').CalendarKind | 'task'
+export interface GoogleStatus {
+  sources: GoogleSource[]
+  schoolScope: string
+  unreadable: boolean
+  configured: boolean
+  connected: boolean
+  email: string
+  auto: boolean
+  lastSync?: number
+}
+
 export interface GoogleSyncResult {
   imported: number
   pushed: number
@@ -389,11 +422,13 @@ export interface MessageEmoticon { id: string; label: string; dataUrl: string }
 
 export interface SendMessageInput {
   acknowledgeMissingFiles?: boolean
+  acknowledgeIncompleteRecipients?: boolean
   scheduledFor?: string
   richBody?: import('./school').RichNode
   attachmentIds?: string[]
   attachmentNames?: Record<string, string>
   recipientKeys: number[]
+  ccKeys?: number[]
   title: string
   body: string
   clientSendId: string
@@ -419,13 +454,15 @@ export interface RecallMessageResult {
   recalledAt: string
 }
 
-export type AppEventName = 'composer-changed' | 'composer-close-request' | 'composer-directory' | 'composer-sent' | 'data-changed' | 'directory-changed' | 'calendar-changed' | 'sync-status' | 'overlay-visibility' | 'open-inbox' | 'attachment-paths-changed' | 'mail-archives-changed'
+export type AppEventName = 'composer-activate' | 'composer-changed' | 'composer-close-request' | 'composer-directory' | 'composer-sent' | 'data-changed' | 'directory-changed' | 'calendar-changed' | 'sync-status' | 'overlay-visibility' | 'open-inbox' | 'attachment-paths-changed' | 'mail-archives-changed'
 
 export interface AppUpdateState {
   phase: 'development' | 'unconfigured' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'installing' | 'error'
   installed: string
   version?: string
   message?: string
+  progress?: number
+  remindAt?: number
 }
 
 export interface CoolCalendarApi {
@@ -435,6 +472,7 @@ export interface CoolCalendarApi {
   updates: {
     status(): Promise<AppUpdateState>
     check(): Promise<void>
+    remindLater(version: string): Promise<void>
     install(): Promise<void>
     onChange(callback: (state: AppUpdateState) => void): () => void
   }
@@ -448,6 +486,7 @@ export interface CoolCalendarApi {
   getOverlaySnapshot: () => Promise<OverlaySnapshot>
   refresh: () => Promise<AppSnapshot>
   getMessagePage: (request: MessagePageRequest) => Promise<MessagePage>
+  resolveMessagePreview: (scope: string, key: number, direction: MessageDirection, memoId: number) => Promise<Message>
   checkDelivery: () => Promise<DeliveryReport>
   sentCopies: (scope: string, request: SentCopyRequest) => Promise<SentCopyResult>
   getMessageArchives: (scope: string) => Promise<MessageArchiveFolder[]>
@@ -463,13 +502,15 @@ export interface CoolCalendarApi {
   restoreEvent: (filePath: string) => Promise<CalendarEvent | null>
   deleteForever: (filePath: string) => Promise<boolean>
   setCompleted: (filePath: string, completed: boolean) => Promise<void>
+  readSchoolDirectory: () => Promise<import('./cool-directory').CoolImport>
+  setRecipientFavorite: (scope: string, key: number, favorite: boolean) => Promise<void>
   loginCoolMessenger: (input: MessengerLoginInput) => Promise<void>
   logoutCoolMessenger: () => Promise<void>
   downloadMessageAttachment: (messageKey: number, index: number) => Promise<string>
   downloadMessageAttachments: (messageKey: number, direction: MessageDirection, indices?: number[], destination?: 'default' | 'choose' | 'save-as') => Promise<MessageDownloadResult | null>
   getMessageAttachmentStatus: (messageKey: number, direction: MessageDirection) => Promise<{ path: string; expired: boolean }[]>
   getMessageAttachmentPaths: (messageKey: number, direction: MessageDirection) => Promise<string[]>
-  markMessageRead: (messageKey: number) => Promise<MarkReadResult>
+  markMessageRead: (messageKey: number, scope?: string) => Promise<MarkReadResult>
   chooseMessageAssets: (kind: 'image' | 'file', dropped?: File[]) => Promise<MessageComposeAsset[]>
   listMessageEmoticonPacks: () => Promise<MessageEmoticonPack[]>
   getMessageEmoticons: (pack: string) => Promise<MessageEmoticon[]>
@@ -481,7 +522,11 @@ export interface CoolCalendarApi {
   analyzeMessage: (messageKey: number) => Promise<MessageAnalysis>
   dismissAiEventSuggestion: (messageKey: number) => Promise<void>
   syncGoogle: () => Promise<GoogleSyncResult>
-  connectGoogle: () => Promise<void>
+  googleStatus: () => Promise<GoogleStatus>
+  connectGoogle: (copyLocal: boolean) => Promise<void>
+  disconnectGoogle: () => Promise<void>
+  googleSources: (selected: GoogleSource[], scope: string) => Promise<void>
+  googleAuto: (enabled: boolean) => Promise<void>
   showOverlay: (visible: boolean) => Promise<boolean>
   showMain: () => Promise<void>
   openExternal: (target: string) => Promise<void>
@@ -497,6 +542,11 @@ export interface CoolCalendarApi {
   printReceivedMessage: (printer: string | null) => Promise<boolean>
   saveMessagePrintPdf: (title: string, pdf: Uint8Array) => Promise<boolean>
   setUiZoom: (scale: number) => void
+  mailWindows: {
+    prepare: (kind: 'inbox' | 'reader') => Promise<string>
+    control: (id: string, action: 'focus' | 'toggle-pin' | 'show-directory' | 'hide-directory' | 'show-reader' | 'hide-reader', motion?: 'slide' | 'reveal') => Promise<boolean>
+    onClosed: (callback: (id: string) => void) => () => void
+  }
   windowAction: (action: 'minimize' | 'maximize' | 'close') => Promise<void>
   on: (event: AppEventName, callback: (payload: unknown) => void) => () => void
 }

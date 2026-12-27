@@ -1,4 +1,38 @@
 import ExcelJS from 'exceljs'
+import type { CoolRoster } from '../../shared/cool-directory'
+
+export async function directoryWorkbook(roster: CoolRoster): Promise<Buffer> {
+  const book = new ExcelJS.Workbook()
+  const links = book.addWorksheet('계정 연결')
+  const groups = book.addWorksheet('그룹 구성')
+  const users = new Map(roster.users.map(u => [u.id,u]))
+  const members = new Map(roster.contacts.map(c => [c.key,c]))
+  const taken = new Set(roster.contacts.map(c => c.userId))
+  links.addRow(['쿨메신저 서버','구성원 번호','표시 이름','연결 상태','교무.zip 아이디','이름','부서','계정 상태','교무.zip 고유 번호'])
+  for (const c of roster.contacts) {
+    const u = c.userId && users.get(c.userId)
+    links.addRow([roster.source, String(c.key), c.displayName || c.name, c.missing ? '명단에서 빠짐' : c.excluded ? '연동 제외' : u ? '연결' : '미연결',
+      ...(u ? [u.username,u.name,u.department,u.active ? '활성' : '사용 중지',u.id] : [])])
+  }
+  for (const u of roster.users) if (!taken.has(u.id)) links.addRow(['','','','교무.zip 미연결',u.username,u.name,u.department,u.active ? '활성' : '사용 중지',u.id])
+  groups.addRow(['그룹 번호','그룹 이름','학교 조직도 공개','구성원 번호','이름','교무.zip 아이디'])
+  for (const g of roster.groups) {
+    const cells = [String(g.key),g.name,g.published ? '예' : '아니요']
+    if (!g.memberKeys.length) groups.addRow(cells)
+    for (const key of g.memberKeys) {
+      const c = members.get(key)
+      groups.addRow([...cells,String(key),c?.name,c?.userId ? users.get(c.userId)?.username : ''])
+    }
+  }
+  for (const sheet of [links,groups]) {
+    sheet.views = [{ state:'frozen', ySplit:1 }]
+    sheet.autoFilter = { from: 'A1', to: { row:1, column:sheet.columnCount } }
+    sheet.columns.forEach((column,i) => { column.width = i === 8 ? 42 : 22 })
+    sheet.getRow(1).font = { bold:true, color:{argb:'FFFFFFFF'} }
+    sheet.getRow(1).fill = { type:'pattern', pattern:'solid', fgColor:{argb:'FF245E52'} }
+  }
+  return Buffer.from(await book.xlsx.writeBuffer())
+}
 import { stat } from 'node:fs/promises'
 
 const headers = ['아이디', '이름', '부서', '임시 비밀번호']

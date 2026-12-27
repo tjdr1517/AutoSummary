@@ -372,11 +372,22 @@ export class AttachmentAutoSaver {
     return Date.now() - Date.parse(record.updatedAt) >= delay
   }
 
+  unfinishedKeys(): number[] {
+    return [...new Set(Object.values(this.history.records).filter(row => row.status !== 'complete').map(row => row.messageKey))]
+  }
+
   hasPending(message: Message, scope = ''): boolean {
     return message.attachments.some((attachment, index) => {
       const record = this.history.records[recordKey(message, attachment, index, scope)]
       if (record?.status === 'pending') return true
       return (record?.status === 'failed' || record?.status === 'expired') && this.retryDue(record)
+    })
+  }
+
+  hasUnfinished(message: Message, scope = ''): boolean {
+    return message.attachments.some((attachment, index) => {
+      const record = this.history.records[recordKey(message, attachment, index, scope)]
+      return record && record.status !== 'complete'
     })
   }
 

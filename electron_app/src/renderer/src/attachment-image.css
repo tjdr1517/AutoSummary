@@ -1,0 +1,21 @@
+.attachment-thumbnail {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 100%; height: 176px; padding: 0; gap: 6px; overflow: hidden;
+  background: var(--surface-soft); color: var(--muted); font-size: 12px;
+  border: 1px solid var(--line); border-radius: 9px; cursor: zoom-in;
+}
+.attachment-thumbnail:enabled:hover { border-color: var(--accent); }
+.attachment-thumbnail img { width: 100%; height: 100%; object-fit: contain; }
+.attachment-thumbnail:has(span) { cursor: pointer; }
+.channel-image-card { width: min(280px, 100%); }
+.channel-image-card .channel-file { border: none; padding: 7px 4px; gap: 8px; background: transparent; }
+.channel-image-card .channel-file b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.channel-image-card .channel-file-symbol { display: none; }
+.resource-file > .attachment-thumbnail { width: 88px; height: 72px; flex-shrink: 0; }
+.resource-file > .attachment-thumbnail span { font-size: 10px; }
+.attachment-viewer { overflow: auto; max-height: 75vh; }
+.attachment-viewer button { margin: auto; display: block; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.attachment-viewer img { display: block; }
+.attachment-viewer button[aria-pressed=false] { width: 100%; }
+.attachment-viewer button[aria-pressed=false] img { margin: auto; max-width: 100%; max-height: 74vh; }
+.attachment-viewer button[aria-pressed=true] { cursor: zoom-out; }

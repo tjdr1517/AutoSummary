@@ -16,6 +16,8 @@ import * as filenames from '../src/shared/message-filename.ts'
 import * as messageDrafts from '../src/shared/message-drafts.ts'
 import * as messageSchedule from '../src/shared/message-schedule.ts'
 import * as messengerIncomingJson from '../src/main/services/messenger-incoming-json.ts'
+import * as messengerSync from '../src/main/services/messenger-sync.ts'
+import * as messageOrder from '../src/shared/message-order.ts'
 
 const require = createRequire(import.meta.url)
 const serviceDependencies = {
@@ -24,7 +26,9 @@ const serviceDependencies = {
   '../../shared/message-rich': messageRich,
   '../../shared/message-filename': filenames,
   '../../shared/message-drafts': messageDrafts,
-  './messenger-incoming-json': messengerIncomingJson
+  './messenger-incoming-json': messengerIncomingJson,
+  './messenger-sync': messengerSync,
+  '../../shared/message-order': messageOrder
 }
 function load(name, mocks = {}) {
   const source = readFileSync(new URL(`../src/main/services/${name}.ts`, import.meta.url), 'utf8')
@@ -33,6 +37,87 @@ function load(name, mocks = {}) {
     { module, exports: module.exports, require: id => mocks[id] ?? serviceDependencies[id] ?? (id === './surveys' ? load('surveys') : require(id)), Buffer, URL, process, setTimeout, clearTimeout, console })
   return module.exports
 }
+test('burst alerts include the first unread row, skip replays and use the actual read count', () => {
+  const { InboxAlerts } = load('inbox-alerts', {
+    electron: { Notification: { isSupported: () => false } }, './desktop-notification': {}
+  })
+  const config = { memoNotifications: true, notificationMode: 'windows' }
+  for (const n of [1, 100, 101, 1000]) {
+    for (const all of [false, true]) {
+      const alerts = new InboxAlerts(10)
+      const rows = Array.from({length:n}, (_,i) => ({
+        direction:'recv', key:11+i, senderKey:92, memoId:1000+i, unread:all || i===0
+      }))
+      const notices = []
+      const update = messages => alerts.update(messages, config, () => {}, all ? n : 1, count => notices.push(count))
+      update(rows)
+      update([])
+      update(rows.slice().reverse())
+      assert.deepEqual(notices, [all ? n : 1])
+      assert.equal(alerts.lastKey, 10+n)
+    }
+  }
+})
+
+test('a single memo notification targets its message, a group targets the inbox, and a replaced alert is inert', () => {
+  const notices = []
+  const { InboxAlerts } = load('inbox-alerts', {
+    electron: {}, './desktop-notification': { desktopNotification() {
+      const notice = Object.assign(new EventEmitter(), { show() { notices.push(this) }, close() { this.emit('close') } })
+      return notice
+    } }
+  })
+  const alerts = new InboxAlerts(10)
+  const targets = []
+  const update = (...keys) => alerts.update(keys.map(key => ({ key, direction: 'recv', unread: true })),
+    { memoNotifications: true, notificationMode: 'custom' }, key => targets.push(key))
+  update(11)
+  notices[0].emit('click')
+  update(12)
+  update(13, 14)
+  notices[1].emit('click')
+  notices[2].emit('click')
+  assert.deepEqual(targets, [11, undefined])
+})
+
+test('automatic attachment saving handles late enrichments, bursts and arrivals during a download', async () => {
+  const source = readFileSync(new URL('../src/main/controller.ts', import.meta.url), 'utf8')
+  const module = { exports: {} }
+  const configModule = { saveConfig: config => config, rendererConfig: config => config }
+  vm.runInNewContext(ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,
+    { module, exports:module.exports, require:id=>id==='./services/config'?configModule:{}, console })
+  const calls = []
+  const ctl = Object.assign(Object.create(module.exports.AppController.prototype), {
+    attachmentQueue:new Map(), attachmentHighKey:1,
+    messenger:{ account:{ officeId:'fixture' } },
+    config:{ autoSaveAttachments:true, attachmentAutoSaveLastMessageKey:1, dbPath:'fixture' },
+    snapshot:{}, broadcast(){}, refresh(){},
+    attachmentSaver:{
+      hasPending:()=>false, hasUnfinished:()=>false,
+      async saveMessages(messages){
+        calls.push(Array.from(messages,m=>m.key))
+        return {saved:messages.length,newFailures:0}
+      }
+    }
+  })
+  const attachment=key=>({ key, direction:'recv', attachments:[{name:'qa.txt',size:5}], fileSessionId:'test-'+key })
+  ctl.queueAttachments([{key:2,direction:'recv',attachments:[]}], [], 2)
+  await ctl.runAutoAttachmentSave()
+  assert.equal(ctl.config.attachmentAutoSaveLastMessageKey,2)
+  ctl.queueAttachments([attachment(2)], [2], 2)
+  await ctl.runAutoAttachmentSave()
+  const burst=Array.from({length:1000},(_,i)=>attachment(i+3))
+  ctl.queueAttachments(burst,burst.map(m=>m.key),1002)
+  const running=ctl.runAutoAttachmentSave()
+  ctl.queueAttachments([attachment(1003)], [1003], 1003)
+  await running
+  await ctl.runAutoAttachmentSave()
+  await ctl.runAutoAttachmentSave()
+  assert.deepEqual(calls,[[2],burst.map(m=>m.key),[1003]])
+  assert.equal(ctl.config.attachmentAutoSaveLastMessageKey,1003)
+  assert.equal(ctl.attachmentQueue.size,0)
+})
+
 const { authorizeLoopback } = load('oauth-loopback')
 
 test('manual installs start with separate settings and automatic updates reopen the same profile', t => {
@@ -118,6 +203,14 @@ test('쪽지 알림은 새 수신만 묶고 중복·재시작·음소거와 미�
   alerts.close()
   shown[2].emit('click')
   assert.equal(opened, 1)
+  // A restored older message must notify once, even when its display order is
+  // below the latest on-time item. Native mirroring must not notify again.
+  const recent = { ...memo(9), whenText:'2026/12/14 13:22:37' }
+  const restored = { ...memo(10), memoId:1, whenText:'2026/12/14 12:41:48' }
+  update([recent, restored])
+  update([recent, { ...restored, inOfficialInbox:true }])
+  assert.equal(shown.length, 4)
+  alerts.close()
 })
 
 test('OAuth rejects mismatched state/path/method, binds PKCE, and exchanges only once', async () => {
@@ -310,7 +403,7 @@ test('a forward never substitutes another same-sized attachment for a renamed up
   const sourcePath = join(root, 'alias.txt')
   writeFileSync(sourcePath, 'fake')
   writeFileSync(path, 'real')
-  const { resolveMessageAttachmentPaths } = load('messages', { './received-recipients': load('received-recipients'), './shared-inbox': { sentSourcesPath: () => record } })
+  const { resolveMessageAttachmentPaths } = load('messages', { './received-attachments': load('received-attachments'), './received-recipients': load('received-recipients'), './shared-inbox': { sentSourcesPath: () => record } })
   const resolve = () => resolveMessageAttachmentPaths([{ name:'alias.txt', sourcePath, size:4 }], 'send', [], [], { session:'abc', dbPath:'test', verify:true })[0]
   writeFileSync(record, JSON.stringify([{ name:'alias.txt', path, sha256:createHash('sha256').update('real').digest('hex') }]))
   assert.equal(resolve(), path)
@@ -361,6 +454,188 @@ function mockOutgoingSession(upload) {
   }
   return { session, ack, frames, calls, written, refreshCount: () => refreshCount }
 }
+
+test('wake query recovers unread memos from an earlier hour, across midnight and after a restart', async () => {
+  const { session } = mockOutgoingSession()
+  session.loggedIn = true
+  session.directory.syncing = true
+  let now, confirmed, window, attempts = 0
+  const received = new Set()
+  const int = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b }
+  const wide = text => Buffer.from(text + '\0', 'utf16le')
+  const frame = (command, ...body) => Buffer.concat([int(command), Buffer.alloc(12), ...body])
+  const status = frame(6, int(0))
+  const packet = (id, date) => frame(10, int(1), int(1), int(0), int(2), wide(''), wide(''), wide(date),
+    Buffer.from('body text\0'), wide('memo'), Buffer.from([0]), int(45), wide('1;'), int(0), int(id), int(0))
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  session.writeMain = (cmd, data) => {
+    assert.equal(cmd, 5)
+    window = data.toString('utf16le').split('\0').slice(0,2).map(value => value.trim())
+  }
+  session.database.run = async (method, path, arg) => {
+    assert.equal(path, 'mock.db')
+    if (method === 'inboxCheckpoint') {
+      if (arg !== undefined) confirmed = arg
+      return confirmed
+    }
+    if (method === 'logDelivery') return
+    assert.equal(method, 'saveIncomingMemos')
+    attempts++
+    if (attempts === 1) throw Error('fixture write failure')
+    for (const item of arg) received.add(item.memoId)
+    return true
+  }
+  for (const [i,[last,date,wake]] of [
+    ['2026/12/14 12:40:25','2026/12/14 12:41:48','2026/12/14 13:12:03'],
+    ['2026/12/14 23:57:58','2026/12/14 23:59:59','2026/12/15 00:03:00'],
+    ['2026/12/31 23:50:00','2027/01/01 00:00:00','2027/01/11 09:30:00']
+  ].entries()) {
+    const ms = value => Date.parse(value.replaceAll('/','-').replace(' ','T'))
+    confirmed = ms(last)
+    now = ms(wake)
+    session.inboxSync = undefined
+    await session.requestStatus(now)
+    assert.ok(window[0] < date)
+    assert.equal(window[1], wake)
+    session.handleMainPacket(status,{})
+    session.handleMainPacket(frame(10,int(1),int(1),int(0),int(2)),{})
+    await tick()
+    assert.equal(confirmed, ms(last), 'broken packet must not move checkpoint')
+    for (let attempt=0;attempt<2;attempt++) {
+      await session.requestStatus(now)
+      session.handleMainPacket(status,{})
+      session.handleMainPacket(packet(i+100,date),{})
+      await tick()
+      if (attempts===1) assert.equal(confirmed, ms(last))
+      else assert.equal(confirmed,now)
+    }
+    assert.equal(received.size, i+1)
+  }
+  assert.equal(attempts,6)
+})
+
+test('minute requests continue while an older reply is delayed and a live memo arrives', async () => {
+  const { session } = mockOutgoingSession()
+  session.loggedIn = true
+  session.directory.syncing = true
+  const start = Date.parse('2026-12-14T12:58:00')
+  const polls=[], checkpoints=[], writes=[]
+  session.writeMain = (cmd,data) => {
+    assert.equal(cmd,5)
+    polls.push(data.toString('utf16le').split('\0').slice(0,2).map(t=>t.trim()))
+  }
+  session.database.run = async (action,path,data) => {
+    if (action==='inboxCheckpoint') {
+      if (data!==undefined) checkpoints.push(data)
+      return checkpoints.at(-1) ?? start-6*60000
+    }
+    assert.equal(action,'saveIncomingMemos')
+    writes.push(...data.map(m=>m.memoId))
+    return true
+  }
+  const packet = (command,bytes) => {
+    const header=Buffer.alloc(16)
+    header.writeInt32BE(command)
+    session.handleMainPacket(Buffer.concat([header,bytes]),{})
+  }
+  const reply = () => {
+    packet(6,Buffer.alloc(4))
+    const queue = Buffer.alloc(8)
+    queue.writeInt32BE(1)
+    packet(10,queue)
+  }
+  const flush = () => new Promise(resolve=>setImmediate(resolve))
+  for (let i=0;i<=5;i++)await session.requestStatus(start+i*60000)
+  assert.equal(polls.length,6)
+  packet(8,Buffer.from(JSON.stringify({msgIdentity:101,senderIdentity:12,message:'new',isRead:27})))
+  await flush()
+  assert.deepEqual(writes,[101])
+  assert.deepEqual(checkpoints,[])
+  reply(); await flush()
+  assert.deepEqual(checkpoints,[start])
+  await session.requestStatus(start+6*60000)
+  assert.deepEqual(polls.at(-1),['2026/12/14 12:56:00','2026/12/14 13:04:00'])
+  for (let i=0;i<6;i++){reply();await flush()}
+  await session.requestStatus(start+7*60000)
+  reply();await flush()
+  assert.deepEqual(checkpoints,[start,start+7*60000])
+})
+
+test('offline open or dropped read write waits for the same account and rechecks the receipt on reconnect', async () => {
+  for (const cut of ['offline','member','socket','callback','switched','native','rejected']) {
+    const {session,frames} = mockOutgoingSession()
+    session.receiptOwner = 'fixture'
+    session.loggedIn = cut!=='offline' && cut!=='rejected'
+    session.loginRejected = cut==='rejected'
+    session.retryLocalWrites = () => {}
+    const original = session.mainSocket
+    if (cut==='callback') session.mainSocket = { write: (_,cb) => cb(Error('closed')) }
+    const row = {MessageKey:1,SenderKey:'|1|92|',MemoID:902,IsUnRead:301}
+    let queued = 0, lookups = 0
+    session.database.run = async (op,path,value,owner)=>{
+      if (op==='readReceiptRow') {
+        if (++lookups===2 && cut==='native') row.IsUnRead=0
+        if (lookups===2 && cut==='socket') session.mainSocket=undefined
+        return {...row}
+      }
+      if (op==='readMember') {
+        if (cut==='member') session.loggedIn=false
+        if (cut==='switched') session.dbGeneration++
+        return {MemberID:'me',MemberName:'QA'}
+      }
+      if (op==='deferRead') {
+        assert.equal(owner,'fixture')
+        assert.deepEqual(value,row)
+        queued++
+        return true
+      }
+      if (op==='deferredReads') return row.IsUnRead ? [{...row}] : []
+      assert.equal(op,'setLocallyRead')
+      row.IsUnRead=0
+    }
+    const opening = Promise.all(Array.from({length:24},()=>session.markMessageRead(1)))
+    if (cut==='switched' || cut==='rejected') await assert.rejects(opening,/변경|로그인/)
+    else await opening
+    assert.equal(frames.length,0,cut)
+    if (['switched','rejected','native'].includes(cut)) {
+      assert.equal(queued,0)
+      continue
+    }
+    assert.equal(queued,1,cut)
+    session.loggedIn = true
+    session.mainSocket = original
+    lookups = 100
+    session.readCurrentMember = async()=>({MemberID:'me',MemberName:'QA'})
+    await Promise.all([session.drainDeferredReads(),session.drainDeferredReads()])
+    await session.drainDeferredReads()
+    assert.equal(frames.length,1,cut)
+    assert.equal(row.IsUnRead,0,cut)
+  }
+})
+
+test('deferred receipt retries only the DB after a successful network write and does not block siblings', async () => {
+  const {session,frames} = mockOutgoingSession()
+  session.loggedIn = true
+  session.receiptOwner = 'fixture'
+  session.setIncomingMemoError = () => {}
+  const rows=[1,2,3].map(key=>({MessageKey:key,SenderKey:'|1|92|',MemoID:key+900,IsUnRead:key+300}))
+  let attempts = 0
+  session.database.run = async (op,path,value)=>{
+    if (op==='deferredReads')return rows.filter(r=>r.IsUnRead!==0)
+    if (op==='readReceiptRow')return {...rows[value-1]}
+    if (op==='readMember')return {MemberID:'me',MemberName:'QA'}
+    assert.equal(op,'setLocallyRead')
+    if (value.MessageKey===1 && !attempts++)throw Error('temporary storage lock')
+    rows[value.MessageKey-1].IsUnRead=0
+  }
+  await session.drainDeferredReads()
+  assert.deepEqual(rows.map(r=>r.IsUnRead),[301,0,0])
+  assert.equal(frames.length,3)
+  await session.drainDeferredReads()
+  assert.deepEqual(rows.map(r=>r.IsUnRead),[0,0,0])
+  assert.equal(frames.length,3)
+  assert.equal(session.sentReadsAwaitingSave.size,0)
+})
 
 const memoInput = { clientSendId: 'test-request-id', title: '단체 안내', body: '본문 확인' }
 test('receipt routing prefix, blank display name and malformed receipt are distinguished', async () => {
@@ -502,11 +777,13 @@ test('invalid reservations cannot become immediate sends', async () => {
   assert.equal(frames.length, 0)
 })
 
-for (const count of [1, 2, 116]) {
-  test(`native memo format and correlated confirmation for ${count} recipient(s)`, async () => {
+for (const [count, copyCount] of [[1, 0], [2, 0], [1, 1], [116, 0], [117, 0], [116, 3]]) {
+  test(`native memo format and correlated confirmation for ${count} recipient(s) and ${copyCount} CCs`, async () => {
     const { session, ack, frames, calls, written } = mockOutgoingSession()
-    const keys = Array.from({ length: count }, (_, i) => 10 + i)
-    const input = { ...memoInput, recipientKeys: [...keys, keys[0]] }
+    const keys = Array.from({ length: count }, (_, i) => 1001 + i * 7)
+    const copies = Array.from({ length: copyCount }, (_, i) => 2003 + i * 11)
+    const group = count + copyCount > 1
+    const input = { ...memoInput, recipientKeys: [...keys, keys[0]], ccKeys: copies.concat(copies) }
     const sent = session.sendMessage(input)
     assert.equal(session.sendMessage(input), sent)
     await written
@@ -524,10 +801,13 @@ for (const count of [1, 2, 116]) {
       offset += 2
       return data.toString('utf16le', start, offset - 2)
     }
-    assert.deepEqual([integer(), integer(), integer(), integer()], [count === 1 ? 8 : 9, 0, 1, 0])
-    if (count > 1) assert.equal(integer(), count)
+    assert.deepEqual([integer(), integer(), integer(), integer()], [group ? 9 : 8, 0, 1, 0])
+    if (group) assert.equal(integer(), count)
     assert.deepEqual(keys.map(() => integer()), keys)
-    if (count > 1) assert.equal(integer(), 0, 'empty CC list')
+    if (group) {
+      assert.equal(integer(), copyCount)
+      assert.deepEqual(copies.map(() => integer()), copies)
+    }
     assert.equal(integer(), 1, 'sender key')
     assert.equal(wide(), 'test-id')
     assert.equal(wide(), '테스트')
@@ -541,11 +821,13 @@ for (const count of [1, 2, 116]) {
     assert.deepEqual([wide(), wide(), wide(), wide()], [input.title, '\r\n' + input.body, '', ''])
     assert.deepEqual([integer(), integer(), integer(), integer()], [42, 0, 0, 0])
     assert.equal(offset, data.length, 'one shared body and no trailing data')
-    assert.deepEqual(Array.from(calls.find(c => c.action === 'reserveOutgoingMessage').args[1], p => p.K_MemberID), keys)
+    const reservation = calls.find(c => c.action === 'reserveOutgoingMessage').args
+    assert.deepEqual(Array.from(reservation[1], p => p.K_MemberID), [...keys, ...copies])
+    assert.deepEqual(Array.from(reservation[8]), copies)
     ack(41, 999)
     assert.ok(!calls.some(c => c.action === 'setOutgoingMemoId'))
     ack(42, 123)
-    assert.equal((await sent).recipientCount, count)
+    assert.equal((await sent).recipientCount, count + copyCount)
     assert.equal((await sent).memoId, 123)
     assert.deepEqual(calls.filter(c => c.action === 'setOutgoingMemoId').map(c => c.args), [['mock.db', 42, 123, calls.find(c => c.action === 'reserveOutgoingMessage').args[6].copyToken]])
     await assert.rejects(session.performSendMessage({ ...input, recipientKeys: [] }), /한 명 이상/)
@@ -553,6 +835,48 @@ for (const count of [1, 2, 116]) {
     assert.equal(frames.length, 1)
   })
 }
+
+test('a send ID can only reuse a result for the same To and CC sets', async () => {
+  const { session, written, ack, frames, calls } = mockOutgoingSession()
+  const input = { ...memoInput, recipientKeys: [10, 20, 10], ccKeys: [30, 40] }
+  const first = session.sendMessage(input)
+  await written
+  const added = { ...input, recipientKeys: [10, 20, 50] }
+  await assert.rejects(session.sendMessage(added), /수신자/)
+  assert.equal(session.sendMessage({ ...input, recipientKeys: [20, 10], ccKeys: [40, 30] }), first)
+  ack(42, 123)
+  assert.equal((await first).recipientCount, 4)
+  await assert.rejects(session.sendMessage({ ...input, ccKeys: [30, 50] }), /수신자/)
+  await assert.rejects(session.sendMessage({ ...input, recipientKeys: [10, 30], ccKeys: [20, 40] }), /수신자/)
+  assert.equal(session.sendMessage(input), first)
+  assert.equal(frames.length, 1)
+  const events = calls.filter(c => c.action === 'logDelivery').map(c => c.args[1])
+  assert.equal(events.find(e => e.stage === 'prepare').count, 4)
+  assert.equal(events.find(e => e.stage === 'reserved').count, 4)
+  const next = session.sendMessage({ ...added, clientSendId: 'fresh-resend-id' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(frames.length, 2)
+  ack(42, 124)
+  assert.equal((await next).recipientCount, 5)
+})
+
+test('a failed member lookup or missing file login never submits a partial group', async () => {
+  const keys = Array.from({ length: 117 }, (_, i) => 70 + i)
+  for (const [badKey, file] of [[keys[0], false], [keys[58], false], [keys.at(-1), true], [300, true]]) {
+    const { session, frames, calls } = mockOutgoingSession(file ? () => assert.fail('unexpected upload') : undefined)
+    const run = session.database.run.bind(session.database)
+    session.database.run = async (op, ...args) => {
+      const value = await run(op, ...args)
+      if (op !== 'readMember' || args[1] !== badKey) return value
+      if (!file) throw Error('member unavailable')
+      return { ...value, MemberID: '' }
+    }
+    await assert.rejects(session.sendMessage({ ...memoInput, recipientKeys: keys, ccKeys: [300],
+      attachmentIds: file ? ['file'] : [] }), file ? /아이디가 필요/ : /member unavailable/)
+    assert.equal(frames.length, 0)
+    assert.equal(calls.some(c => c.action === 'reserveOutgoingMessage'), false)
+  }
+})
 
 test('a late group ACK updates only the reserved outbox record without resending', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -865,7 +1189,7 @@ test('survey creation deduplicates registration and reports notification failure
 })
 
 test('survey links recognize native markers and reject invalid IDs', () => {
- const {messageSurveyId}=load('messages', { './received-recipients': load('received-recipients'), './shared-inbox': {} })
+ const {messageSurveyId}=load('messages', { './received-attachments': load('received-attachments'), './received-recipients': load('received-recipients'), './shared-inbox': {} })
  assert.equal(messageSurveyId('<div id="CoolMessengerSurveyID" style="display:none" class="736"></div>'),736)
  assert.equal(messageSurveyId("<DIV CLASS='736' ID='CoolMessengerSurveyID'></DIV>"),736)
  for(const value of ['0','-1','2147483648','736x',''])assert.equal(messageSurveyId(`<div id="CoolMessengerSurveyID" class="${value}"></div>`),undefined)
@@ -979,13 +1303,19 @@ test('draft windows isolate accounts and consume a draft only after confirmed de
   assert.equal(manager.list(scope).length, 0)
   manager.close(win.webContents)
   for (const resend of [true, false]) {
-    manager.open(scope, { resend, forward: !resend, original: { key:5, direction:'send', receipts:[], attachments:[{name:'missing.txt'}] } })
+    manager.open(scope, { resend, forward: !resend, original: { key:5, direction:'send', receipts:[{memberKey:2}], incompleteRecipients:true, attachments:[{name:'missing.txt'}] } })
     const context = await manager.load(win.webContents, async () => ({ html:'', images:[], paths:[''] }))
     manager.save(win.webContents, draft)
     const forward = { ...draft, clientSendId:context.id }
     await assert.rejects(manager.send(win.webContents, forward, () => assert.fail('missing attachment sent')), /원본 첨부파일/)
     assert.equal(manager.list(scope)[0].uncertain, undefined) // blocked before changing the draft
-    await manager.send(win.webContents, { ...forward, acknowledgeMissingFiles:true }, async () => ({ sent:true, memoId:11 }))
+    const reviewed = { ...forward, acknowledgeMissingFiles:true }
+    if (resend) {
+      await assert.rejects(manager.send(win.webContents, reviewed, () => assert.fail('partial resend')), /수신자 명단/)
+      assert.equal(manager.list(scope)[0].uncertain, undefined)
+      reviewed.acknowledgeIncompleteRecipients = true
+    }
+    await manager.send(win.webContents, reviewed, async () => ({ sent:true, memoId:11 }))
     manager.close(win.webContents)
   }
   manager.open(scope, { fresh:true })

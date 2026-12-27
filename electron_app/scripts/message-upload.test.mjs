@@ -19,11 +19,16 @@ function uploader(port){const module={exports:{}};const source=readFileSync(new 
 test('upload uses native metadata order and preserves multiple files including chunked and empty files',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'message-upload-'));t.after(()=>rmSync(dir,{recursive:true,force:true}))
  const content=[Buffer.from('first'),Buffer.alloc(90000,42),Buffer.alloc(0)],files=content.map((data,i)=>{const path=join(dir,`file${i}.txt`);writeFileSync(path,data);return {path,name:i===0?'수정한 이름.txt':`file${i}.txt`,size:data.length,modified:statSync(path).mtimeMs}})
- let selected=-1,finished=0,totalRequest,metadata;const received=files.map(()=>[]),commands=[]
- const fsd=await server((socket,cmd,payload)=>{commands.push(cmd);if(cmd===0x202)metadata=payload;if(cmd===0x203)selected=payload.readUInt32BE();if(cmd===0x204){assert.equal(payload.readUInt32BE(),payload.length-4);received[selected].push(payload.subarray(4))}if(cmd===0x205)finished++;socket.write(frame(cmd))});t.after(fsd.close)
+ let selected=-1,finished=0,totalRequest,metadata,accessList;const received=files.map(()=>[]),commands=[]
+ const fsd=await server((socket,cmd,payload)=>{commands.push(cmd);if(cmd===0x201)accessList=payload;if(cmd===0x202)metadata=payload;if(cmd===0x203)selected=payload.readUInt32BE();if(cmd===0x204){assert.equal(payload.readUInt32BE(),payload.length-4);received[selected].push(payload.subarray(4))}if(cmd===0x205)finished++;socket.write(frame(cmd))});t.after(fsd.close)
  const fdd=await server((socket,cmd,payload)=>{if(cmd===0x101){totalRequest=payload;socket.write(frame(cmd,Buffer.concat([wide('127.0.0.1'),num(fsd.port),wide('test_session')]))) }else socket.write(frame(cmd))});t.after(fdd.close)
  const progress=[]
- const result=await uploader(fdd.port)('127.0.0.1',{MemberID:'sender',MemberName:'Sender'},[{MemberID:'recipient'}],files,()=>{},update=>progress.push(update))
+ const recipients=Array.from({length:117},(_,i)=>({MemberID:'recipient-'+(100+i)}))
+ const result=await uploader(fdd.port)('127.0.0.1',{MemberID:'sender',MemberName:'Sender'},recipients,files,()=>{},update=>progress.push(update))
+ const routing=Buffer.concat([wide('test_session'),wide('sender'),wide('Sender'),num(recipients.length),...recipients.map(r=>wide(r.MemberID))])
+ assert.equal(commands.filter(c=>c===0x201).length,1)
+ assert.deepEqual(accessList.subarray(0,routing.length),routing)
+ assert.equal(accessList.readBigUInt64BE(routing.length),90005n)
  assert.deepEqual(progress.map(update=>update.sent),[0,5,5,32773,65541,90005,90005])
  assert.ok(progress.every(update=>update.total===90005))
  assert.equal(progress.at(-1).name,files[2].name)

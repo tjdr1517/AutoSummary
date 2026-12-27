@@ -1,15 +1,19 @@
 import type { ReportUpload } from '../../shared/upload-progress'
 import { cachedConversation, cachedSchoolSnapshot, openSchoolCache, readSchoolCacheValue, saveSchoolCacheValue, saveConversation, saveSchoolSnapshot } from './school-offline'
 import type { ChannelMessage, SchoolChannel, SchoolSnapshot, ThreadHistory, TimetableWeek } from '../../shared/school'
-import { readAccountWorkbook, writeAccountTemplate } from './account-workbook'
-import { readTeacherWorkbook } from './timetable-import'
-import { teacherWorkbook } from './timetable-export'
-import { collectionWorkbook } from './collection-export'
+import type { CoolRoster } from '../../shared/cool-directory'
+import { chooseReturnTemplate } from './udb-export'
+import { exportSchoolNotes, exportArchive } from './note-export'
+import { chooseBackupFile } from './backup-files'
+import { messageImage } from './message-compose-assets'
+import { schoolPhotoName } from '../../shared/school-notes'
+import { cancelBackupImport, importMailBackup } from './mail-backup'
 import type { TaskCollection, TimetableRoster } from '../../shared/school'
-import { dialog, nativeImage, safeStorage, Notification, BrowserWindow } from 'electron'
+import { app, dialog, nativeImage, safeStorage, Notification, BrowserWindow } from 'electron'
+import { version as devVersion } from '../../../package.json'
 import type { IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { readFile, stat, writeFile } from 'node:fs/promises'
@@ -26,6 +30,19 @@ import type { WorkLinkChange, WorkLinksCollection } from '../../shared/types'
 
 interface SavedConnection { encryptedPassword?: string; serverUrl: string; username: string; encryptedToken: string }
 interface Session { encryptedPassword?: string; serverUrl: string; username: string; token: string }
+let localProfile: string | undefined
+function versionHeaders(session: Session): Record<string,string> {
+  if (!localProfile) {
+    const file = dataPath('school-client-id')
+    try { localProfile = readFileSync(file, 'utf8').trim() } catch { /* First run */ }
+    if (!localProfile) {
+      localProfile = randomUUID()
+      try { writeFileSync(file, localProfile, { flag: 'wx' }) } catch { /* A read-only profile can still log in. */ }
+    }
+  }
+  const profile = createHash('sha256').update(JSON.stringify([localProfile, session.serverUrl, session.username.toLowerCase()])).digest('hex')
+  return { 'X-Gyomu-Version': app.isPackaged ? app.getVersion() : devVersion + '-dev', 'X-Gyomu-Profile': profile }
+}
 const MAX_FILE = 20 * 1024 * 1024
 let current: Session | undefined
 let generation = 0
@@ -34,8 +51,10 @@ let closeEvents: (() => void) | undefined
 let eventsConnected = false
 export const schoolReleaseEvents = new EventEmitter()
 const desktopNotices = new Map<string, DesktopNotice>()
+let activeCalendarAlerts: Set<string> | undefined
 
 export function closeSchoolNotices(): void {
+  activeCalendarAlerts = undefined
   for (const notice of desktopNotices.values()) notice.close()
   desktopNotices.clear()
 }
@@ -96,7 +115,7 @@ export function schoolConnection(): SchoolConnection {
       main?.webContents.send('mail-archives-changed')
     }, version => {
       if (eventSession === session) schoolReleaseEvents.emit('published', version)
-    })
+    }, versionHeaders(session))
   }
   return { ...connection, hasSavedPassword: Boolean(encryptedPassword), eventsConnected, bundledServerUrl: bundledSchoolUrl() || undefined, authenticated: Boolean(token) }
 }
@@ -113,6 +132,7 @@ async function send(session: Session, method: string, path: string, input?: unkn
   const content = Buffer.isBuffer(input) ? input : input === undefined ? undefined : Buffer.from(JSON.stringify(input))
   const requestHeaders = {
     ...(session.token ? { Authorization: `Bearer ${session.token}` } : {}),
+    ...(url.pathname === '/api/login' || url.pathname === '/api/snapshot' ? versionHeaders(session) : {}),
     ...(content ? { 'Content-Type': Buffer.isBuffer(input) ? 'application/octet-stream' : 'application/json' } : {}),
     ...headers
   }
@@ -125,7 +145,8 @@ async function send(session: Session, method: string, path: string, input?: unkn
       reject(new Error(message))
       req.destroy()
     }
-    const deadline = setTimeout(() => cancel('학교 서버 응답이 없습니다. 교내망 연결을 확인해 주세요.'), path === '/api/users/bulk' ? 180_000 : 60_000)
+    const batchAccounts = method === 'POST' && (path === '/api/calendar-import' || path === '/api/users/bulk' || path === '/api/admin/cool-directory')
+    const deadline = setTimeout(() => cancel('학교 서버 응답이 없습니다. 교내망 연결을 확인해 주세요.'), batchAccounts ? 180_000 : 60_000)
     const onResponse = (res: IncomingMessage): void => {
       let size = 0
       const chunks: Buffer[] = []
@@ -149,7 +170,7 @@ async function send(session: Session, method: string, path: string, input?: unkn
     }
     req.on('close', () => clearTimeout(deadline))
     req.on('response', onResponse)
-    req.setTimeout(path === '/api/users/bulk' ? 180_000 : 20_000, () => cancel('학교 서버 연결 시간이 초과되었습니다.'))
+    req.setTimeout(batchAccounts ? 180_000 : 20_000, () => cancel('학교 서버 연결 시간이 초과되었습니다.'))
     req.on('error', (error) => reject(new Error(`학교 서버 연결 실패: ${error.message}`)))
     if (!content || !onWrite) { req.end(content); return }
     let sent = 0
@@ -196,11 +217,35 @@ export async function schoolLogout(): Promise<void> {
   if (previous.token) void send(previous, 'POST', '/api/logout').catch(() => undefined)
 }
 
+// Only a live authenticated snapshot can establish the school identity for Google export.
+let calendarIdentity: { session: Session; userId: string } | undefined
+export function schoolCalendarSession() {
+  const session=load()
+  if (!session.token || calendarIdentity?.session!==session) return
+  const {userId}=calendarIdentity
+  const scope=createHash('sha256').update(JSON.stringify([session.serverUrl,userId])).digest('hex')
+  const active=()=>load()===session && calendarIdentity?.session===session && calendarIdentity.userId===userId
+  return {scope,active,async snapshot(){
+    const data=await send(session,'GET','/api/snapshot') as SchoolSnapshot
+    if (!active() || data.user.id!==userId || data.user.mustChangePassword)
+      throw new Error('학교 일정을 확인하지 못했습니다. 학교 계정과 연결 상태를 확인하세요.')
+    return data
+  }}
+}
+
 export function schoolArchiveSession() {
   const session = load()
   if (!session.token) return null
   return {
     connection: { authenticated: true, serverUrl: session.serverUrl, username: session.username },
+    async storeFile(mailbox:string, ref:string, index:number, data:Buffer): Promise<boolean> {
+      if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
+      const digest = createHash('sha256').update(data).digest('hex')
+      const result = await send(session, 'POST', '/api/mail-archives/'+mailbox+'/backup-files/'+ref+'/'+index, data,
+        {'X-Content-Sha256':digest}) as {added:boolean;digest:string}
+      if (load() !== session || digest !== result.digest) throw new Error('첨부파일 저장 여부를 다시 확인해 주세요.')
+      return result.added
+    },
     async request<T>(mailbox: string, path: string, input?: unknown): Promise<T> {
       if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
       const url = '/api/mail-archives' + (mailbox ? '/' + mailbox : '') + path
@@ -320,15 +365,16 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
   }
   if (action === 'desktop-alert') {
     if (input.serverUrl === session.serverUrl && input.username === session.username) {
-      const target = { channelId: input.channelId ? identifier(input.channelId) : undefined, rootId: input.rootId ? identifier(input.rootId) : undefined, taskId: input.taskId ? identifier(input.taskId) : undefined }
+      const target = { calendarEventId: input.calendarEventId ? identifier(input.calendarEventId) : undefined, channelId: input.channelId ? identifier(input.channelId) : undefined, rootId: input.rootId ? identifier(input.rootId) : undefined, taskId: input.taskId ? identifier(input.taskId) : undefined }
       const announcementId = input.announcementId ? identifier(input.announcementId) : undefined
-      const label = announcementId ? '새 학교 공지' : target.taskId ? (input.kind === 'assignment' ? '새 업무 배정' : '업무 새 소식') : '새 대화'
-      const key = announcementId || target.taskId || target.channelId
+      const label = target.calendarEventId ? '학교 일정 소식' : announcementId ? '새 학교 공지' : target.taskId ? (input.kind === 'assignment' ? '새 업무 배정' : '업무 새 소식') : '새 대화'
+      const key = target.calendarEventId || announcementId || target.taskId || target.channelId
       if (!key) throw new Error('알림을 열 항목이 없습니다.')
+      if (target.calendarEventId && activeCalendarAlerts && !activeCalendarAlerts.has(target.calendarEventId)) return {ok:true}
       if (input.reminder !== true) onNewAlert?.()
       if (preferences.notificationMode === 'windows' && !Notification.isSupported()) return { ok: true }
-      const kind = announcementId ? 'announcement' : target.taskId ? 'task' : 'chat'
-      const targetKey = kind + '/' + key + '/' + (target.rootId || '')
+      const kind = announcementId || target.calendarEventId ? 'announcement' : target.taskId ? 'task' : 'chat'
+      const targetKey = target.calendarEventId ? 'calendar/'+key : kind + '/' + key + '/' + (target.rootId || '')
       desktopNotices.get(targetKey)?.close()
       const notice = desktopNotification({
         kind,
@@ -354,15 +400,103 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
     }
     return { ok: true }
   }
+  if (action === 'export-school-notes' || action === 'export-cool-udb' || action === 'export-archive') {
+    const template = action === 'export-cool-udb' ? await chooseReturnTemplate(session.username) : undefined
+    if (template === null) return null
+    const get = async <T>(path:string,binary=false) => {
+      if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
+      const result = await send(session,'GET',path,undefined,{},binary)
+      if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
+      return result as T
+    }
+    if (action === 'export-archive') return exportArchive(get,String(input.mailbox))
+    return exportSchoolNotes(get,template && {...template,owner:JSON.stringify([session.serverUrl,session.username])})
+  }
+  if (action === 'download-note-file') return downloadAttachment(identifier(input.fileId), String(input.name), 'note')
+  if (action === 'send-school-note') {
+    const ids = input.fileIds
+    const images = input.imageIds ?? []
+    if (!Array.isArray(ids) || !Array.isArray(images) || ids.length + images.length > 5) throw new Error('첨부파일을 다시 확인해 주세요.')
+    const files = []
+    let total = 0
+    for (const id of images) {
+      const src = messageImage(identifier(id))
+      const data = src.slice(src.indexOf(',') + 1)
+      total += Buffer.byteLength(data, 'base64')
+      if (total > MAX_FILE) throw new Error('본문 사진과 첨부파일 합계는 20 MB까지 가능합니다.')
+      files.push({ name: schoolPhotoName(id), data })
+    }
+    for (const id of ids) {
+      const file = pendingTaskFiles.get(identifier(id))
+      if (!file || file.target || file.session !== session) throw new Error('파일을 다시 선택해 주세요.')
+      total += file.size
+      if (total > MAX_FILE) throw new Error('파일 합계가 20 MB를 넘습니다.')
+      const currentFile = await stat(file.path)
+      if (file.size !== currentFile.size || file.modified !== currentFile.mtimeMs) throw new Error('파일이 변경되었습니다. 다시 첨부해 주세요.')
+      const content = await readFile(file.path)
+      if (content.length !== file.size) throw new Error('파일 크기가 변경되었습니다.')
+      files.push({name:basename(file.path), data:content.toString('base64')})
+    }
+    if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
+    const result = await send(session,'POST','/api/notes',{ id:input.id, title:input.title, message:input.message, recipients:input.recipients, ccRecipients:input.ccRecipients, files })
+    if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
+    discardTaskFiles(ids)
+    return result
+  }
+  if (action === 'save-archive-file' || action === 'attach-archive-file') {
+    const { mailbox, ref, index, name, size, digest } = input
+    const isDigest = (s:unknown): s is string => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
+    if (!isDigest(mailbox) || !isDigest(ref) || typeof index !== 'number' || !Number.isSafeInteger(index) || index<0 ||
+        typeof name !== 'string' || typeof size !== 'number' || !Number.isSafeInteger(size) || size<0) throw new Error('첨부파일 정보를 확인해 주세요.')
+    if (action === 'attach-archive-file') {
+      const file = await chooseBackupFile(name,size)
+      if (!file) return false
+      if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
+      await schoolArchiveSession()!.storeFile(mailbox,ref,index,file)
+      BrowserWindow.getAllWindows().find(w=>!w.isDestroyed() && w.webContents.getURL().endsWith('#/main'))?.webContents.send('mail-archives-changed')
+      return true
+    }
+    if (!isDigest(digest)) throw new Error('보관한 원본의 검증 정보가 없습니다.')
+    const destination = await dialog.showSaveDialog({title:'보관함 첨부파일 저장',defaultPath:basename(name).replace(/[<>:"/\\|?*\x00-\x1f]/g,'_')})
+    if (destination.canceled || !destination.filePath) return false
+    if (/\.udb(?:-(?:wal|journal|shm))?$/i.test(destination.filePath)) throw new Error('쪽지함 파일을 덮어쓸 수 없습니다.')
+    if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
+    const bytes = await send(session,'GET','/api/mail-archives/'+mailbox+'/backup-files/'+ref+'/'+index,undefined,{},true) as Buffer
+    if (load() !== session || bytes.length!==size || createHash('sha256').update(bytes).digest('hex')!==digest) throw new Error('첨부파일 무결성을 확인할 수 없습니다.')
+    try { await writeFile(destination.filePath,bytes,{flag:'wx'}) }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code==='EEXIST') throw new Error('기존 파일 보호를 위해 새 이름으로 저장해 주세요.')
+      throw e
+    }
+    return true
+  }
+  if (action === 'import-mail-backup') {
+    if (input.cancel === true) { cancelBackupImport(); return null }
+    return importMailBackup(schoolArchiveSession()!,input.includeFiles === true)
+  }
+  if (action === 'export-cool-directory') {
+    const roster = await send(session, 'GET', '/api/admin/cool-directory') as CoolRoster
+    if (load() !== session || roster.revision !== input.revision || roster.usersVersion !== input.usersVersion) throw new Error('명단이 변경되었습니다. 새로고침해 주세요.')
+    const result = await dialog.showSaveDialog({ defaultPath: '교직원 조직도 및 계정 연결.xlsx', filters: [{name:'Excel', extensions:['xlsx']}] })
+    if (result.canceled || !result.filePath) return { saved:false }
+    if (!/\.xlsx$/i.test(result.filePath)) throw new Error('엑셀 파일로 저장해 주세요.')
+    const { directoryWorkbook } = await import('./account-workbook')
+    const bytes = await directoryWorkbook(roster)
+    if (load() !== session) throw new Error('학교 계정이 변경되었습니다.')
+    await writeFile(result.filePath,bytes)
+    return { saved:true }
+  }
   if (action === 'account-template') {
     const file = await dialog.showSaveDialog({ defaultPath: '교직원 계정 등록 양식.xlsx', filters: [{ name: 'Excel', extensions: ['xlsx'] }] })
     if (file.canceled || !file.filePath) return null
+    const { writeAccountTemplate } = await import('./account-workbook')
     await writeAccountTemplate(file.filePath)
     return { saved: true }
   }
   if (action === 'import-accounts') {
     const file = await dialog.showOpenDialog({ title: '교직원 계정 일괄 등록', properties: ['openFile'], filters: [{ name: 'Excel', extensions: ['xlsx'] }] })
     if (file.canceled || !file.filePaths[0]) return null
+    const { readAccountWorkbook } = await import('./account-workbook')
     const rows = await readAccountWorkbook(file.filePaths[0])
     const preview = rows.slice(0, 8).map(row => row.name + ' · ' + row.username).join('\n')
     const decision = await dialog.showMessageBox({ type: 'question', message: rows.length + '명을 교직원 계정으로 등록할까요?', detail: preview + (rows.length > 8 ? '\n외 ' + (rows.length - 8) + '명' : ''), buttons: ['등록', '취소'], defaultId: 1, cancelId: 1 })
@@ -382,6 +516,7 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
       filters: [{ name: 'Excel 통합 문서', extensions: ['xlsx'] }]
     })
     if (result.canceled || !result.filePath) return { saved: false }
+    const { teacherWorkbook } = await import('./timetable-export')
     const content = await teacherWorkbook(template ? [] : roster.rows)
     if (load() !== session) throw new Error('학교 연결이 변경되었습니다.')
     await writeFile(result.filePath, content)
@@ -392,12 +527,15 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
     await send(session, 'GET', '/api/admin/timetables')
     const result = await dialog.showOpenDialog({ title: '교사 시간표 엑셀 선택', properties: ['openFile'], filters: [{ name: '시간표 엑셀', extensions: ['xlsm','xlsx'] }] })
     if (result.canceled || !result.filePaths[0]) return null
+    const { readTeacherWorkbook } = await import('./timetable-import')
     const path = result.filePaths[0], rows = await readTeacherWorkbook(path)
     if (load() !== session) throw new Error('학교 연결이 변경되었습니다.')
     return { source: basename(path), rows }
   }
   const routes: Partial<Record<SchoolAction, [string, string]>> = {
     'timetable-choices': ['GET', '/api/timetables/choices'], 'select-timetable': ['POST', '/api/timetables/select'],
+    'admin-organization': ['GET', '/api/admin/organization'], 'save-organization': ['POST', '/api/admin/organization'],
+    'admin-cool-directory': ['GET', '/api/admin/cool-directory'], 'save-cool-directory': ['POST', '/api/admin/cool-directory'],
     'admin-timetables': ['GET', '/api/admin/timetables'], 'save-timetables': ['POST', '/api/admin/timetables'],
     'admin-overview': ['GET', '/api/admin/overview'], 'admin-settings': ['POST', '/api/admin/settings'],
     'admin-update-item': ['POST', '/api/admin/items'], 'admin-backup': ['POST', '/api/admin/backup'], 'admin-sessions': ['POST', '/api/admin/sessions'],
@@ -408,6 +546,9 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
     'create-channel': ['POST', '/api/channels']
   }
   let route = routes[action]
+  if (action === 'school-notes') route = ['GET','/api/notes?' + new URLSearchParams({box:String(input.box),q:String(input.q || ''),before:String(input.before || '')})]
+  if (action === 'school-note') route = ['GET','/api/notes/' + identifier(input.id)]
+  if (action === 'read-school-note') route = ['POST','/api/notes/' + identifier(input.id) + '/read']
   if (action === 'task-document' || action === 'save-task-document') {
     const target = input.memberId ? identifier(input.memberId) : 'template'
     route = [action === 'task-document' ? 'GET' : 'PUT', `/api/tasks/${identifier(input.taskId)}/document/${target}`]
@@ -423,7 +564,7 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
       params.set('compact', '1')
       if (input.taskId) params.set('taskId', identifier(input.taskId))
     }
-    for (const key of ['sinceTasks', 'sinceDirectory']) {
+    for (const key of ['sinceTasks', 'sinceDirectory', 'sinceCalendar']) {
       const revision = input[key]
       if (typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision)) params.set(key, revision)
     }
@@ -431,6 +572,8 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
   }
   if(action==='announcements') { const params=new URLSearchParams();for(const key of ['filter','q','offset','category','pendingOnly','mineOnly','unreadOnly'])if(input[key]!==undefined)params.set(key,String(input[key]));route=['GET','/api/announcements?'+params] }
   if(action==='read-announcement')route=['POST',`/api/announcements/${identifier(input.id)}/read`]
+  if (action === 'calendar-import') route = ['POST', '/api/calendar-import']
+  if (action === 'change-calendar') route = ['POST', '/api/calendar']
   if(action==='create-announcement')route=['POST','/api/announcements']
   if(action==='announcement')route=['GET',`/api/announcements/${identifier(input.id)}`]
   if(action==='acknowledge-announcement'||action==='archive-announcement')route=['POST',`/api/announcements/${identifier(input.id)}/${action==='acknowledge-announcement'?'acknowledge':'archive'}`]
@@ -439,6 +582,7 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
     const data = await send(session, 'GET', `/api/tasks/${identifier(input.taskId)}/collection/export`) as TaskCollection
     const result = await dialog.showSaveDialog({ title: '취합 자료 엑셀 저장', defaultPath: `${data.title.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,100)}-취합.xlsx`, filters: [{ name: 'Excel 통합 문서', extensions: ['xlsx'] }] })
     if (result.canceled || !result.filePath) return { saved: false }
+    const { collectionWorkbook } = await import('./collection-export')
     if (load() !== session) throw new Error('로그인 계정이 변경되었습니다.')
     await writeFile(result.filePath, await collectionWorkbook(data))
     return { saved: true }
@@ -475,6 +619,31 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
   if (!route) throw new Error('지원하지 않는 학교 서버 요청입니다.')
   const response = await send(session, route[0], route[1], route[0] === 'GET' ? undefined : input)
   if (current !== session) throw new Error('학교 계정이 변경되었습니다.')
+  if (action==='snapshot') {
+    const user=(response as SchoolSnapshot).user
+    calendarIdentity=user?.id && !user.mustChangePassword ? {session,userId:user.id} : undefined
+    // A read, mute or membership change also dismisses any outstanding desktop popup.
+    activeCalendarAlerts = new Set((response as SchoolSnapshot).calendarAlerts?.map(alert=>alert.eventId))
+    for (const [key,notice] of desktopNotices) {
+      if (key.startsWith('calendar/') && !activeCalendarAlerts.has(key.slice('calendar/'.length))) {
+        desktopNotices.delete(key)
+        notice.close()
+      }
+    }
+  }
+  // Older servers return raw database columns only for POST /messages.
+  // Normalize before either the live UI or the offline cache sees the message.
+  if (action === 'send-channel-message') {
+    const sent = response as { message?: ChannelMessage & { created_at?: string; author_id?: string; parent_id?: string } }
+    const message = sent?.message
+    if (message) {
+      message.parentId ??= message.parent_id ?? (typeof input.parentId === 'string' ? input.parentId : null)
+      message.authorId ??= message.author_id ?? cachedSchoolSnapshot()?.user.id ?? ''
+      message.createdAt ??= message.created_at ?? ''
+      // Sending succeeded. Let the history refresh supply an incomplete row.
+      if (!Number.isFinite(Date.parse(message.createdAt))) delete sent.message
+    }
+  }
   try {
     if (action === 'snapshot') {
       openSchoolCache(session.token)
@@ -485,12 +654,10 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
       saveSchoolCacheValue('week:' + timetableMonday(input.date), response)
     } else if (['channel-messages','thread-messages','message-updates','send-channel-message'].includes(action)) {
       openSchoolCache(session.token)
-      const history = action === 'send-channel-message' ? {messages:[(response as {message:ChannelMessage & {created_at?:string;author_id?:string;parent_id?:string}}).message].filter(Boolean).map(message => ({
-        ...message, parentId: message.parentId ?? message.parent_id ?? (typeof input.parentId === 'string' ? input.parentId : null),
-        authorId: message.authorId ?? message.author_id ?? cachedSchoolSnapshot()?.user.id ?? '',
-        createdAt: message.createdAt ?? message.created_at ?? ''
-      }))} : response as ThreadHistory
-      saveConversation(String(input.channelId), history)
+      if (action === 'send-channel-message') {
+        const message = (response as { message?: ChannelMessage })?.message
+        if (message) saveConversation(String(input.channelId), { messages: [message] })
+      } else saveConversation(String(input.channelId), response as ThreadHistory)
     }
   } catch (error) { console.warn('학교 오프라인 사본 저장 실패', error instanceof Error ? error.name : '') }
   if (action === 'password' && current === session && session.encryptedPassword && typeof input.password === 'string') {
@@ -551,47 +718,79 @@ export async function uploadSchoolFile(taskId: string, conversationId?: string):
   await send(session, 'POST', `/api/tasks/${taskId}/files`, content, { 'X-File-Id': randomUUID(), 'X-File-Name': encodeURIComponent(basename(path)), ...(conversationId ? { 'X-Conversation-Id': conversationId } : {}) })
   return true
 }
-export async function uploadChannelFile(channelId: string, droppedPath?: string, onProgress?: ReportUpload): Promise<ChannelFile | null> {
+export async function uploadChannelFile(channelId: string, source?: string | Uint8Array, onProgress?: ReportUpload): Promise<ChannelFile | null> {
   identifier(channelId)
   const session = load()
   if (!session.token) throw new Error('학교 계정으로 로그인해 주세요.')
-  const result = droppedPath ? {filePaths: [droppedPath], canceled: false} : await dialog.showOpenDialog({ title: '대화에 첨부할 파일 선택 (최대 20 MB)', buttonLabel: '첨부하기', properties: ['openFile'] })
-  if (result.canceled || !result.filePaths[0]) return null
-  const path = result.filePaths[0]
-  const file = await stat(path)
-  if (!file.isFile() || file.size === 0 || file.size > MAX_FILE) throw new Error('첨부파일은 0바이트보다 크고 20 MB 이하여야 합니다.')
-  const content = await readFile(path)
+  let name: string, content: Buffer
+  if (source instanceof Uint8Array) {
+    if (!source.byteLength || source.byteLength > MAX_FILE) throw new Error('이미지는 0바이트보다 크고 20 MB 이하여야 합니다.')
+    content = Buffer.from(source.buffer, source.byteOffset, source.byteLength)
+    const ext = rasterExtension(content)
+    if (!ext) throw new Error('PNG, JPG, WebP 또는 GIF 이미지를 붙여넣어 주세요.')
+    const time = new Date().toTimeString().slice(0, 8).replaceAll(':', '')
+    name = `이미지-${time}-${randomUUID().slice(0, 4)}.${ext}`
+  } else {
+    const result = source ? {filePaths: [source], canceled: false} : await dialog.showOpenDialog({ title: '대화에 첨부할 파일 선택 (최대 20 MB)', buttonLabel: '첨부하기', properties: ['openFile'] })
+    if (result.canceled || !result.filePaths[0]) return null
+    const path = result.filePaths[0]
+    const file = await stat(path)
+    if (!file.isFile() || file.size === 0 || file.size > MAX_FILE) throw new Error('첨부파일은 0바이트보다 크고 20 MB 이하여야 합니다.')
+    name = basename(path)
+    content = await readFile(path)
+  }
   if (content.length === 0 || content.length > MAX_FILE) throw new Error('첨부파일 크기가 변경되었습니다. 20 MB 이하의 파일을 다시 선택해 주세요.')
   if (load() !== session) throw new Error('학교 연결이 변경되었습니다.')
-  const report = (sent: number): void => onProgress?.({ name: basename(path), sent, total: content.length })
+  const report = (sent: number): void => onProgress?.({ name, sent, total: content.length })
   report(0)
-  const uploaded = await send(session, 'POST', `/api/channels/${channelId}/files`, content, { 'X-File-Id': randomUUID(), 'X-File-Name': encodeURIComponent(basename(path)) }, false, onProgress ? report : undefined) as ChannelFile
+  const uploaded = await send(session, 'POST', `/api/channels/${channelId}/files`, content, { 'X-File-Id': randomUUID(), 'X-File-Name': encodeURIComponent(name) }, false, onProgress ? report : undefined) as ChannelFile
   if (load() !== session) throw new Error('학교 연결이 변경되었습니다.')
   return uploaded
 }
 export async function downloadChannelFile(fileId: string, name: string): Promise<boolean> {
   return downloadAttachment(fileId, name, true)
 }
+export async function attachmentImage(source: 'note' | 'channel', fileId: string) {
+  identifier(fileId)
+  if (source !== 'note' && source !== 'channel') throw new Error('사진 위치를 확인해 주세요.')
+  const session = load()
+  if (!session.token) throw new Error('학교 계정으로 로그인해 주세요.')
+  const path = source === 'note' ? `/api/notes/${fileId}/file` : `/api/channel-files/${fileId}`
+  const bytes = await send(session, 'GET', path, undefined, {}, true) as Buffer
+  if (load() !== session) throw new Error('학교 연결이 변경되었습니다.')
+  const ext = rasterExtension(bytes)
+  if (!ext) throw new Error('미리 볼 수 없는 이미지입니다.')
+  return { type: 'image/' + (ext === 'jpg' ? 'jpeg' : ext), bytes }
+}
 export async function downloadSchoolFile(fileId: string, name: string): Promise<boolean> {
   return downloadAttachment(fileId, name, false)
 }
-async function downloadAttachment(fileId: string, name: string, channel: boolean): Promise<boolean> {
+async function downloadAttachment(fileId: string, name: string, channel: boolean | 'note'): Promise<boolean> {
   identifier(fileId)
   const session = load()
   if (!session.token) throw new Error('학교 계정으로 로그인해 주세요.')
-  const result = await dialog.showSaveDialog({ title: channel ? '대화 첨부파일 저장' : '업무 첨부파일 저장', defaultPath: basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') })
+  const result = await dialog.showSaveDialog({ title: channel === 'note' ? '쪽지 첨부파일 저장' : channel ? '대화 첨부파일 저장' : '업무 첨부파일 저장', defaultPath: basename(String(name)).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') })
   if (result.canceled || !result.filePath) return false
   if (load() !== session) throw new Error('학교 연결이 변경되었습니다.')
-  const content = await send(session, 'GET', `/api/${channel ? 'channel-files' : 'files'}/${fileId}`, undefined, {}, true) as Buffer
+  if (channel === 'note' && /\.udb$/i.test(result.filePath)) throw new Error('쪽지함 파일을 덮어쓸 수 없습니다.')
+  const content = await send(session, 'GET', channel === 'note' ? `/api/notes/${fileId}/file` : `/api/${channel ? 'channel-files' : 'files'}/${fileId}`, undefined, {}, true) as Buffer
   await writeFile(result.filePath, content)
   return true
 }
 
-function noticeRaster(content: Buffer): Buffer {
+function rasterExtension(content: Buffer): string {
   const png = content.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))
   const jpeg = content[0] === 255 && content[1] === 216 && content[2] === 255
   const webp = content.toString('ascii',0,4) === 'RIFF' && content.toString('ascii',8,12) === 'WEBP'
-  if (!png && !jpeg && !webp) throw new Error('PNG, JPG, WebP 사진을 선택해 주세요.')
+  if (png) return 'png'
+  if (jpeg) return 'jpg'
+  if (webp) return 'webp'
+  if (/^GIF8[79]a$/.test(content.toString('ascii', 0, 6))) return 'gif'
+  return ''
+}
+
+function noticeRaster(content: Buffer): Buffer {
+  if (!['png', 'jpg', 'webp'].includes(rasterExtension(content))) throw new Error('PNG, JPG, WebP 사진을 선택해 주세요.')
   let image = nativeImage.createFromBuffer(content)
   if (image.isEmpty()) throw new Error('사진을 읽을 수 없습니다.')
   const {width,height} = image.getSize()

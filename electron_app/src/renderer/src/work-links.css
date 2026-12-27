@@ -200,8 +200,8 @@ button.work-link-open:active { background: var(--work-link-tint, var(--hub-purpl
 .work-link-menu button:focus-visible { outline-offset: -2px; }
 .work-link-menu .work-link-delete { color: var(--danger); }
 
-.work-link-form > label { font-weight: 600; }
-.work-link-form > label > span > small { margin-left: 4px; color: var(--muted); font-size: 11px; font-weight: 400; }
+.work-link-form .modal-form-body > label { font-weight: 600; }
+.work-link-form .modal-form-body > label > span > small { margin-left: 4px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .work-link-form :is(input, textarea) { font-weight: 400; }
 .work-link-form input[aria-invalid='true'] { border-color: var(--danger); }
 .work-link-form .work-form-error { font-weight: 400; }

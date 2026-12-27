@@ -4,7 +4,7 @@
 .modal:has(.confirmation-content) .modal-head h2 { font-size: 19px; line-height: 1.4; letter-spacing: -.4px; }
 .modal:has(.confirmation-content) .modal-head p { margin-top: 10px; color: var(--muted-bright); font-size: 13px; line-height: 1.7; white-space: pre-line; }
 .modal:has(.confirmation-content) .modal-head .icon-button { width: 28px; height: 28px; flex-shrink: 0; margin: -3px -5px 0 8px; }
-.confirmation-content { padding: 18px 24px 22px; }
+.confirmation-content { padding: 18px 24px 22px; min-height: 0; overflow-y: auto; }
 .confirmation-subject { padding: 12px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); }
 .confirmation-subject > span { color: var(--muted); font-size: 10px; }
 .confirmation-subject > p { margin: 5px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; color: var(--text); }

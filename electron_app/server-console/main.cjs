@@ -8,6 +8,7 @@ const { fileURLToPath, pathToFileURL } = require('node:url')
 const { promisify } = require('node:util')
 const { createInterface } = require('node:readline')
 const { createReleaseManager } = require('./release-manager.cjs')
+const { prepareUpdate } = require('./git-update.cjs')
 
 const school = resolve(__dirname, '../../school_server')
 const desktop = resolve(__dirname, '..')
@@ -28,6 +29,8 @@ let polling
 let pollTimer
 let startedAt
 let stopping = false
+let updateStep = ''
+let applyingUpdate = false
 let autoStart = !process.argv.includes('--no-start')
 let phase = 'checking'
 let status = null
@@ -46,7 +49,7 @@ app.setPath('userData', join(app.getPath('appData'), 'coolcalendar-school-consol
 
 function snapshot() {
   return { mode, phase, status, logs, issue, startedAt, owned: Boolean(server), configured: existsSync(config), config,
-    deployment, backups, backingUp, restarting, networkSaving }
+    deployment, backups, backingUp, restarting, networkSaving, updateStep }
 }
 
 function emit() {
@@ -85,6 +88,7 @@ async function readOldLogs() {
 }
 
 function refresh() {
+  if (applyingUpdate) return
   if (polling) return polling
   polling = (async () => {
     const configured = existsSync(config)
@@ -337,8 +341,70 @@ const releaseManager = createReleaseManager({
   }
 })
 
+async function updateServer() {
+  if (mode !== 'lan' || !server || phase !== 'running' || stopping || restarting || backingUp ||
+      networkSaving || deployment.state === 'running' || releaseManager.isWorking()) {
+    throw new Error('이 창에서 시작한 교내망 서버가 운영 중이고 다른 작업이 끝난 뒤 업데이트할 수 있습니다.')
+  }
+  const worker = server
+  function progress(message) {
+    updateStep = message
+    emit()
+  }
+  let relaunching = false
+  try {
+    progress('origin/main 확인 중…')
+    const plan = await prepareUpdate(resolve(school, '..'))
+    if (!plan) return '이미 origin/main 최신 버전입니다.'
+    progress('업데이트 적용 대기 중')
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'question', message: 'main의 변경 사항을 적용할까요?',
+      detail: [plan.before.slice(0, 10) + ' → ' + plan.target.slice(0, 10), plan.subject, '',
+        '접속이 잠시 끊깁니다. 서버를 중지하고 업무 DB를 백업한 뒤 관리 창과 서버를 다시 시작합니다.'].join('\n'),
+      buttons: ['업데이트 적용', '취소'], defaultId: 1, cancelId: 1
+    })
+    if (response !== 0) return '업데이트를 취소했습니다.'
+    if (server !== worker || phase !== 'running') throw new Error('서버 상태가 변경되었습니다. 다시 확인하세요.')
+    applyingUpdate = true
+    progress('서버 중지 중…')
+    const closed = new Promise(resolve => worker.once('close', resolve))
+    stop()
+    if (await closed !== 0) throw new Error('서버 종료 상태를 확인하세요. 업데이트를 중단했습니다.')
+    await polling
+    progress('업무 DB 백업 중…')
+    try {
+      await backup()
+    } catch (error) {
+      applyingUpdate = false
+      await refresh()
+      start()
+      throw error
+    }
+    progress('main 적용 후 다시 시작 중…')
+    await plan.apply()
+    app.relaunch({ args: [__filename, '--lan', '--config=' + config] })
+    relaunching = true
+    app.exit(0)
+  } catch (error) {
+    append('error', error.message)
+    throw error
+  } finally {
+    if (!relaunching) {
+      applyingUpdate = false
+      progress('')
+      void refresh()
+    }
+  }
+}
+
 const actions = {
+  'update-server': updateServer,
   snapshot,
+  'client-versions': async () => {
+    const { stdout } = await probe(process.execPath, ['--no-warnings', join(school, 'server-console.mjs'), 'versions', config],
+      { ...serverProcessOptions, timeout: 10000, maxBuffer: 8 * 1024 * 1024 })
+    return JSON.parse(stdout)
+  },
   refresh: async () => { await refresh(); return snapshot() },
   start,
   stop,
@@ -381,6 +447,7 @@ const actions = {
 for (const [name, action] of Object.entries(actions)) {
   ipcMain.handle(`console:${name}`, (event, payload) => {
     if (event.sender !== window?.webContents || event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== windowUrl) throw new Error('서버 관리 창에서만 사용할 수 있습니다.')
+    if (updateStep && name !== 'snapshot') throw new Error('서버 업데이트가 진행 중입니다.')
     return action(payload)
   })
 }
@@ -396,7 +463,7 @@ app.whenReady().then(async () => {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   window.on('close', (event) => {
-    if (deployment.state === 'running' || backingUp || restarting || networkSaving || releaseManager.isWorking()) {
+    if (updateStep || deployment.state === 'running' || backingUp || restarting || networkSaving || releaseManager.isWorking()) {
       event.preventDefault()
       void dialog.showMessageBox(window, { type: 'info', message: '진행 중인 작업을 마친 후 창을 닫을 수 있습니다.' })
       return

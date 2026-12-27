@@ -142,7 +142,8 @@ export class MessageDraftWindows {
           }
         }
       } catch (error) { console.warn('초안 첨부파일 정리 실패', error) }
-      this.changed()
+      // Logout closes all old composers before the renderer receives its new scope.
+      if (scope === this.snapshot().config.messageStateDbId) this.changed()
       if (!this.sessions.size) for (const fn of this.observers) fn()
     })
     this.changed()
@@ -230,7 +231,7 @@ export class MessageDraftWindows {
     s.saved.draft = draft
     s.saved.updated = Date.now()
     try { writeDraft(s) } catch (error) { s.saved.draft = previous; throw error }
-    this.changed()
+    if (s.scope === this.snapshot().config.messageStateDbId) this.changed()
   }
   remove(scope: string, id: string): void {
     this.current(scope)
@@ -250,6 +251,9 @@ export class MessageDraftWindows {
       [...(input.attachmentIds || []), ...(input.richBody ? messageImageIds(input.richBody) : [])].some(id => !s.assets.has(id))) throw new Error('이 초안의 전송 상태를 확인해 주세요.')
     if (s.saved.forwardMissingFiles?.length && input.acknowledgeMissingFiles !== true) {
       throw new Error('불러오지 못한 원본 첨부파일을 확인해 주세요.')
+    }
+    if (s.saved.resend && s.saved.original?.incompleteRecipients && input.acknowledgeIncompleteRecipients !== true) {
+      throw new Error('원본 수신자 명단이 불완전합니다. 받는 사람과 참조를 확인해 주세요.')
     }
     s.saved.uncertain = true
     try { writeDraft(s) } catch (error) { s.saved.uncertain = false; throw error }

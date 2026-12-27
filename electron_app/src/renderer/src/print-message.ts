@@ -24,6 +24,7 @@ export function createMessagePrintout(message: Message, peerLabel: string, displ
   }
   // Snapshot the displayed, sanitized document before the user can switch messages.
   const body = displayedBody.cloneNode(true) as HTMLDivElement
+  for (const image of body.querySelectorAll('img')) image.loading = 'eager'
   body.className = displayedBody.classList.contains('received-message-document') ? 'print-rich-body' : 'print-plain-body'
   page.append(title, metadata, body)
   return page

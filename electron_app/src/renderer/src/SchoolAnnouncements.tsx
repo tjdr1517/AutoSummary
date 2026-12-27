@@ -1,4 +1,6 @@
 import { fileDrop } from './file-drop'
+import { canWrite, calendarLabels, schoolKinds } from './calendar-sources'
+import { todayIso } from './date-utils'
 import { DatePicker } from './DatePicker'
 import { confirmAction } from './confirmation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -30,7 +32,7 @@ function NoticeState({ item, isMine, isRead, showRead = true }: { item: Announce
 export function PendingAnnouncements({ items, onOpen, compact = false }: { items: AnnouncementSummary[]; onOpen: (id: string) => void; compact?: boolean }): React.JSX.Element | null {
   const [expanded, setExpanded] = useState(false)
   if (!items.length) return null
-  return <section className={`pending-announcements ${compact ? 'compact' : ''}`} aria-label="확인이 필요한 공지"><header><span className="announcement-symbol">📢</span><div><h2>확인이 필요한 공지 <b>{items.length}건</b></h2>{!compact && <p>내용을 읽고 ‘확인했습니다’를 눌러 주세요.</p>}</div></header><div>{items.slice(0, expanded ? undefined : compact ? 2 : 3).map(item => <button key={item.id} onClick={() => onOpen(item.id)}><span className="announcement-unconfirmed">확인 필요</span><b>{item.title}</b><WorkIcon name="arrow" size={16} /></button>)}</div>{items.length > (compact ? 2 : 3) && <button className="announcement-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '접기' : `확인할 공지 ${items.length}건 모두 보기`}</button>}</section>
+  return <section className={`pending-announcements ${compact ? 'compact' : ''}`} aria-label="확인이 필요한 공지"><header><span className="announcement-symbol">📢</span><div><h2>확인이 필요한 공지 <b>{items.length}건</b></h2>{!compact && <p>내용을 읽고 ‘확인했습니다’를 눌러 주세요.</p>}</div></header><div>{items.slice(0, expanded ? undefined : compact ? 2 : 3).map(item => <button key={item.id} data-activity={'notice:'+item.id} onClick={() => onOpen(item.id)}><span className="announcement-unconfirmed">확인 필요</span><b>{item.title}</b><WorkIcon name="arrow" size={16} /></button>)}</div>{items.length > (compact ? 2 : 3) && <button className="announcement-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '접기' : `확인할 공지 ${items.length}건 모두 보기`}</button>}</section>
 }
 
 function AnnouncementCategoryTabs({ category, onChange }: { category: string; onChange: (id: string) => void }): React.JSX.Element {
@@ -185,6 +187,8 @@ export function AnnouncementDetail({ id, school, onClose, discussion, showDiscus
             <NoticeState item={item} isMine={isMine} isRead={item.isRead} showRead={false}/>
           </div>
           <h2 ref={title} tabIndex={-1} className="notice-reader-title">{item.title}</h2>
+          {school.data?.calendar?.events.filter(event=>event.announcementId===item.id).map(event=>
+            <p key={event.id} className="notice-event-date">{calendarLabels[event.kind]} · {event.date} {event.timeText || '종일'} · {event.title}</p>)}
           <div className="announcement-meta">
             <div className="notice-byline">
               <span><b>{author?.name || '교직원'}</b>{author?.department && ` · ${author.department}`}</span>
@@ -252,6 +256,10 @@ function AnnouncementReceipts({ item, school }: { item: Announcement; school: Sc
 
 export function AnnouncementEditor({ channel, school, onClose, onSaved, initialCategory = 'academic' }: { channel: SchoolChannel; school: SchoolState; onClose: () => void; onSaved: (id: string) => void; initialCategory?: string }): React.JSX.Element {
   const [title, setTitle] = useState(''), [content, setContent] = useState(''), [endDate, setEndDate] = useState(''), [files, setFiles] = useState<ChannelFile[]>([]), [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false), [error, setError] = useState('')
+  const calendars = school.data?.calendar?.groups ? schoolKinds.filter(kind=>canWrite(school.data,kind)) : []
+  const [calendar,setCalendar] = useState('')
+  const [eventDate,setEventDate] = useState(todayIso)
+  const [eventTime,setEventTime] = useState('')
   const enhanced=Boolean(school.data?.capabilities?.announcementOptions)
   const richEnabled=Boolean(school.data?.capabilities?.announcementRichText)
   const [richBody,setRichBody]=useState<RichNode|null>(null), [imageFiles,setImageFiles]=useState<ChannelFile[]>([])
@@ -285,8 +293,8 @@ export function AnnouncementEditor({ channel, school, onClose, onSaved, initialC
     catch(e){if(alive.current)setError(schoolError(e));return null}
     finally{working.current=false;if(alive.current)setUploading(false)}
   }
-  async function close(): Promise<void> { if(working.current)return;if((title || content || imageIds.length || files.length || endDate || category !== (initialCategory || 'academic') || requiresAck !== !enhanced || audienceMode !== 'all') && !await confirmAction({ title: '작성 중인 공지를 버릴까요?', description: '작성 내용과 첨부 대기는 저장되지 않습니다.', confirmLabel: '버리고 닫기', cancelLabel: '계속 작성', destructive: true }))return;onClose() }
-  async function submit(): Promise<void> { if(working.current)return;working.current=true;setBusy(true);setError('');const input={title,body:content,...(richEnabled&&richBody?{richBody}:{}),endDate,fileIds:allFiles.map(f=>f.id),...(enhanced?{category,requiresAcknowledgment:requiresAck,audienceMode,departmentNames:audienceMode==="selected"?departments:[],recipientIds:audienceMode==="selected"?people:[]}:{})},signature=JSON.stringify(input);if(request.current.signature&&request.current.signature!==signature)request.current.id=crypto.randomUUID();request.current.signature=signature;try{const result=await window.coolcalendar.school.request<Announcement>('create-announcement',{id:request.current.id,...input});if(alive.current){await school.refresh();onSaved(result.id)}}catch(e){if(alive.current)setError(schoolError(e))}finally{working.current=false;if(alive.current)setBusy(false)} }
+  async function close(): Promise<void> { if(working.current)return;if((calendar || title || content || imageIds.length || files.length || endDate || category !== (initialCategory || 'academic') || requiresAck !== !enhanced || audienceMode !== 'all') && !await confirmAction({ title: '작성 중인 공지를 버릴까요?', description: '작성 내용과 첨부 대기는 저장되지 않습니다.', confirmLabel: '버리고 닫기', cancelLabel: '계속 작성', destructive: true }))return;onClose() }
+  async function submit(): Promise<void> { if(working.current)return;working.current=true;setBusy(true);setError('');const input={title,body:content,...(calendar?{calendarEvent:{kind:calendar,date:eventDate,timeText:eventTime}}:{}),...(richEnabled&&richBody?{richBody}:{}),endDate,fileIds:allFiles.map(f=>f.id),...(enhanced?{category,requiresAcknowledgment:requiresAck,audienceMode,departmentNames:audienceMode==="selected"?departments:[],recipientIds:audienceMode==="selected"?people:[]}:{})},signature=JSON.stringify(input);if(request.current.signature&&request.current.signature!==signature)request.current.id=crypto.randomUUID();request.current.signature=signature;try{const result=await window.coolcalendar.school.request<Announcement>('create-announcement',{id:request.current.id,...input});if(alive.current){await school.refresh();onSaved(result.id)}}catch(e){if(alive.current)setError(schoolError(e))}finally{working.current=false;if(alive.current)setBusy(false)} }
   const matchingStaff = staff.filter(u => `${u.name} ${u.department}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
   const invalidAudience = audienceMode === 'selected' && !recipients.length
   const publishHint = !school.online ? '연결이 끊겼어요. 연결 후 게시할 수 있습니다.' : uploading ? '파일을 첨부하고 있어요.' : tooLong ? '본문은 5,000자 이내로 줄여 주세요.' : !title.trim() ? '제목을 입력해 주세요.' : !content.trim() ? '내용을 입력해 주세요.' : invalidAudience ? '게시 대상을 한 명 이상 선택해 주세요.' : '게시 후에는 내용과 대상을 수정할 수 없어요.'
@@ -300,6 +308,19 @@ export function AnnouncementEditor({ channel, school, onClose, onSaved, initialC
           <div className="notice-attachment-editor"><button type="button" className="button secondary small" disabled={busy || uploading || !school.online || allFiles.length >= 5} onClick={() => void attach()}><WorkIcon name="file" size={16}/>{uploading ? '첨부 중…' : '파일 첨부'}</button><span>선택 · 최대 5개{files.length > 0 && ` · ${files.length}개 첨부됨`}</span></div>
           {files.length > 0 && <div className="channel-pending-files">{files.map(f => <div data-attachment-row className="channel-pending-file" key={f.id}><WorkIcon name="file" size={17}/><b>{f.name}</b><button type="button" aria-label={`${f.name} 첨부 빼기`} disabled={busy || uploading} onClick={() => setFiles(old => old.filter(x => x.id !== f.id))}>×</button></div>)}</div>}
         </section>
+        {calendars.length>0 && <section className="notice-editor-section notice-calendar">
+          <label><span>학교 캘린더에도 등록</span>
+            <select className="calendar-select" value={calendar} disabled={busy} onChange={e=>setCalendar(e.target.value)}>
+              <option value="">등록 안 함</option>
+              {calendars.map(key=><option key={key} value={key}>{calendarLabels[key]}</option>)}
+            </select>
+          </label>
+          {calendar && <>
+            <label>행사 날짜<DatePicker label="행사 날짜" required value={eventDate} onChange={setEventDate} disabled={busy}/></label>
+            <label>시작 시간 · 비우면 종일<input type="time" value={eventTime} onChange={e=>setEventTime(e.target.value)} disabled={busy}/></label>
+            <small>{audienceMode==='all'?'전 교직원':'공지 대상과 게시자·관리자'}에게 공지 제목과 일정이 표시됩니다.</small>
+          </>}
+        </section>}
         <details className="notice-settings-disclosure">
           <summary><span className="notice-settings-caption">게시 설정</span><span className="notice-settings-current">{announcementCategoryLabel(category)} · {audienceMode === 'all' ? '전 교직원' : `${recipients.length}명 선택`} · {requiresAck ? '확인 요청' : '일반 안내'}{endDate ? ` · ${endDate}까지` : ''}</span><span className="notice-settings-edit">변경</span></summary>
           <section className="notice-editor-section notice-settings" aria-label="게시 설정">
