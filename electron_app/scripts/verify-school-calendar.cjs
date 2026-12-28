@@ -28,6 +28,8 @@ async function verify() {
   db.prepare("INSERT INTO user_profiles(user_id,assignment,grade,classroom) SELECT id,'homeroom',3,1 FROM users WHERE username='teacher'").run()
   db.prepare("INSERT INTO cool_directory VALUES (1,'test.local',?,1,'')").run(JSON.stringify([{key:1,name:'관리',published:true,memberKeys:[1,2]}]))
   db.exec("INSERT INTO cool_members SELECT CASE username WHEN 'admin' THEN 1 ELSE 2 END,name,name,id,0,0 FROM users")
+  // A manually created grade calendar remains independent of profile sync.
+  db.prepare("INSERT INTO calendar_groups SELECT ?,'grade','3학년',json_group_array(id) FROM users").run(require('node:crypto').randomUUID())
   const config = join(profile, 'server.json')
   const server = createSchoolServer({ db, tls: schoolTls(config, {}, '127.0.0.1') })
   await once(server.listen(0, '127.0.0.1'), 'listening')
@@ -346,7 +348,7 @@ async function verify() {
     await press('.modal-actions button','캘린더 만들기')
     await wait('.calendar-filters [data-calendar=grade]')
     await until(()=>db.prepare("SELECT id FROM calendar_groups WHERE name='축제 준비위원회'").get(),'custom calendar saved')
-    const groupId = db.prepare("SELECT id FROM calendar_directory WHERE source='grade' AND name='3학년'").get().id
+    const groupId = db.prepare("SELECT id FROM calendar_groups WHERE kind='grade' AND name='3학년'").get().id
     const teacher = await post('/api/login',{username:'teacher',password:'fixture-password'})
     const {id:gradeEvent} = await post('/api/calendar',{action:'create',kind:'grade',groupId,title:'학년 협의회',date,allDay:true},teacher.token)
     await wait('.agenda-item[data-calendar=grade]')

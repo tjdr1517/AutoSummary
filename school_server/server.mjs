@@ -1077,7 +1077,6 @@ export function createSchoolServer({ db, calendarKeyPath, calendarRequest, tls, 
         const pending = db.prepare('INSERT OR IGNORE INTO calendar_pending VALUES(?,?)')
         if (user.role!=='admin') {
           if (department!==user.department) pending.run(user.id,'department')
-          if (profile.grade!==(profiles.get(user.id).grade ?? null)) pending.run(user.id,'grade')
         }
         profiles.save(user.id, profile)
         syncCalendarDirectory(db)
@@ -1161,7 +1160,6 @@ export function createSchoolServer({ db, calendarKeyPath, calendarRequest, tls, 
         if (encoded) db.prepare('UPDATE users SET password=?,must_change=1 WHERE id=?').run(encoded, target.id)
         const approve = db.prepare('DELETE FROM calendar_pending WHERE user_id=? AND field=?')
         if (input.department!==undefined) approve.run(target.id,'department')
-        if (input.profile?.grade!==undefined) approve.run(target.id,'grade')
         syncCalendarDirectory(db)
         if (encoded || input.active === false || role !== target.role) db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id)
       })

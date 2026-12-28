@@ -113,8 +113,8 @@ export function ProfileEditor({ user, onClose, onChanged }: { user: SchoolUser; 
         <fieldset disabled={busy || photoBusy} className="school-profile-fields">
           <ProfileFields draft={draft} onChange={setDraft} user={user} onError={setError} onPhotoBusy={setPhotoBusy} />
         </fieldset>
-        {user.role!=='admin' && (draft.department.trim()!==user.department || (Number(draft.grade)||null)!==(user.profile?.grade ?? null)) &&
-          <p className="work-help">소속을 바꾸면 해당 캘린더가 목록에서 사라지고 관리자가 부서와 학년을 확인한 뒤 새 캘린더가 표시됩니다.</p>}
+        {user.role!=='admin' && draft.department.trim()!==user.department &&
+          <p className="work-help">소속을 바꾸면 해당 캘린더가 목록에서 사라지고 관리자가 부서를 확인한 뒤 새 캘린더가 표시됩니다.</p>}
         <p className="work-help">아이디: {user.username} · 계정 권한은 관리자가 변경합니다.</p>
       </div>
       {error && <p className="work-form-error" role="alert">{error}</p>}
@@ -252,7 +252,7 @@ export function StaffManager({ users, currentUserId, initialUserId, profilesEnab
             <div className="school-admin-editor-heading"><div><span>{editing ? '계정 상세' : '교직원 초대 준비'}</span><h3>{editing ? editing.name : '새 계정 등록'}</h3></div><div className="school-admin-editor-tools"><span className="school-admin-edit-state">{awaitingRefresh ? '목록 갱신 대기' : dirty ? '저장하지 않은 변경' : '변경 사항 없음'}</span><nav aria-label="계정 설정 바로가기"><button type="button" onClick={() => profileSection.current?.scrollIntoView({ block: 'start', behavior: 'instant' })}>프로필</button><button type="button" onClick={() => accountSection.current?.scrollIntoView({ block: 'start', behavior: 'instant' })}>로그인·권한 ↓</button></nav></div></div>
             <div className="school-admin-editor-scroll" ref={editorScroll}>
               <fieldset disabled={locked} className="school-profile-fields">
-                <section className="school-admin-section" ref={profileSection}><header><h4>프로필 정보</h4><p>{pending?'저장하면 아래 부서와 학년의 캘린더 접근 권한이 반영됩니다. 소속을 확인해 주세요.':'동료에게 표시되는 이름과 연락처를 설정합니다.'}</p></header>
+                <section className="school-admin-section" ref={profileSection}><header><h4>프로필 정보</h4><p>{pending?'저장하면 아래 부서의 캘린더 접근 권한이 반영됩니다. 소속을 확인해 주세요.':'동료에게 표시되는 이름과 연락처를 설정합니다.'}</p></header>
                   {profilesEnabled ? <ProfileFields key={editing?.id || 'new'} draft={draft} onChange={setDraft} user={editing || undefined} onError={setError} onPhotoBusy={setPhotoBusy} /> : <div className="school-profile-grid"><label>이름<input required maxLength={60} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} /></label><label>부서<input maxLength={60} value={draft.department} onChange={event => setDraft({ ...draft, department: event.target.value })} /></label></div>}
                 </section>
                 <section className="school-admin-section" ref={accountSection}><header><h4>로그인·권한</h4><p>{editing ? '아이디는 변경할 수 없습니다. 비밀번호는 초기화할 때만 입력하세요.' : '새 계정은 첫 로그인 시 비밀번호를 변경해야 합니다.'}</p></header>

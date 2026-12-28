@@ -30,16 +30,47 @@ export function pruneCalendarAccess(db,id,members) {
   db.prepare('DELETE FROM calendar_mutes WHERE group_id=? AND user_id NOT IN (SELECT value FROM json_each(?))').run(id,allowed)
 }
 
-// Both feeds now have the same audience. Keep the department ID and the
-// original event IDs (including import batch, author and version references).
-function mergeCoolCalendar(db, from, into, members) {
-  db.prepare("UPDATE school_events SET details=json_set(details,'$.groupId',?) WHERE json_extract(details,'$.groupId')=?").run(into,from)
-  db.prepare("UPDATE calendar_alerts SET group_id=?,payload=json_set(payload,'$.groupId',?) WHERE group_id=?").run(into,into,from)
+// Preserve event IDs, versions, authors and import references. The destination
+// roster and its write policy apply to the moved events.
+function mergeIntoDepartment(db, from, into, members) {
+  db.prepare("UPDATE school_events SET kind='department',details=json_set(details,'$.groupId',?) WHERE json_extract(details,'$.groupId')=?").run(into,from)
+  db.prepare("UPDATE calendar_alerts SET group_id=?,payload=json_set(payload,'$.groupId',?,'$.kind','department') WHERE group_id=?").run(into,into,from)
   db.prepare('INSERT OR IGNORE INTO calendar_mutes SELECT ?,user_id FROM calendar_mutes WHERE group_id=?').run(into,from)
   db.prepare('DELETE FROM calendar_mutes WHERE group_id=?').run(from)
   db.prepare('DELETE FROM calendar_access WHERE id=?').run(from)
   db.prepare('DELETE FROM calendar_directory WHERE id=?').run(from)
   pruneCalendarAccess(db,into,members)
+}
+
+function retireGradeCalendars(db, grades, users) {
+  db.exec("DELETE FROM calendar_pending WHERE field='grade'")
+  if (!grades.length) return false
+  const destinations=db.prepare(`SELECT * FROM calendar_directory
+    WHERE source IN ('department','cool','group') AND json_array_length(members)>0
+    ORDER BY CASE source WHEN 'department' THEN 1 WHEN 'cool' THEN 2 ELSE 3 END`).all()
+  const current=new Map(users.map(u=>[u.id,u.grade+'학년']))
+  let changed=false
+  for (const row of grades) {
+    const name=row.name+'담임'
+    const matches=destinations.filter(d=>d.name.replace(/\s/g,'')===name)
+    const best=matches.filter(d=>d.source===matches[0].source)
+    const target=best.find(d=>d.name===name) ?? (best.length===1 ? best[0] : null)
+    if (target) {
+      mergeIntoDepartment(db,row.id,target.id,JSON.parse(target.members))
+    } else if (db.prepare("SELECT 1 FROM school_events WHERE json_extract(details,'$.groupId')=?").get(row.id)) {
+      // Retry on the next directory sync without granting any new access.
+      const members=JSON.parse(row.members).filter(id=>current.get(id)===row.name)
+      if (JSON.stringify(members)===row.members) continue
+      pruneCalendarAccess(db,row.id,members)
+      db.prepare('UPDATE calendar_directory SET members=? WHERE id=?').run(JSON.stringify(members),row.id)
+    } else {
+      pruneCalendarAccess(db,row.id,[])
+      db.prepare('DELETE FROM calendar_access WHERE id=?').run(row.id)
+      db.prepare('DELETE FROM calendar_directory WHERE id=?').run(row.id)
+    }
+    changed=true
+  }
+  return changed
 }
 
 // Run inside the same transaction as the roster change. Keep manually shared
@@ -67,7 +98,6 @@ export function syncCalendarDirectory(db, units) {
   for (const name of JSON.parse(saved?.departments ?? '[]')) add('department',name,[])
   for (const u of users) {
     if (!pending.has(u.id+'department')) add('department',u.department,[u.id])
-    if (u.grade && !pending.has(u.id+'grade')) add('grade',u.grade+'학년',[u.id])
   }
   for (const group of JSON.parse(saved?.groups_json ?? '[]')) add('group',group.name,group.userIds)
   for (const [name,ids] of secondaryDepartments(db)) add('department',name,ids)
@@ -97,7 +127,7 @@ export function syncCalendarDirectory(db, units) {
       const policy = db.prepare('SELECT default_role,roles FROM calendar_access WHERE id=?')
       const standard = {default_role:'writer',roles:'{}'}
       if (JSON.stringify(policy.get(prior.id) ?? standard)!==JSON.stringify(policy.get(destination) ?? standard)) continue
-      mergeCoolCalendar(db,prior.id,destination,[...members])
+      mergeIntoDepartment(db,prior.id,destination,[...members])
       merged.add(prior.id)
       changed = true
     } else if (prior) {
@@ -114,13 +144,13 @@ export function syncCalendarDirectory(db, units) {
   // Match explicit renames first so a new unit can reuse the old name safely.
   previous.sort((a,b)=>Number(renamed.has(b.source+':'+b.name))-Number(renamed.has(a.source+':'+a.name)))
   for (const row of previous) {
-    if (merged.has(row.id)) continue
+    if (merged.has(row.id) || row.source==='grade') continue
     const name = renamed.get(row.source+':'+row.name) ?? row.name
     const key = row.source+':'+name
     const target = targets.get(key)
     targets.delete(key)
     const members = [...(target?.members ?? [])].sort()
-    const source = target || row.source==='grade' ? row.source : 'archive'
+    const source = target ? row.source : 'archive'
     if (row.name===name && source===row.source && row.members===JSON.stringify(members)) continue
     changed = true
     pruneCalendarAccess(db,row.id,members)
@@ -135,6 +165,7 @@ export function syncCalendarDirectory(db, units) {
     write.run(randomUUID(),source,name,JSON.stringify([...members].sort()))
     changed = true
   }
+  if (retireGradeCalendars(db,previous.filter(row=>row.source==='grade'),users)) changed=true
   if (changed) db.prepare('UPDATE calendar_settings SET revision=?').run(randomBytes(32).toString('hex'))
 }
 

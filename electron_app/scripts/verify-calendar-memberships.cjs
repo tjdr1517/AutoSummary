@@ -103,35 +103,35 @@ async function teacher() {
     catch(e) { console.error('actual teacher list',await list());throw e }
     const titles = names.filter(n=>n!==hidden).map(n=>n.replace('겸임','')+' 회의').sort()
     const events=()=>run("Array.from(document.querySelectorAll('.calendar-board [data-event][data-group]'),b=>b.innerText).join(' ')")
-    const all=['교무부','연구부','교육정보부','2학년'].map(n=>n+' 회의')
+    const all=['교무부','연구부','교육정보부','2학년담임'].map(n=>n+' 회의')
     try { await until(async()=>{const text=await events();return all.every(n=>text.includes(n)===titles.includes(n))},'event visibility '+titles) }
     catch(e) { console.error('calendar content',await events());throw e }
     console.log('PASS: '+step,await list())
     if(process.env.ROSTER_SHOT) writeFileSync(process.env.ROSTER_SHOT+step+'.png',(await win.webContents.capturePage()).toPNG())
   }
-  await check(['교무부','2학년'],'initial')
-  await press('.source-row label[data-calendar=grade] input')
-  await check(['교무부','2학년'],'hidden','2학년')
+  await check(['교무부','2학년담임'],'initial')
+  await press('.source-row label[title^="2학년담임"] input')
+  await check(['교무부','2학년담임'],'hidden','2학년담임')
   signal('ready')
   await waitFor('moved')
-  await check(['연구부','2학년'],'after-transfer','2학년')
-  await press('.source-row label[data-calendar=grade] input')
+  await check(['연구부','2학년담임'],'after-transfer','2학년담임')
+  await press('.source-row label[title^="2학년담임"] input')
   signal('transfer-checked')
   await waitFor('added')
-  await check(['연구부','교육정보부겸임','2학년'],'with-secondary')
+  await check(['연구부','교육정보부겸임','2학년담임'],'with-secondary')
   await press('.agenda-item[title="교육정보부 회의"]')
   await until(()=>run("document.querySelector('.event-popover')?.checkVisibility()"),'secondary event preview')
   signal('secondary-checked')
   await waitFor('removed')
-  await check(['연구부','2학년'],'after-removal')
+  await check(['연구부','2학년담임'],'after-removal')
   assert.equal(await run("!!document.querySelector('.event-popover')"),false)
   signal('preview-closed')
   await waitFor('reassigned')
-  await check(['연구부','교육정보부겸임','2학년'],'reassigned')
+  await check(['연구부','교육정보부겸임','2학년담임'],'reassigned')
   assert.equal(await run("!!document.querySelector('.event-popover')"),false,'old preview should not reopen on reassignment')
   signal('preview-checked')
   await waitFor('unassigned')
-  await check(['연구부','2학년'],'unassigned')
+  await check(['연구부','2학년담임'],'unassigned')
   signal('roster-done')
   const groupButton='.source-row button[aria-label="축제 준비위원회 표시 설정"]'
   const toggle='.source-settings [role=switch]'
@@ -591,6 +591,12 @@ async function admin() {
       db.prepare("INSERT INTO user_profiles(user_id,assignment,grade,classroom) VALUES(?,'homeroom',2,?)").run(uid,i+2)
     }
   }
+  const roster=db.prepare('SELECT user_id FROM user_profiles WHERE grade=2').all()
+  roster.forEach(({user_id},i)=>db.prepare("INSERT INTO cool_members SELECT ?,name,name,id,0,0 FROM users WHERE id=?").run(i+1,user_id))
+  db.prepare("INSERT INTO cool_directory VALUES(1,'test.local',?,1,'')").run(JSON.stringify([
+    {key:1,name:'2학년담임',published:true,memberKeys:roster.map((_,i)=>i+1)}
+  ]))
+  db.prepare("INSERT INTO calendar_directory VALUES('old-grade','grade','2학년',?)").run(JSON.stringify(roster.map(r=>r.user_id)))
   const config=join(profile,'server.json')
   const server=createSchoolServer({db,tls:schoolTls(config,{},'127.0.0.1')})
   await once(server.listen(0,'127.0.0.1'),'listening')
@@ -600,7 +606,7 @@ async function admin() {
     if(process.env.LARGE_ROSTER_TEST) {
       const {run,press,nav,win}=await desktop('teacher')
       await nav('캘린더')
-      await press('.source-row button[aria-label="2학년 표시 설정"]')
+      await press('.source-row button[aria-label="2학년담임 표시 설정"]')
       await press('.source-settings > button:first-of-type')
       await until(()=>run("document.querySelectorAll('.calendar-members li').length===81"),'large roster')
       win.setContentSize(1200,720)

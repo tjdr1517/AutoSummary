@@ -9,8 +9,68 @@ import { openStore, initializeAdmin, configureConsoleAdmin, createSchoolServer, 
 import { announcementChannelId } from '../announcements.mjs'
 import { deflateSync } from 'node:zlib'
 import { testRequest } from './http.mjs'
+import { syncCalendarDirectory } from '../calendar-directory.mjs'
 
-test('조직도 캘린더는 소속·겸임·학년을 동기화하고 개인 권한, 이름 변경과 이동을 반영한다', async t => {
+test('기존 학년 일정은 담임 부서가 생길 때 한 번만 이동하며 명단·알림·가져오기 정보를 보존한다',async t=>{
+  const f=await fixture(t), a=await f.createUser('homeroom'), b=await f.createUser('other')
+  const db=f.db, id=a.user.id, other=b.user.id
+  db.prepare("INSERT OR REPLACE INTO user_profiles(user_id,assignment,grade,classroom) VALUES(?,'homeroom',3,1)").run(id)
+  db.prepare("INSERT INTO calendar_directory VALUES('old','grade','3학년',?)").run(JSON.stringify([id,other]))
+  db.prepare("INSERT INTO calendar_directory VALUES('empty','grade','2학년','[]')").run()
+  db.prepare("INSERT INTO calendar_pending VALUES(?,'grade')").run(id)
+  const detail={title:'회의',date:'2027-03-02',allDay:true,description:'장소',groupId:'old',importBatch:'batch'}
+  db.prepare("INSERT INTO school_events VALUES('legacy',?,'grade',4,?)").run(id,JSON.stringify(detail))
+  db.prepare("INSERT INTO calendar_alerts(recipient,event_id,group_id,payload) VALUES(?,'legacy','old',?)")
+    .run(id,JSON.stringify({eventId:'legacy',kind:'grade',groupId:'old'}))
+  db.prepare("INSERT INTO calendar_mutes VALUES('old',?)").run(id)
+  syncCalendarDirectory(db)
+  assert.equal((await f.snapshot(a)).calendar.events[0].groupId,'old')
+  assert.equal(db.prepare("SELECT count(*) n FROM calendar_directory WHERE source='grade'").get().n,1)
+  assert.equal(db.prepare("SELECT count(*) n FROM calendar_pending WHERE field='grade'").get().n,0)
+  db.prepare("UPDATE users SET department='3학년 담임' WHERE id=?").run(id)
+  db.prepare("INSERT INTO calendar_directory VALUES('dest','department','3학년 담임',?)").run(JSON.stringify([id]))
+  db.prepare("INSERT INTO calendar_access VALUES('dest','reader','{}')").run()
+  db.prepare("INSERT INTO school_events VALUES('existing',?,'department',1,?)").run(id,JSON.stringify({...detail,groupId:'dest'}))
+  syncCalendarDirectory(db)
+  const {calendar,calendarAlerts}=await f.snapshot(a)
+  assert.deepEqual(calendar.events.map(e=>e.id).sort(),['existing','legacy'])
+  const event=calendar.events.find(e=>e.id==='legacy')
+  assert.equal(event.kind,'department')
+  assert.equal(event.version,4)
+  assert.equal(event.author,id)
+  assert.deepEqual(JSON.parse(db.prepare("SELECT details FROM school_events WHERE id='legacy'").get().details),{...detail,groupId:'dest'})
+  assert.equal(calendar.groups.find(g=>g.id==='dest').role,'reader')
+  assert.equal(calendar.groups.find(g=>g.id==='dest').muted,true)
+  assert.equal(calendarAlerts[0].groupId,'dest')
+  assert.equal(calendarAlerts[0].kind,'department')
+  assert.deepEqual((await f.snapshot(b)).calendar.events,[])
+  syncCalendarDirectory(db)
+  assert.equal((await f.snapshot(a)).calendar.revision,calendar.revision)
+  assert.equal(db.prepare("SELECT count(*) n FROM calendar_directory WHERE source='grade'").get().n,0)
+})
+
+test('부서가 없으면 해당 학년의 공개 담임 그룹으로 이동하고 직접 만든 캘린더는 유지한다',async t=>{
+  const f=await fixture(t), {db}=f, id=f.admin.user.id
+  const members=JSON.stringify([id])
+  db.prepare("INSERT INTO cool_directory VALUES(1,'test.local',?,1,'')").run(JSON.stringify(
+    ['1학년담임','3학년담임'].map((name,key)=>({key:key+1,name,published:true,memberKeys:[1]}))))
+  db.prepare("INSERT INTO cool_members VALUES(1,'teacher','teacher',?,0,0)").run(id)
+  db.prepare("INSERT INTO calendar_groups VALUES('manual','grade','3학년',?)").run(members)
+  db.prepare("INSERT INTO calendar_directory VALUES('old','grade','3학년',?)").run(members)
+  for(const groupId of ['manual','old']) {
+    db.prepare("INSERT INTO school_events VALUES(?,?,'grade',1,?)").run(groupId,id,
+      JSON.stringify({groupId,title:'협의회',date:'2027-04-02',allDay:true}))
+  }
+  syncCalendarDirectory(db)
+  const {calendar}=await f.snapshot()
+  const target=calendar.groups.find(g=>g.source==='cool' && g.name==='3학년담임')
+  assert.equal(calendar.events.find(e=>e.id==='manual').groupId,'manual')
+  const moved=calendar.events.find(e=>e.id==='old')
+  assert.equal(moved.groupId,target.id)
+  assert.equal((await f.api('/api/calendar',{token:f.admin.token,method:'POST',input:{...moved,action:'update',title:'변경'}})).status,200)
+})
+
+test('조직도 캘린더는 학년 자동 생성 없이 소속·겸임과 개인 권한, 이름 변경과 이동을 반영한다', async t => {
   const f=await fixture(t), a=await f.createUser('roster-a'), b=await f.createUser('roster-b'), c=await f.createUser('roster-c')
   const request=(path,input,person=f.admin,method='POST')=>f.api(path,{method,input,token:person.token})
   const post=(input,person)=>request('/api/calendar',input,person)
@@ -26,7 +86,7 @@ test('조직도 캘린더는 소속·겸임·학년을 동기화하고 개인 �
   await assign([home,second])
   assert.equal((await patch(a,{profile:{assignment:'homeroom',grade:3,classroom:2,version:(await f.snapshot(a)).user.profile.version}})).status,200)
   const mine=await groups(a)
-  assert.deepEqual(mine.map(g=>g.name).sort(),['교육정보부','정보 교과협의회','3학년'].sort())
+  assert.deepEqual(mine.map(g=>g.name).sort(),['교육정보부','정보 교과협의회'].sort())
   const dept=mine.find(g=>g.source==='department'), groupId=dept.id
   const input={kind:'department',groupId,date:'2027-05-10',title:'부서 협의회',allDay:true,action:'create'}
   assert.equal((await post(input,c)).status,403)
