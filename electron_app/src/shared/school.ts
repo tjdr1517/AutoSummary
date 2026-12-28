@@ -109,7 +109,7 @@ export interface SchoolSnapshot {
   tasksUnchanged?: boolean
   directoryRevision?: string
   directoryUnchanged?: boolean
-  organization?: SchoolSettings & { groups?: {name: string; userIds: string[]}[] }
+  organization?: SchoolSettings & { groups?: {name: string; userIds: string[]}[]; coolOrder?: {name:string; label:string}[] }
   capabilities?: { taskDocuments?: boolean; timetableChanges?: boolean; timetableSelection?: boolean; teacherTimetables?: boolean; taskRecipientAdditions?: boolean; taskGroupChat?: boolean; taskRichComments?: boolean; taskRichText?: boolean; submissionCheck?: boolean; taskCollection?: boolean; administration?: boolean; organizationManagement?: boolean; coolDirectory?: boolean; noteCc?: boolean; mailBackupImport?: boolean; mailBackupFiles?: boolean; profiles?: boolean; taskDeltas?: boolean; taskSummaries?: boolean; announcements?: boolean; announcementOptions?: boolean; announcementRichText?: boolean; announcementAuthorFilter?: boolean; announcementReadFilter?: boolean; collaboration?: boolean; channelFiles?: boolean; channelOrganization?: boolean; channelManagement?: boolean; defaultChannels?: boolean; channelAccessSettings?: boolean; directHiding?: boolean; channelPolls?: boolean; taskAnswers?: boolean; shortAnswerForms?: boolean; mixedAnswerForms?: boolean; threads?: boolean; taskLists?: boolean; taskReminders?: boolean; taskNotificationRead?: boolean; submissionConversations?: boolean; channelWideMentions?: boolean }
   user: SchoolUser
   users: SchoolUser[]

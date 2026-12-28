@@ -311,7 +311,7 @@ export function createSchoolServer({ db, calendarKeyPath, calendarRequest, tls, 
     const changes = totalChanges.get().count
     if (cachedDirectory?.version === version && cachedDirectory.changes === changes) return cachedDirectory
     const users = profiles.list().map(publicUser)
-    const organization = { ...admin.settings(), groups: organizationGroups(db, users) }
+    const organization = { ...admin.settings(), ...organizationGroups(db, users) }
     const pending = new Set(db.prepare('SELECT user_id FROM calendar_pending').all().map(r=>r.user_id))
     cachedDirectory = {
       version, changes, users, organization,

@@ -187,7 +187,9 @@ test('쿨메신저 조직도와 계정 매칭은 관리자 전용이며 중복, 
   assert.deepEqual(publicSnapshot.organization.groups, [{ name: '연구부', userIds: [row.userId] }])
   // A department move must not leave a former member inside the same-named recipient list.
   f.db.prepare("UPDATE users SET department='연구부' WHERE id=?").run(f.admin.user.id)
-  const separate = (await f.api('/api/snapshot', member.token)).data.organization.groups
+  const organization = (await f.api('/api/snapshot', member.token)).data.organization
+  const separate = organization.groups
+  assert.deepEqual(organization.coolOrder, [{name:'연구부',label:'연구부 (쿨메신저)'}])
   assert.deepEqual(separate, [{ name: '연구부 (쿨메신저)', userIds: [row.userId] }])
   f.db.prepare("UPDATE users SET department='관리' WHERE id=?").run(f.admin.user.id)
   assert.equal(JSON.stringify(publicSnapshot).includes('test.local'),false)
@@ -227,6 +229,45 @@ test('쿨메신저에서 선택한 빈 부서도 등록하고 잘못된 선택�
   const {units} = (await f.api('/api/admin/organization', f.admin.token)).data
   assert.deepEqual(units.filter(u=>u.name==='미배정부'),[{kind:'department',name:'미배정부',userIds:[]}])
   assert.deepEqual(units.find(u=>u.name==='신설부').userIds,[member.user.id])
+  const groups = [...input.groups,{...input.groups[0],key:3}].map(g=>({...g,published:true}))
+  assert.equal((await api({...input,groups,revision:2,usersVersion:result.data.usersVersion,departments:[]})).status,200)
+  const {organization} = (await f.api('/api/snapshot',member.token)).data
+  assert.deepEqual(organization.coolOrder,[{name:'신설부',label:'신설부'},{name:'신설부',label:'신설부 (쿨메신저)'}])
+})
+
+test('쿨메신저 겸임과 캘린더를 동기화하고 수동 겸임은 재연동 후에도 보존한다', async t => {
+  const f = await fixture(t), member = await f.person('teacher'), id = member.user.id
+  const api = input => f.api('/api/admin/cool-directory', f.admin.token, input)
+  const org = input => f.api('/api/admin/organization', f.admin.token, input)
+  const initial = (await org()).data
+  initial.units.push({kind:'department',name:'수동부',userIds:[],secondaryIds:[id]})
+  assert.equal((await org(initial)).status,200)
+  const input = { ...(await api()).data, source:'test.local', accounts:[],syncSecondary:true,keepDepartments:[],
+    groups:['교육정보부','정보','1학년담임','수동부'].map((name,key)=>({key,name,memberKeys:[1],published:true})),
+    contacts:[{key:1,name:'teacher',displayName:'',userId:id,excluded:false,missing:false}],
+    departments:[{key:1,groupKey:0}],departmentGroups:[0,1,2,3] }
+  const saved = await api(input)
+  assert.equal(saved.status,200)
+  const user = result => result.users.find(u=>u.id===id)
+  assert.equal(user(saved.data).department,'교육정보부')
+  assert.deepEqual(user(saved.data).secondary,['1학년담임','수동부','정보'])
+  assert.deepEqual(user(saved.data).importedSecondary,['1학년담임','정보'])
+  const calendar = () => JSON.parse(f.db.prepare("SELECT members FROM calendar_directory WHERE name='정보' AND source='department'").get().members)
+  assert.deepEqual(calendar(),[id])
+  assert.equal((await org((await org()).data)).status,200)
+  const next = {...input,...(await api()).data,departments:[]}
+  next.groups[1].memberKeys=[]
+  const partial = await api({...next,departmentGroups:[0]})
+  assert.deepEqual(user(partial.data).secondary,['1학년담임','수동부','정보'])
+  next.revision = partial.data.revision
+  const updated = await api(next)
+  assert.equal(updated.status,200)
+  assert.deepEqual(user(updated.data).secondary,['1학년담임','수동부'])
+  assert.deepEqual(calendar(),[])
+  const moved = await api({...input,...updated.data,departments:[{key:1,groupKey:2}]})
+  assert.equal(moved.status,200)
+  assert.equal(user(moved.data).department,'1학년담임')
+  assert.deepEqual(user(moved.data).secondary,['교육정보부','수동부'])
 })
 
 test('학교 설정은 관리자만 저장하며 서버 정책·세션 기간·동시 수정 검증에 적용된다', async t => {

@@ -1,24 +1,37 @@
-.cool-roster-details input[type=checkbox] { margin-right: 6px; vertical-align: middle; }
 .cool-roster { min-width: 0; font-size: 13px; }
 .cool-roster-source, .cool-roster-stat, .cool-roster-tools, .cool-roster-actions, .cool-review footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.cool-roster-source { justify-content: space-between; }
+.cool-roster .cool-roster-source { gap: 14px; padding: 16px 18px; }
+.cool-roster-source .cool-grow { flex: 1 1 260px; }
+.cool-source-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; color: var(--accent); background: color-mix(in srgb,var(--accent) 10%,transparent); }
+.cool-roster-source .button { display: inline-flex; align-items: center; gap: 6px; }
 .cool-roster-source h4 { margin-bottom: 6px; }
 .cool-roster-source small { font-size: 12px; color: var(--muted-bright); overflow-wrap: anywhere; }
-.cool-roster-stat { gap: 10px 18px; margin: 20px 0 12px; font-variant-numeric: tabular-nums; }
+.cool-roster-stat { gap: 6px 18px; margin: 14px 0; border-bottom: 1px solid var(--line); }
+.cool-roster-stat button { display: flex; align-items: center; gap: 6px; padding: 10px 1px 12px; color: var(--muted-bright); border: none; border-bottom: 2px solid transparent; background: transparent; cursor: pointer; font: inherit; font-weight: 600; }
+.cool-roster-stat button:hover, .cool-roster-stat button[aria-pressed=true] { color: var(--accent); border-bottom-color: currentColor; }
+.cool-roster-stat b { background: color-mix(in srgb,currentColor 9%,transparent); border-radius: 6px; padding: 2px 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.cool-free div { padding: 10px 4px; border-bottom: 1px solid var(--line); }
+.cool-free p, .cool-departments p { color: var(--muted-bright); line-height: 1.6; }
+.cool-roster .cool-departments input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; }
+.cool-departments .school-control-table :is(th,td):not(:first-child) { text-align: center; }
+.cool-roster .cool-departments .school-control-table th:not(:first-child) { width: 18%; }
+.cool-roster .school-control-table td { padding: 10px 12px; }
+.cool-roster .school-control-table select { background-color: transparent; border-color: transparent; padding: 7px 5px; }
+.cool-roster .school-control-table select:is(:hover,:focus) { background-color: var(--surface); border-color: var(--line); }
+.cool-roster select option { background: var(--surface); color: var(--text); }
 .cool-roster-stat strong, .cool-change, .cool-text-btn { color: var(--accent); }
-.cool-roster-details { color: var(--muted-bright); line-height: 1.7; }
-.cool-roster-details summary { cursor: pointer; width: fit-content; }
-.cool-roster-details div { display: grid; grid-template-columns: repeat(auto-fill,minmax(195px,1fr)); gap: 4px 12px; max-height: 170px; overflow: auto; overflow-wrap: anywhere; padding: 10px 0; }
 .cool-roster-tools { margin: 14px 0; }
 .cool-roster :is(input,select), .cool-review input { color: var(--text); background: var(--surface); border: 1px solid var(--line); padding: 8px 10px; min-width: 0; font: inherit; border-radius: 7px; }
 .cool-roster-tools input { flex: 1 1 160px; }
 .cool-roster-tools select { max-width: 185px; }
 .cool-roster .school-control-table { min-width: 630px; table-layout: fixed; }
 .cool-roster .school-control-table th:nth-child(2) { width: 18%; }
-.cool-roster .school-control-table th:nth-child(3) { width: 33%; }
-.cool-roster .school-control-table th:nth-child(4) { width: 22%; }
+.cool-roster .school-control-table th:nth-child(3) { width: 30%; }
+.cool-roster .school-control-table th:nth-child(4) { width: 25%; }
 .cool-roster td select { width: 100%; text-overflow: ellipsis; }
 .cool-roster td { overflow-wrap: anywhere; }
+.cool-secondary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 3px 5px 0; color: var(--muted-bright); font-size: 12px; }
+.cool-secondary b { font-weight: 500; color: var(--accent); background: color-mix(in srgb,var(--accent) 9%,transparent); padding: 2px 6px; border-radius: 5px; }
 .cool-roster .school-control-table td > .cool-change { color: var(--accent); }
 .cool-text-btn { border: 0; background: none; padding: 4px 0; display: block; cursor: pointer; font-size: 12px; overflow-wrap: anywhere; }
 .cool-text-btn:hover { text-decoration: underline; }

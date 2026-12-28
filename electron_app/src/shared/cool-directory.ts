@@ -11,9 +11,15 @@ export interface CoolRow extends CoolPerson {
   keepDepartment?: boolean
   review?: boolean
 }
-export interface RosterUser { id: string; username: string; name: string; department: string; active: boolean }
+export interface RosterUser {
+  id: string; username: string; name: string; department: string; active: boolean
+  secondary?: string[]
+  importedSecondary?: string[]
+}
 export interface CoolRoster extends CoolImport {
+  supportsSecondaryImport?: boolean
   supportsDepartmentImport?: boolean
+  schoolGroupNames?: string[]
   departmentGroups?: number[]
   groups: (MessengerGroup & { published?: boolean })[]
   revision: number

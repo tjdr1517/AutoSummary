@@ -9,6 +9,11 @@ export function installOrganization(db) {
   CREATE TABLE IF NOT EXISTS department_secondary (
     department TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     PRIMARY KEY (department,user_id)
+  );
+  CREATE TABLE IF NOT EXISTS cool_secondary (
+    department TEXT NOT NULL, user_id TEXT NOT NULL,
+    PRIMARY KEY (department,user_id),
+    FOREIGN KEY (department,user_id) REFERENCES department_secondary(department,user_id) ON DELETE CASCADE
   )`)
 }
 
@@ -76,7 +81,7 @@ export function organizationGroups(db, users) {
     if (!departments.has(user.department)) departments.set(user.department, new Set())
     departments.get(user.department).add(user.id)
   }
-  const groups = [], names = new Set(departments.keys())
+  const groups = [], names = new Set(departments.keys()), coolOrder = []
   // Include the full department when the primary roster has extra members.
   for (const [name,ids] of secondaryDepartments(db)) {
     const userIds = ids.filter(id => active.has(id))
@@ -91,20 +96,30 @@ export function organizationGroups(db, users) {
     while (names.has(label)) label = name + ' (' + source + ' ' + n++ + ')'
     names.add(label)
     groups.push({ name: label, userIds })
+    return label
   }
+  const importedLabels = new Set()
   for (const group of publishedGroups(db)) {
     const members = departments.get(group.name)
     const combined = groups.find(g=>g.name===group.name)
-    if (combined && combined.userIds.length===group.userIds.length && group.userIds.every(id=>combined.userIds.includes(id))) continue
-    if (members && members.size === group.userIds.length && group.userIds.every(id => members.has(id))) {
-      if (!combined) groups.push(group)
-    } else add(group.name, group.userIds, '쿨메신저')
+    // Keep the original labels and order for the directory while recipient lists
+    // retain unique names when a school department has different members.
+    let label = group.name
+    if (importedLabels.has(label)) {
+      label = add(group.name, group.userIds, '쿨메신저')
+    } else if (combined && combined.userIds.length === group.userIds.length && group.userIds.every(id=>combined.userIds.includes(id))) {
+      combined.userIds = group.userIds
+    } else if (!combined && members && members.size === group.userIds.length && group.userIds.every(id => members.has(id))) {
+      groups.push(group)
+    } else label = add(group.name, group.userIds, '쿨메신저')
+    importedLabels.add(label)
+    coolOrder.push({ name: group.name, label })
   }
   for (const group of savedUnits(db).groups) {
     const userIds = group.userIds.filter(id => active.has(id))
     if (userIds.length) add(group.name, userIds, '학교 그룹')
   }
-  return groups
+  return { groups, ...(coolOrder.length && { coolOrder }) }
 }
 
 export function saveOrganization(db, input, { requireThat, text }) {
@@ -136,12 +151,17 @@ export function saveOrganization(db, input, { requireThat, text }) {
         assignments.set(id, name)
       }
     } else {
-      requireThat(!current.linkedNames.includes(name), '쿨메신저 연동 그룹과 다른 이름을 사용해 주세요.')
+      requireThat(!current.linkedNames.includes(name) || current.units.some(u => u.kind === 'group' && u.name === name), '쿨메신저 연동 그룹과 다른 이름을 사용해 주세요.')
       groups.push({ kind: 'group', name, userIds: unit.userIds })
     }
   }
-  db.prepare('DELETE FROM department_secondary').run()
-  const assignSecondary = db.prepare('INSERT INTO department_secondary VALUES (?,?)')
+  // Keep the source of unchanged assignments when editing unrelated units.
+  const retained = new Set(secondary.map(pair => JSON.stringify(pair)))
+  const removeSecondary = db.prepare('DELETE FROM department_secondary WHERE department=? AND user_id=?')
+  for (const [name,ids] of priorSecondary) for (const id of ids) {
+    if (!retained.has(JSON.stringify([name,id]))) removeSecondary.run(name,id)
+  }
+  const assignSecondary = db.prepare('INSERT OR IGNORE INTO department_secondary VALUES (?,?)')
   for (const [name,id] of secondary) assignSecondary.run(name,id)
   const move = db.prepare('UPDATE users SET department=? WHERE id=?')
   const bump = db.prepare(`INSERT INTO user_profiles(user_id) VALUES (?) ON CONFLICT(user_id) DO UPDATE SET version=version+1`)

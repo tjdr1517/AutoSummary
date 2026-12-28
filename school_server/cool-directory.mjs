@@ -25,11 +25,21 @@ export function publishedGroups(db) {
 
 export function coolDirectory(db) {
   const meta = db.prepare('SELECT * FROM cool_directory WHERE id=1').get()
+  const secondary = new Map()
+  for (const row of db.prepare(`SELECT d.user_id,d.department,c.user_id IS NOT NULL AS imported
+    FROM department_secondary d LEFT JOIN cool_secondary c USING(department,user_id) ORDER BY d.department`).all()) {
+    if (!secondary.has(row.user_id)) secondary.set(row.user_id, { secondary:[], importedSecondary:[] })
+    const entry = secondary.get(row.user_id)
+    entry.secondary.push(row.department)
+    if (row.imported) entry.importedSecondary.push(row.department)
+  }
   const users = db.prepare('SELECT id,username,name,department,active FROM users ORDER BY id').all()
-    .map(u => ({ ...u, active: Boolean(u.active) }))
+    .map(u => ({ ...u, ...secondary.get(u.id), active: Boolean(u.active) }))
   return {
     revision: meta?.revision ?? 0, source: meta?.source ?? '', updatedAt: meta?.updated_at ?? '',
     supportsDepartmentImport: true,
+    supportsSecondaryImport: true,
+    schoolGroupNames: JSON.parse(db.prepare('SELECT groups_json FROM school_organization WHERE id=1').get()?.groups_json ?? '[]').map(g => g.name),
     users, usersVersion: createHash('sha256').update(JSON.stringify(users)).digest('hex'),
     groups: JSON.parse(meta?.groups_json ?? '[]'),
     contacts: db.prepare('SELECT member_key AS key,name,display_name AS displayName,user_id AS userId,excluded,missing FROM cool_members ORDER BY member_key').all()
@@ -105,6 +115,31 @@ export function saveCoolDirectory(db, input, accounts, { requireThat, text, now 
   for (const [key, department] of departments) {
     db.prepare("DELETE FROM calendar_pending WHERE user_id=? AND field='department'").run(contacts.get(key).userId)
     if (!accounts.has(key)) db.prepare('UPDATE users SET department=? WHERE id=?').run(department, contacts.get(key).userId)
+    db.prepare('DELETE FROM department_secondary WHERE department=? AND user_id=?').run(department,contacts.get(key).userId)
+  }
+  if (input.syncSecondary === true) {
+    requireThat(Array.isArray(input.departmentGroups) && Array.isArray(input.keepDepartments) &&
+      input.keepDepartments.every(key => contacts.has(key)), '겸임 부서 선택을 확인해 주세요.')
+    const keep = new Set(input.keepDepartments)
+    const selected = new Set(input.departmentGroups)
+    const selectedNames = new Set([...selected].map(key => groups.get(key)?.name))
+    const untouched = [...groups.values()].map(g => g.name).filter(name => !selectedNames.has(name))
+    // Reconcile only imported links, preserving manual roles and unchecked groups.
+    db.prepare(`DELETE FROM department_secondary WHERE (department,user_id) IN
+      (SELECT department,user_id FROM cool_secondary WHERE user_id NOT IN (SELECT value FROM json_each(?))
+        AND department NOT IN (SELECT value FROM json_each(?)))`)
+      .run(JSON.stringify([...keep].map(key => contacts.get(key).userId).filter(Boolean)),JSON.stringify(untouched))
+    const add = db.prepare('INSERT OR IGNORE INTO department_secondary VALUES (?,?)')
+    const mark = db.prepare('INSERT INTO cool_secondary VALUES (?,?)')
+    for (const group of groups.values()) {
+      if (!selected.has(group.key)) continue
+      for (const key of group.memberKeys) {
+        const {userId} = contacts.get(key)
+        if (keep.has(key) || !userId || !(accounts.has(key) || users.get(userId)?.active)) continue
+        const primary = departments.get(key) ?? users.get(userId)?.department
+        if (primary && primary !== group.name && add.run(group.name,userId).changes) mark.run(group.name,userId)
+      }
+    }
   }
   db.prepare('INSERT OR REPLACE INTO cool_directory VALUES (1,?,?,?,?)').run(source, JSON.stringify([...groups.values()]), old.revision + 1, now())
   db.exec('DELETE FROM cool_members')

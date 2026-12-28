@@ -82,6 +82,17 @@ export function SchoolDirectory({ data, online, connected, children, onOpen, onM
   const [source, setSource] = useState<'cool' | 'school'>(connected ? 'cool' : 'school')
   const [error, setError] = useState(''), [busy, setBusy] = useState(false)
   const { users, directory, key, local } = useSchoolRoster(data,online,error)
+  const displayDirectory = useMemo(() => {
+    const order = data.organization?.coolOrder
+    if (!order?.length) return directory
+    const byLabel = new Map(directory.groups.map(g => [g.name, g]))
+    const mirrored = new Set(order.flatMap(g => [g.label, g.name]))
+    const imported = order.flatMap(({name, label}) => {
+      const group = byLabel.get(label)
+      return group ? [{ ...group, name }] : []
+    })
+    return { ...directory, groups: [...imported, ...directory.groups.filter(g => !mirrored.has(g.name))] }
+  }, [directory, data.organization])
   async function start(keys: number[]): Promise<void> {
     if (!online || busy) return
     if (keys.length > 129) { setError('대화할 교직원은 최대 129명까지 선택해 주세요.'); return }
@@ -103,7 +114,7 @@ export function SchoolDirectory({ data, online, connected, children, onOpen, onM
         <WorkIcon name="settings" size={16}/>조직도 관리
       </button>}
     </header>
-    {source === 'cool' ? children(sourceSwitch) : <DirectoryPanel sourceSwitch={sourceSwitch} key={key} directory={directory} local={local}
+    {source === 'cool' ? children(sourceSwitch) : <DirectoryPanel sourceSwitch={sourceSwitch} key={key} directory={displayDirectory} local={local}
       actionLabel={busy ? '여는 중…' : '대화 시작'} disabled={!online || busy} onMessage={keys => void start(keys)} />}
   </>
 }
