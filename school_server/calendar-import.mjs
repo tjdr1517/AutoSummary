@@ -94,14 +94,36 @@ export function calendarImports({db,check,transaction,announcements,keyPath,requ
     db.prepare('INSERT OR REPLACE INTO calendar_integrations VALUES(1,?)').run(JSON.stringify(c))
     return view(c,true)
   }
-  async function remote(url,options,signal) {
+  async function remote(url,options,signal,task='나이스 조회') {
+    const host=new URL(url).hostname
+    const label=task+' ('+host+')'
+    const start=Date.now()
     let result
     try {
       const res=await request(url,{...options,redirect:'error',signal})
       if (res.ok) result=await res.json()
       else result={httpError:res.status}
-    } catch { check(false,'외부 서비스에 연결할 수 없습니다. 네트워크와 응답 시간을 확인하세요.',502) }
-    check(result && !result.httpError,'외부 API 요청 실패 ('+(result?.httpError||'응답 없음')+'). 키, 모델, 사용 한도를 확인하세요.',502)
+    } catch (error) {
+      // Raw errors can include the NEIS key in the URL or private response text.
+      const code=error.cause?.code || error.code || ''
+      let reason='학교 서버에서 연결하지 못했습니다. 학교 서버의 인터넷 연결과 방화벽을 확인하세요.'
+      if(signal.aborted || error.name==='TimeoutError' || /TIMEOUT|ETIMEDOUT/.test(code))
+        reason='응답 시간이 초과되었습니다. 잠시 후 다시 시도하세요.'
+      else if(error.name==='SyntaxError')
+        reason='응답을 JSON으로 읽을 수 없습니다. 학교망 차단 안내 페이지가 표시되는지 확인하세요.'
+      else if(['ENOTFOUND','EAI_AGAIN'].includes(code))
+        reason='학교 서버에서 주소를 찾지 못했습니다. DNS 설정을 확인하세요.'
+      else if(/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|TLS|SSL/.test(code))
+        reason='보안 연결에 실패했습니다. 학교 서버의 인증서와 시스템 시간을 확인하세요.'
+      else if(['ECONNRESET','UND_ERR_SOCKET','EPIPE'].includes(code))
+        reason='응답 도중 연결이 끊겼습니다. 잠시 후 다시 시도하세요.'
+      check(false,label+' · '+((Date.now()-start)/1000).toFixed(1)+'초 · '+reason,502)
+    }
+    const status=result?.httpError
+    const advice=status===401 || status===403 ? 'API 키와 접근 권한을 확인하세요.' :
+      status===429 ? '사용 한도와 요청 빈도를 확인하세요.' :
+      status>=500 ? '제공사 서버 오류입니다. 잠시 후 다시 시도하세요.' : '요청 설정을 확인하세요.'
+    check(result && !status,label+' 요청 실패 ('+(status||'응답 없음')+'). '+advice,502)
     return result
   }
   const ai=calendarAI({db,check,remote,secret,prompt})

@@ -60,7 +60,7 @@ export function calendarAI({db,check,remote,secret,prompt}) {
       if(provider==='anthropic') url.searchParams.set('limit','100')
       if(provider==='gemini') url.searchParams.set('pageSize','100')
       if(next) url.searchParams.set(provider==='anthropic'?'after_id':'pageToken',next)
-      const response=await remote(url.toString(),{headers},signal)
+      const response=await remote(url.toString(),{headers},signal,'모델 목록 조회')
       for(const item of (provider==='gemini'?response.models:response.data) || []) {
         const id=provider==='gemini'?item.name?.replace(/^models\//,''):item.id
         if(!id || !/^[a-zA-Z0-9_.:-]{1,120}$/.test(id)) continue
@@ -123,7 +123,8 @@ export function calendarAI({db,check,remote,secret,prompt}) {
     let counts={input:0,cached:0,written:0,output:0},ok=0
     const start=Date.now()
     try {
-      const result=await remote(url,{method:'POST',headers,body:JSON.stringify(body)},AbortSignal.timeout(140000))
+      const result=await remote(url,{method:'POST',headers,body:JSON.stringify(body)},AbortSignal.timeout(140000),
+        test?'API 연결 테스트':'AI 일정 분석')
       counts=tokens(provider,result)
       const events=parse(raw(result),test?'테스트 회의':input.text)
       ok=1

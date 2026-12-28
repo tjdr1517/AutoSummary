@@ -30,10 +30,11 @@ async function verify() {
     title:priorTitle,description:'기존 메모',date:'2027-02-11',endDate:'2027-02-12',allDay:true,timeText:'',endTimeText:''
   }))
   const config = join(profile, 'server.json')
-  let revised=false
+  let revised=false, simulateDisconnect=true
   const calendarRequest=async url=>{
     if(url.endsWith('/v1/models')) return Response.json({data:[{id:'gpt-6.1-terra'}]})
     if(url.includes('open.neis.go.kr/')) return Response.json({SchoolSchedule:[{head:[]},{row:[{AA_YMD:'20261221',EVENT_NM:'교육과정 발표회',EVENT_CNTNT:'강당에서 학급별 프로젝트 발표',THREE_GRADE_EVENT_YN:'Y',SCHUL_NM:'테스트학교'}]}]})
+    if(simulateDisconnect) throw new TypeError('fetch failed',{cause:{code:'ECONNRESET'}})
     const events=[{title:'제5차 교육과정위원회',date:'2026-12-14',timeText:'15:30',description:'3층 아고라(325호)에서 회의가 열릴 예정입니다. 교무기획부에서 회의 자료 배부',evidence:'교육과정위원회'},
       {title:'모범학생 추천',date:'2026-12-14',endDate:'2026-12-18',description:'담임교사는 추천서를 인문사회부에 제출해 주세요.',evidence:'모범학생'},
       {title:'교직원 안전 연수',date:'2027-02-11',endDate:'2026-02-12',warning:'종료 연도 확인',evidence:'2027. 2.11.(목) ~ 2026. 2.12.(금)'}]
@@ -110,6 +111,9 @@ async function verify() {
     }`)
     await enter('textarea[aria-label="학교 추가 분석 지침"]','장소와 담당 부서를 메모에 포함해 주세요.')
     await press('input[aria-label="지침 캐시"]')
+    await click('API 연결 테스트')
+    await until(()=>run("document.body.innerText.includes('API 연결 테스트 (api.openai.com)') && document.body.innerText.includes('연결이 끊겼습니다')"),'API disconnect message')
+    simulateDisconnect=false
     await click('API 연결 테스트')
     await wait('.ai-test-result')
     await settle()

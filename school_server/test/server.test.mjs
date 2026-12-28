@@ -432,6 +432,25 @@ test('일정 가져오기 설정, AI 3종과 나이스 조회, 중복 방지 및
   assert.equal((await delta()).calendarDocumentImportEnabled,false)
 })
 
+test('API 연결 테스트는 오류 단계를 구분하고 키와 응답 원문을 숨긴다',async t=>{
+  let failure
+  const f=await fixture(t,{calendarRequest:async()=>{
+    if(failure==='invalid') return new Response('<html>private-content</html>')
+    if(typeof failure==='number') return new Response('private-content',{status:failure})
+    throw new TypeError('private-key',{cause:{code:failure}})
+  }})
+  const input={action:'test',version:0,provider:'openai',keys:{openai:'private-key'},models:{openai:'test-model'}}
+  for(const [code,message] of [['ENOTFOUND',/DNS/],['UND_ERR_CONNECT_TIMEOUT',/시간이 초과/],
+    ['CERT_HAS_EXPIRED',/인증서/],['ECONNRESET',/끊겼습니다/],['invalid',/JSON/],[401,/API 키/],[429,/사용 한도/],[503,/제공사 서버/]]) {
+    failure=code
+    const {status,result}=await f.api('/api/calendar-import',{method:'POST',token:f.admin.token,input})
+    assert.equal(status,502)
+    assert.match(result.error,/API 연결 테스트 \(api\.openai\.com\)/)
+    assert.match(result.error,message)
+    assert.doesNotMatch(result.error,/private-/)
+  }
+})
+
 test('학교 AI 모델 조회, 캐시, 추론, 지침, 권한과 월별 호출 한도',async t=>{
   const calls=[]
   const calendarRequest=async (url,options)=>{
