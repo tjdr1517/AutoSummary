@@ -112,7 +112,7 @@ function Permissions({data, refresh, close}: {data: SchoolSnapshot; refresh: Sch
         </section>
         {writers==='all' ? <div className="calendar-everyone"><WorkIcon name="people" size={32}/><strong>전 교직원에게 등록 허용</strong>
           <span>{calendarLabels[kind]}에 개별 지정 없이 등록할 수 있습니다.</span></div> :
-          <CalendarPeople key={kind} people={people} selected={writers} change={setWriters} title="지정 교직원"/>}
+          <CalendarPeople organization={data.organization} key={kind} people={people} selected={writers} change={setWriters} title="지정 교직원"/>}
       </div>
       <footer className="modal-actions">
         {error && <p className="form-error" role="alert">{error}</p>}

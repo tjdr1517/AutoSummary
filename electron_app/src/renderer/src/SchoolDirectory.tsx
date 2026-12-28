@@ -1,3 +1,4 @@
+import { schoolUnits } from './school-units'
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
 import type { MessengerDirectory } from '../../shared/types'
 import type { SchoolSnapshot } from '../../shared/school'
@@ -59,19 +60,11 @@ export function schoolRoster(data: SchoolSnapshot, online: boolean, error = '') 
   const users = data.users.filter(u => u.active).sort((a,b) => a.name.localeCompare(b.name, 'ko') || a.id.localeCompare(b.id))
   // Numeric keys are local to this render of the picker. Only school IDs leave this component.
   const index = new Map(users.map((u,i) => [u.id,i+1]))
-  const groups = new Map<string, Set<number>>()
-  function add(name: string, id: string): void {
-    const key = index.get(id)
-    if (!key || !name) return
-    if (!groups.has(name)) groups.set(name, new Set())
-    groups.get(name)!.add(key)
-  }
-  for (const u of users) add(u.department, u.id)
-  for (const group of data.organization?.groups || []) for (const id of group.userIds) add(group.name,id)
+  const groups = schoolUnits(users,data.organization)
   const directory: MessengerDirectory = {
     connected: online, syncing: false, updatedAt: '', currentUserKey: index.get(data.user.id),
     error: !online ? '학교 서버에 다시 연결해 주세요.' : error,
-    groups: [...groups].map(([name, keys], i) => ({ key: i+1, name, memberKeys: [...keys] })),
+    groups: [...groups].map(([name, keys], i) => ({ key: i+1, name, memberKeys: [...keys].map(id=>index.get(id)!) })),
     contacts: users.map((u,i) => ({
       key: i+1, name: u.name, displayName: u.name,
       role: [u.department, u.profile?.jobTitle, '@' + u.username].filter(Boolean).join(' · '),

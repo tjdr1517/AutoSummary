@@ -549,6 +549,7 @@ export function EventEditor({ event, date, initialTime, message, suggestion, onC
     messageKey: event?.sourceMessageKey || (message?.archiveScope ? undefined : message?.key),
     messageDbId: event?.sourceMessageDbId
   })
+  const [noteOpen,setNoteOpen]=useState(Boolean(form.description || message))
   const original=useRef(form).current
   const dirty=inline && (Object.keys(original) as (keyof EventInput)[]).some(key=>original[key]!==form[key])
   const [saving, setSaving] = useState(false)
@@ -638,8 +639,13 @@ export function EventEditor({ event, date, initialTime, message, suggestion, onC
         {!event && destination}
         {!inline && noticeLink}
         <EventSchedule editor form={form} updateSchedule={updateSchedule} dateWasGuessed={dateWasGuessed}/>
-        <label className="event-note"><span>메모</span><textarea rows={3} value={form.description} onChange={e=>set('description',e.target.value)}
-          placeholder={message?'비워 두면 원본 메시지가 자동으로 들어갑니다.':'장소나 준비물 등 필요한 내용을 적어 주세요.'}/></label>
+        {noteOpen ? <label className="event-note"><span>메모</span>
+          <textarea rows={2} autoFocus={!original.description && !message} value={form.description}
+            onChange={e=>set('description',e.target.value)}
+            placeholder={message?'비워 두면 원본 메시지가 자동으로 들어갑니다.':'메모 입력'}/>
+        </label> : <button type="button" className="event-add-note" onClick={()=>setNoteOpen(true)}>
+          <WorkIcon name="plus" size={16}/>메모 추가
+        </button>}
       </div>
       <footer className="modal-actions">
         {error && <p id={errorId} className="form-error" role="alert">{error}</p>}
@@ -659,7 +665,7 @@ export function EventEditor({ event, date, initialTime, message, suggestion, onC
     </header>
     {body}
   </>
-  return <Modal title={event ? '일정 편집' : suggestion ? '일정 후보 확인' : '새 일정'}
+  return <Modal title={event ? '일정 수정' : suggestion ? '일정 후보 확인' : '일정 추가'}
     subtitle={suggestion ? '날짜와 내용을 확인하고 필요한 부분을 수정해 주세요.' : message ? `${message.peer}님의 메시지에서 일정을 만듭니다.` : undefined}
     headerActions={event ? destination : undefined} onClose={onClose}>
     {body}

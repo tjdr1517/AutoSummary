@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { schoolUnits } from './school-units'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CalendarGroup, CalendarRole, SchoolSnapshot } from '../../shared/school'
 import { calendarOrigin, groupLabel } from './calendar-sources'
 import { confirmAction } from './confirmation'
@@ -21,41 +22,234 @@ export function confirmCalendarDeletion(group:CalendarGroup) {
 type Access = {
   ownerId?:string
   invitedIds?:string[]
+  newInvites?:Set<string>
   locked:boolean; defaultRole:'writer'|'reader'; roles:Record<string,CalendarRole>
-  assign:(id:string,role:CalendarRole|'')=>void
+  assign:(changes:Record<string,CalendarRole|''>)=>void
 }
-export function CalendarPeople({people,selected,change,title,access}: {
-  access?:Access
+export function CalendarPeople({people,selected,change,title,access,mode,organization}: {
+  organization?:SchoolSnapshot['organization']
+  access?:Access; mode?:'create'|'manage'|'transfer'
   people: SchoolSnapshot['users']; selected: string[]; change: (ids:string[])=>void; title:string
 }) {
   const [query,setQuery] = useState('')
-  const [only,setOnly] = useState(false)
-  const ids = new Set(selected)
-  const visible = people.filter(u=>(!only || ids.has(u.id)) &&
-    [u.name,u.department,u.username].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  return <section className="calendar-people">
-    <div className="people-heading"><strong>{title} <b>{people.filter(u=>ids.has(u.id)).length}명</b></strong>
-      {!access?.locked && <button type="button" aria-pressed={only} onClick={()=>setOnly(!only)}>선택한 사람만</button>}
+  const transfer=mode==='transfer'
+  const multiple=!access?.locked && !transfer
+  const [scope,setScope]=useState('all')
+  const [showRoles,setShowRoles]=useState(false)
+  const [roleQuery,setRoleQuery]=useState('')
+  const previousView=useRef<{scope:string;query:string;scroll:number;name?:string}>({scope:'all',query:'',scroll:0})
+  const restoreScroll=useRef<number | null>(null)
+  const roleList=useRef<HTMLDivElement>(null)
+  const list=useRef<HTMLDivElement>(null)
+  const units=useMemo(()=>{
+    const groups=schoolUnits(people,organization)
+    const grades=new Map<string,Set<string>>()
+    for(const {id,profile} of people){
+      if(!profile?.grade || !['homeroom','assistant'].includes(profile.assignment))continue
+      const name=profile.grade+'학년'
+      if(!grades.has(name))grades.set(name,new Set())
+      grades.get(name)!.add(id)
+    }
+    return [groups,grades].map((section,index)=>[...section].sort(([a],[b])=>a.localeCompare(b,'ko',{numeric:true}))
+      .map(([name,members])=>({key:index+':'+name,name,members})))
+  },[people,organization])
+  const ids=new Set(selected)
+  const byId=new Map(people.map(u=>[u.id,u]))
+  const creator=mode==='create'?access?.ownerId:undefined
+  const selectedPeople=selected.filter(id=>id!==creator).flatMap(id=>byId.get(id) ?? []).reverse()
+  const count=selectedPeople.length
+  const unit=units.flat().find(u=>u.key===scope)
+  const only=scope==='selected'
+  const active=unit?.key ?? (only?'selected':'all')
+  const needle=query.trim().toLowerCase()
+  const matchingGroups=needle && active==='all' ? units.flat().filter(u=>u.name.toLowerCase().includes(needle)) : []
+  const visible=people.filter(u=>(!only || (ids.has(u.id) && u.id!==creator)) &&
+    (!unit || unit.members.has(u.id)) && (!needle ||
+      [u.name,u.department,u.username].join(' ').toLowerCase().includes(needle) ||
+      matchingGroups.some(group=>group.members.has(u.id))))
+  function selection(members:Iterable<string>) {
+    const eligible=[...members].filter(id=>id!==access?.ownerId)
+    const missing=eligible.filter(id=>!ids.has(id))
+    return {eligible,missing,full:missing.length===0}
+  }
+  const results=selection(visible.map(u=>u.id))
+  function toggleGroup(target:ReturnType<typeof selection>) {
+    const remove=new Set(target.eligible)
+    change(target.full ? selected.filter(id=>!remove.has(id)) : [...selected,...target.missing])
+  }
+  const roleNeedle=roleQuery.trim().toLowerCase()
+  const rolePeople=access?.locked && unit ? selectedPeople.filter(u=>unit.members.has(u.id)) : selectedPeople
+  const matches=roleNeedle ? rolePeople.filter(u=>[u.name,u.department,u.username].join(' ').toLowerCase().includes(roleNeedle)) : rolePeople
+  const targets=matches.filter(u=>u.id!==access?.ownerId).map(u=>u.id)
+  function assignGroup(role:CalendarRole|'',recipients:string[]) {
+    if(access && recipients.length)access.assign(Object.fromEntries(recipients.map(id=>[id,role])))
+  }
+  const selectedLabel=creator?'초대 대상':mode==='manage'?'참여자':'선택한 사람'
+  const allLabel=multiple?'전체 교직원':title
+  const heading=unit?.name ?? (only?selectedLabel:allLabel)
+  const includesCreator=creator && visible.some(person=>person.id===creator)
+  useLayoutEffect(()=>{
+    list.current?.scrollTo(0,restoreScroll.current ?? 0)
+    restoreScroll.current=null
+  },[needle,active])
+  useLayoutEffect(()=>{roleList.current?.scrollTo(0,0)},[roleNeedle,selectedPeople[0]?.id])
+  function browse(key:string) {
+    setShowRoles(false)
+    if(access?.locked)setRoleQuery('')
+    if(key==='selected' && !only)previousView.current={scope:active,query,scroll:list.current?.scrollTop ?? 0,name:heading}
+    setScope(key)
+    setQuery('')
+  }
+  function returnToDirectory() {
+    const previous=previousView.current
+    restoreScroll.current=previous.scroll
+    setScope(previous.scope)
+    setQuery(previous.query)
+  }
+  function navigation(key:string,name:string,total:number,icon?:string) {
+    return <button key={key} type="button" aria-pressed={active===key} data-unit={key} onClick={()=>browse(key)}>
+      {icon && <WorkIcon name={icon} size={16}/>}<span>{name}</span><b>{total}</b>
+    </button>
+  }
+  function unitRow(group:(typeof units)[number][number]) {
+    const {key,name,members}=group
+    if(!multiple)return navigation(key,name,members.size)
+    const target=selection(members)
+    const total=creator && members.has(creator)?members.size-1:members.size
+    const picked=total-target.missing.length
+    const action=target.full?'전체 해제':'전체 선택'
+    return <div key={key} className="unit-row" data-picked={picked>0} data-full={target.full} data-active={active===key}>
+      <button type="button" data-unit={key} aria-pressed={active===key} onClick={()=>browse(key)}>
+        <span>{name}</span>
+        {total>0 && <small>{picked ? picked+' / '+total+'명 선택' : total+'명'}</small>}
+      </button>
+      {target.eligible.length>0 ?
+        <button type="button" className="unit-bulk" aria-label={name+' '+action}
+          onClick={()=>{toggleGroup(target);browse(key)}}>{action}</button> :
+        <small>관리자만</small>}
     </div>
-    <label className="people-find"><WorkIcon name="search" size={17}/>
-      <input type="search" aria-label="담당자 검색" placeholder="이름, 부서 또는 아이디 검색" value={query}
-        onKeyDown={e=>{if(e.key==='Enter')e.preventDefault()}} onChange={e=>setQuery(e.target.value)}/>
-    </label>
-    <div className="calendar-writers">
-      {visible.map(u=><div className="member-row" key={u.id}>
-        <label>
-          {!access?.locked && <input type="checkbox" disabled={u.id===access?.ownerId} checked={ids.has(u.id)} onChange={e=>change(e.target.checked ? [...selected,u.id] : selected.filter(id=>id!==u.id))}/>}
-          <strong>{u.name}</strong><small>{u.department || '소속 미지정'} · {u.username}</small>
-        </label>
-        {access?.ownerId===u.id && <span className="calendar-owner-label">캘린더 관리자</span>}
-        {access?.invitedIds?.includes(u.id) && ids.has(u.id) && <span className="calendar-invited-label">초대 중</span>}
-        {access && u.id!==access.ownerId && ids.has(u.id) && <select aria-label={u.name+' 일정 권한'} value={access.roles[u.id] ?? ''}
-          onChange={e=>access.assign(u.id,e.target.value as CalendarRole|'')}>
-          <option value="">기본 · {access.defaultRole==='reader'?'조회':'등록'}</option>
-          <option value="reader">조회만</option><option value="writer">일정 등록</option><option value="manager">일정 관리</option>
-        </select>}
-      </div>)}
-      {!visible.length && <p>{query.trim()?'검색 결과가 없습니다.':only?'선택한 사람이 없습니다.':'등록된 교직원이 없습니다.'}</p>}
+  }
+  function rolePicker(u:SchoolSnapshot['users'][number]) {
+    if(!access || u.id===access.ownerId)return null
+    const role=access.roles[u.id] ?? ''
+    return <select className="picked-role" data-role={role || access.defaultRole}
+      aria-label={u.name+' 일정 권한'} value={role}
+      onChange={e=>assignGroup(e.target.value as CalendarRole|'',[u.id])}>
+      <option value="">기본 · {access.defaultRole==='reader'?'조회':'등록'}</option>
+      <option value="reader">조회만</option><option value="writer">일정 등록</option><option value="manager">일정 관리</option>
+    </select>
+  }
+  function removePerson(u:SchoolSnapshot['users'][number]) {
+    change(selected.filter(id=>id!==u.id))
+  }
+  function renderPerson(u:SchoolSnapshot['users'][number]) {
+    const picked=ids.has(u.id)
+    const owner=access?.ownerId===u.id
+    const fixed=access?.locked || owner
+    const identity=<span className="member-identity">
+      <strong>{u.name}</strong><small>{unit?.name===u.department ? u.username : (u.department || '소속 미지정')+' · '+u.username}</small>
+    </span>
+    const remove=()=>removePerson(u)
+    return <div className="member-row" data-picked={picked && !only && !access?.locked && !owner} key={u.id}>
+      {fixed || only ? identity : <button type="button" className="pick-person" aria-pressed={picked}
+        title={transfer?'관리자 선택':picked?'선택 해제':'추가'}
+        aria-label={u.name+' ('+u.username+') '+(transfer?'관리자 선택':picked?'선택 해제':'추가')}
+        onClick={()=>picked && !transfer?remove():change(transfer?[u.id]:[...selected,u.id])}>
+        {identity}
+        <span className="pick-mark" aria-hidden="true"><WorkIcon name={picked?"check":"plus"} size={17}/>{picked && <span>선택됨</span>}</span>
+      </button>}
+      {owner && <span className="calendar-owner-label">{creator?'나 · 관리자':'관리자'}</span>}
+      {only && !fixed && <button type="button" className="remove-picked" title="선택 해제" aria-label={u.name+' 선택 해제'} onClick={remove}><WorkIcon name="close" size={16}/></button>}
+    </div>
+  }
+  return <section className="calendar-people directory-picker" data-mode={mode}>
+    <div className="calendar-directory-layout" data-roles={!!access} data-review={showRoles} data-locked={access?.locked}>
+      <nav className="unit-list" aria-label="조직도">
+        <h2>조직도</h2>
+        {multiple && !access && navigation('selected',selectedLabel,count,'check')}
+        {navigation('all',allLabel,people.length,'people')}
+        {units.map((section,i)=>section.length>0 && <section key={i}>
+          <h3>{i?'학년':'부서 및 그룹'}</h3>
+          {section.map(unitRow)}
+        </section>)}
+      </nav>
+      {!access?.locked && <section className="unit-members" aria-label={heading}>
+        <div className="unit-heading">
+          <strong>{heading} <b aria-live="polite">{includesCreator?'초대 가능 '+results.eligible.length:visible.length}명</b></strong>
+          {only && <button type="button" className="back-directory" onClick={returnToDirectory}>
+            {previousView.current.name?<><WorkIcon name="chevronLeft" size={15}/>{previousView.current.name} 보기</>:<><WorkIcon name="plus" size={15}/>교직원 추가</>}
+          </button>}
+          {multiple && !only && (!unit || needle) && results.eligible.length>0 && <button type="button" className="add-results"
+            onClick={()=>toggleGroup(results)}>
+            {needle ? results.full?'검색 결과 전체 해제':'검색 결과 전체 선택' :
+              results.full?'전체 해제':'전체 선택'}
+          </button>}
+        </div>
+        <div className="unit-search">
+          <label className="people-find"><WorkIcon name="search" size={17}/>
+            <input type="search" aria-label={heading+' 검색'} placeholder={active==='all'?'이름, 아이디, 조직 검색':heading+'에서 검색'} value={query}
+              data-handles-escape={query?'true':undefined}
+              onKeyDown={e=>{
+                if(e.nativeEvent.isComposing)return
+                if(e.key==='Enter')e.preventDefault()
+                if(e.key==='Escape' && query){e.preventDefault();e.stopPropagation();setQuery('')}
+              }} onChange={e=>setQuery(e.target.value)}/>
+          </label>
+        </div>
+        <div className="calendar-writers" data-full={results.full && results.eligible.length>1} ref={list}>
+          {visible.map(renderPerson)}
+          {!visible.length && <p role="status">{needle?'검색 결과가 없습니다.':transfer?'변경할 수 있는 참여자가 없습니다.':only?'선택한 사람이 없습니다.':'등록된 교직원이 없습니다.'}
+            {needle && (unit || only) && multiple && <button type="button" className="search-everyone" onClick={()=>setScope('all')}>전체 교직원에서 검색</button>}
+          </p>}
+        </div>
+      </section>}
+      {access && !access.locked && <button className="roles-switch" type="button" onClick={()=>setShowRoles(!showRoles)}>
+        <WorkIcon name={showRoles?'chevronLeft':'people'} size={16}/>
+        {showRoles?'사람 선택':selectedLabel+' '+count+'명 · 권한 관리'}
+        {!showRoles && <WorkIcon name="chevronRight" size={16}/>}
+      </button>}
+      {(access || (multiple && !only)) && <aside className="picked-people" aria-label={access?'권한 관리':selectedLabel}>
+        {access ? <>
+          <header className="permissions-head">
+            <strong>{access.locked?heading:selectedLabel} <b aria-live="polite">{rolePeople.length}명</b></strong>
+            {targets.length>1 && !(access.locked && unit) && <select className="role-batch" aria-label={(roleNeedle?'검색 결과 ':'')+targets.length+'명 권한 일괄 변경'} value="pick"
+              onChange={e=>assignGroup(e.target.value as CalendarRole|'',targets)}>
+              <option disabled value="pick">{targets.length}명 권한 변경</option>
+              <option value="">기본 권한 적용</option>
+              <option value="reader">조회만</option>
+              <option value="writer">일정 등록</option>
+              <option value="manager">일정 관리</option>
+            </select>}
+          </header>
+          <label className="people-find role-search"><WorkIcon name="search" size={17}/>
+            <input type="search" placeholder={selectedLabel+' 검색'} aria-label={selectedLabel+' 권한 검색'} value={roleQuery}
+              data-handles-escape={roleQuery?'true':undefined} onChange={e=>setRoleQuery(e.target.value)}
+              onKeyDown={e=>{
+                if(e.nativeEvent.isComposing)return
+                if(e.key==='Enter')e.preventDefault()
+                if(e.key==='Escape' && roleQuery){e.preventDefault();e.stopPropagation();setRoleQuery('')}
+              }}/>
+          </label>
+        </> : <button type="button" className="review-picked" onClick={()=>browse('selected')}>
+          {selectedLabel} <b aria-live="polite">{count}명</b>
+          <span>명단 보기<WorkIcon name="chevronRight" size={14}/></span>
+        </button>}
+        <div ref={roleList}>
+          {!matches.length && <p>{roleNeedle?'검색 결과가 없습니다.':creator?'초대 대상 없음':'선택한 사람이 없습니다.'}</p>}
+          {matches.map(u=><div className="picked-row" key={u.id} title={u.name+' · '+u.department+' · '+u.username}>
+            <span>{u.name}
+              {access?.invitedIds?.includes(u.id) && <span className="calendar-invited-label">초대 중</span>}
+              {mode==='manage' && access?.newInvites?.has(u.id) && <span className="calendar-invited-label">초대 예정</span>}
+              <small>{u.department || '소속 미지정'} · {u.username}</small>
+            </span>
+            {rolePicker(u)}
+            {u.id===access?.ownerId?<em>관리자</em>:!access?.locked && <button type="button" className="remove-picked" title="선택 해제"
+              aria-label={u.name+' 선택 해제'} onClick={()=>removePerson(u)}>
+              <WorkIcon name="close" size={16}/>
+            </button>}
+          </div>)}
+        </div>
+      </aside>}
     </div>
   </section>
 }
@@ -63,7 +257,7 @@ export function CalendarPeople({people,selected,change,title,access}: {
 export function CalendarGroups({data, refresh, close, initialId}: {initialId?:string; data: SchoolSnapshot; refresh: SchoolState['refresh']; close: () => void}) {
   const [initial,setInitial] = useState(data.calendar!)
   const admin=data.user.role==='admin'
-  const people = data.users.filter(person => person.active && person.role !== 'admin')
+  const people = data.users.filter(person => person.active && person.role !== 'admin').sort((a,b)=>a.name.localeCompare(b.name,'ko') || a.username.localeCompare(b.username))
   const groups = initial.groups?.filter(g=>g.source!=='archive') ?? []
   const first = initialId!==undefined ? groups.find(g=>g.id===initialId) : groups.find(g=>g.source==='department') ?? groups[0]
   function roster(group?:CalendarGroup) {
@@ -82,11 +276,13 @@ export function CalendarGroups({data, refresh, close, initialId}: {initialId?:st
   const selected=initial.groups?.find(g=>g.id===id)
   const linked=!!selected?.source
   const ownerId=selected?.ownerId ?? (!admin && !id ? data.user.id : undefined)
-  const owner=people.find(u=>u.id===ownerId)
+  const [transferring,setTransferring]=useState(false)
   const candidates=people.filter(p=>p.id!==ownerId && selected?.members.includes(p.id))
-  const inviteCount=ownerId ? members.filter(uid=>uid!==ownerId && !selected?.members.includes(uid) && !selected?.invitedIds?.includes(uid)).length : 0
-  const changed=selected && (selected.name!==name || defaultRole!==(selected.defaultRole ?? 'writer') ||
-    JSON.stringify(roles)!==JSON.stringify(selected.roles ?? {}) || JSON.stringify([...members].sort())!==JSON.stringify(roster(selected).sort()))
+  const newInvites=new Set(ownerId ? members.filter(uid=>uid!==ownerId && !selected?.members.includes(uid) && !selected?.invitedIds?.includes(uid)) : [])
+  const inviteCount=newInvites.size
+  const originalMembers=new Set(roster(selected))
+  const changed=(selected?.name ?? '')!==name || defaultRole!==(selected?.defaultRole ?? 'writer') ||
+    members.length!==originalMembers.size || members.some(uid=>!originalMembers.has(uid) || roles[uid]!==selected?.roles?.[uid])
   // Refresh an idle roster when invitations are answered. Preserve unsaved membership edits.
   useEffect(()=>{
     const latest=data.calendar
@@ -110,13 +306,29 @@ export function CalendarGroups({data, refresh, close, initialId}: {initialId?:st
   },[data.calendar,initial.revision,id,changed,busy])
   const kind=selected?.kind ?? 'department'
   const duplicate=!linked && selected?.name!==name.trim() && groups.some(g=>g.name===name.trim() && g.id!==id)
-  const access:Access|undefined=initial.groupAccess ? {locked:linked,ownerId,invitedIds:selected?.invitedIds,roles,defaultRole,assign(uid,role){
-    const next={...roles}
-    if(role)next[uid]=role
-    else delete next[uid]
-    setRoles(next)
+  const access:Access|undefined=initial.groupAccess ? {locked:linked,ownerId,invitedIds:selected?.invitedIds,newInvites,roles,defaultRole,assign(changes){
+    setRoles(previous=>{
+      const next={...previous}
+      const included=new Set(members)
+      for(const [uid,role] of Object.entries(changes)){
+        if(uid===ownerId || !included.has(uid))continue
+        if(role)next[uid]=role
+        else delete next[uid]
+      }
+      return next
+    })
   }} : undefined
-  function select(value:string) {
+  function confirmDiscard() {
+    return confirmAction({title:'변경 사항을 버릴까요?',subject:name.trim() || selected?.name,
+      confirmLabel:'버리기',cancelLabel:'계속 편집',destructive:true})
+  }
+  async function requestClose() {
+    if(busy)return
+    if(transferring){setTransferring(false);setNextOwner('');setError('');return}
+    if(!changed || await confirmDiscard())close()
+  }
+  async function select(value:string) {
+    if(busy || id===value || (changed && !await confirmDiscard()))return
     const group = initial.groups?.find(g=>g.id===value)
     setRoles(group?.roles ?? {}); setDefaultRole(group?.defaultRole ?? 'writer')
     setId(value); setName(group?.name || '')
@@ -161,10 +373,14 @@ export function CalendarGroups({data, refresh, close, initialId}: {initialId?:st
       close()
     } catch (reason) { setError(schoolError(reason)); setBusy(false) }
   }
-  return <Modal title={admin || id?'공유 캘린더 관리':'공유 캘린더 만들기'} subtitle={admin?'부서와 겸임은 조직도에서, 학년은 담임·부담임 정보에서 자동으로 반영됩니다.':'초대받은 교직원이 수락하면 일정을 함께 볼 수 있습니다.'} onClose={()=>{if(!busy)close()}}>
-    <form className="calendar-admin" onSubmit={e=>{e.preventDefault();void save()}}>
-      <div className="calendar-admin-body"><section className="calendar-setup">
-      {admin && <label><span>캘린더</span><select className="calendar-select" value={id} disabled={busy} onChange={e=>select(e.target.value)}>
+  const transferLabel=ownerId?'관리자 변경':'관리자 지정'
+  return <Modal headerActions={<span className="shared-calendar-icon"><WorkIcon name={id?'people':'calendar'} size={18}/></span>}
+    title={transferring?transferLabel:id?'참여자 및 권한 관리':'공유 캘린더 만들기'} onClose={()=>void requestClose()}>
+    <form className="calendar-admin shared-editor" onSubmit={e=>{e.preventDefault();if(transferring)void transfer();else void save()}}>
+      <div className="calendar-admin-body" inert={busy}>
+      {transferring ? <CalendarPeople organization={data.organization} mode="transfer" key="transfer" people={candidates} selected={nextOwner?[nextOwner]:[]} change={ids=>setNextOwner(ids[0])} title="참여자"/> : <>
+      <section className="calendar-setup">
+      {admin && <label><span>캘린더</span><select className="calendar-select" value={id} disabled={busy} onChange={e=>void select(e.target.value)}>
         {(['linked','custom'] as const).map(type=>{
           const choices=groups.filter(g=>!!g.source===(type==='linked'))
           return choices.length>0 && <optgroup key={type} label={type==='linked'?'자동 연동':'직접 생성'}>
@@ -173,35 +389,26 @@ export function CalendarGroups({data, refresh, close, initialId}: {initialId?:st
         })}
         <option value="">＋ 새 공유 캘린더</option>
       </select></label>}
-      {linked ? <small>구성원은 {selected?.source==='grade'?'담임·부담임 학년 정보':selected?.source==='cool'?'쿨메신저 조직도':'조직도'}에서 관리합니다. 여기서는 일정 권한을 지정하세요.</small> : <>
-        <label><span>공유 캘린더 이름</span><input required maxLength={60} placeholder="예) 축제 준비위원회" value={name} onChange={e=>setName(e.target.value)}/></label>
-        {duplicate ? <p className="form-error" role="alert">이미 있는 캘린더입니다. 위 목록에서 선택하세요.</p> :
-          <small>{ownerId ? '캘린더 관리자 · '+(owner?.name ?? '사용 중지 계정') : '위원회나 TF처럼 따로 운영하는 모임에 사용하세요. 부서가 바뀌어도 구성원은 유지됩니다.'}</small>}
-      </>}
-      {access && <><label><span>구성원 기본 권한</span>
+      {!linked && <label><span>캘린더 이름</span><input required maxLength={60} placeholder="예) 축제 준비위원회" value={name} onChange={e=>setName(e.target.value)}/>
+        {duplicate && <span className="form-error" role="alert">이미 사용 중인 이름입니다.</span>}
+      </label>}
+      {access && <label><span>기본 권한</span>
         <select value={defaultRole} onChange={e=>setDefaultRole(e.target.value as 'reader'|'writer')}>
           <option value="reader">조회만</option><option value="writer">일정 등록</option>
         </select>
-      </label>
-      <small>등록 권한으로 자신이 만든 일정을 수정·삭제할 수 있습니다. 일정 관리자는 다른 구성원의 일정도 수정·삭제할 수 있습니다.</small></>}
-      {selected && !linked && initial.staffCanCreate!==undefined && <div className="calendar-transfer">
-        <label>새 캘린더 관리자
-          <select value={nextOwner} aria-label="새 캘린더 관리자" disabled={busy || !!changed || !candidates.length} onChange={e=>setNextOwner(e.target.value)}>
-            <option value="">참여자 선택</option>
-            {candidates.map(p=><option value={p.id} key={p.id}>{p.name} · @{p.username}</option>)}
-          </select>
-        </label>
-        {changed ? <small>변경 사항을 저장한 후 관리자를 변경하세요.</small> : !candidates.length ? <small>초대를 수락한 참여자가 있어야 합니다.</small> :
-          <button className="button secondary" type="button" disabled={busy || !nextOwner} onClick={()=>void transfer()}>{ownerId?'관리 권한 양도':'관리자 지정'}</button>}
-      </div>}
+      </label>}
       </section>
-      <CalendarPeople key={id+kind} people={linked?people.filter(u=>members.includes(u.id)):people} access={access} selected={members} change={setMembers} title={linked?"연동된 구성원":ownerId?"참여자 및 초대":"참여할 교직원"}/>
+      <CalendarPeople organization={data.organization} key={id+kind} mode={id?'manage':'create'} people={linked?people.filter(u=>members.includes(u.id)):people} access={access} selected={members} change={setMembers} title="연동된 참여자"/>
+      </>}
       </div>
       <footer className="modal-actions">
-        {selected && canDeleteCalendar(selected,admin) && <button type="button" className="button secondary delete-calendar" disabled={busy} onClick={()=>void deleteCalendar()}>캘린더 삭제</button>}
+        {!transferring && <div className="calendar-other-actions">
+          {selected && !linked && initial.staffCanCreate!==undefined && <button type="button" className="button secondary calendar-transfer" disabled={busy || !!changed} title={changed?'변경 사항을 먼저 저장하세요':undefined} onClick={()=>{setError('');setTransferring(true)}}>{transferLabel}</button>}
+          {selected && canDeleteCalendar(selected,admin) && <button type="button" className="button secondary delete-calendar" disabled={busy} onClick={()=>void deleteCalendar()}>캘린더 삭제</button>}
+        </div>}
         {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="button secondary" type="button" disabled={busy} onClick={close}>취소</button>
-        <button className="button primary" disabled={busy || duplicate || !name.trim() || (id ? !changed : !members.length)}>{linked?'권한 저장':id?(inviteCount?inviteCount+'명 초대 및 저장':'구성원 저장'):inviteCount?'만들고 '+inviteCount+'명 초대':'캘린더 만들기'}</button></footer>
+        <button className="button secondary" type="button" disabled={busy} onClick={()=>void requestClose()}>{transferring?'돌아가기':'취소'}</button>
+        {transferring ? <button className="button primary" disabled={busy || !nextOwner}>{transferLabel}</button> : <button className="button primary" disabled={busy || duplicate || !name.trim() || (id ? !changed : !members.length)}>{linked?'권한 저장':id?(inviteCount?inviteCount+'명 초대 및 저장':'구성원 저장'):inviteCount?'만들고 '+inviteCount+'명 초대':'캘린더 만들기'}</button>}</footer>
     </form>
   </Modal>
 }

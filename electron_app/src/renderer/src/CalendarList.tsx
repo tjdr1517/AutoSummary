@@ -126,20 +126,42 @@ export function useCalendarList(school:SchoolState,active:boolean) {
 
 function CalendarInfo({group,data,close}:{group:CalendarGroup;data:SchoolSnapshot;close:()=>void}) {
   const [query,setQuery]=useState('')
-  const ids=new Set(group.members)
-  const members=data.users.filter(person=>person.active && ids.has(person.id))
-  const filtered=members.filter(person=>[person.name,person.department,person.username].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  const source=calendarOrigin(data,group)
-  return <Modal title={groupLabel(data,group)} subtitle={source+' · 참여자 '+members.length+'명'} size="small" onClose={close}>
-    <div className="calendar-members">
-      {group.source && <p>{group.source==='grade'?'담임·부담임 학년 정보':group.source==='cool'?'쿨메신저 조직도':'학교 조직도'}에 따라 참여자가 자동으로 바뀝니다.</p>}
-      {members.length>6 && <input type="search" aria-label="참여자 검색" placeholder="이름, 부서 또는 아이디 검색" value={query} onChange={e=>setQuery(e.target.value)}/>}
-      <ul>{filtered.map(person=><li key={person.id}>
-        <strong>{person.name}{person.id===data.user.id?' (나)':''}</strong>
-        <span>{group.ownerId===person.id?'캘린더 관리자':person.department || '소속 미지정'}</span>
-      </li>)}</ul>
-      {!filtered.length && <p>{members.length?'검색 결과가 없습니다.':'참여자가 없습니다.'}</p>}
-      <small>학교 관리자는 모든 공유 캘린더를 관리할 수 있습니다.</small>
+  const [department,setDepartment]=useState('')
+  const roster=useRef<HTMLUListElement>(null)
+  const members=useMemo(()=>{
+    const ids=new Set(group.members)
+    return data.users.filter(person=>person.active && ids.has(person.id))
+      .sort((a,b)=>a.name.localeCompare(b.name,'ko') || a.username.localeCompare(b.username))
+  },[group.members,data.users])
+  const departments=[...new Set(members.map(person=>person.department || '소속 미지정'))].sort((a,b)=>a.localeCompare(b,'ko'))
+  const searchable=members.length>6
+  const selected=searchable && departments.length>1 && departments.includes(department) ? department : ''
+  const needle=searchable ? query.trim().toLowerCase() : ''
+  const visible=members.filter(person=>(!selected || (person.department || '소속 미지정')===selected) &&
+    (!needle || [person.name,person.department,person.username].join(' ').toLowerCase().includes(needle)))
+  useLayoutEffect(()=>{roster.current?.scrollTo(0,0)},[needle,selected])
+  const count=needle || selected ? visible.length+' / '+members.length : members.length
+  return <Modal title={groupLabel(data,group)} onClose={close}
+    headerActions={<span className="roster-count" aria-live="polite">참여자 {count}명</span>}>
+    <div className="calendar-members" data-wide={members.length>12}>
+      {searchable && <div className="roster-tools">
+        <label><WorkIcon name="search" size={17}/>
+          <input type="search" aria-label="참여자 검색" placeholder="이름, 부서, 아이디 검색" value={query} onChange={e=>setQuery(e.target.value)}/>
+        </label>
+        {departments.length>1 && <select aria-label="부서 필터" value={selected} onChange={e=>setDepartment(e.target.value)}>
+          <option value="">전체 부서</option>
+          {departments.map(name=><option key={name}>{name}</option>)}
+        </select>}
+      </div>}
+      <ul ref={roster} aria-label="참여자" className={searchable?'searchable':''}>
+        {visible.map(person=><li key={person.id}>
+          <strong>{person.name}</strong>
+          {person.id===data.user.id && <em>나</em>}
+          {group.ownerId===person.id && <em>관리자</em>}
+          <small>{person.department || '소속 미지정'}</small>
+        </li>)}
+        {!visible.length && <li className="roster-empty" role="status">{members.length?'검색 결과가 없습니다.':'참여자가 없습니다.'}</li>}
+      </ul>
     </div>
   </Modal>
 }

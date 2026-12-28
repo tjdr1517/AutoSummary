@@ -33,7 +33,7 @@
 /* Event details and editing use the same calendar color and header. */
 .modal-backdrop:has(> .modal > .event-editor) { background:rgba(19,21,32,.14); backdrop-filter:none; }
 .modal:not(.event-popover):has(> .event-editor) {
-  width:min(530px,100%); border-radius:16px; --editor-pad:24px;
+  width:min(564px,100%); border-radius:16px; --editor-pad:24px;
   box-shadow:0 16px 60px #13132424,0 3px 10px #13132412;
 }
 .modal:not(.event-popover):has(> .event-editor) > .modal-head { padding:14px 14px 0 var(--editor-pad); border:0; gap:10px; }
@@ -63,6 +63,16 @@
 .event-title-input::placeholder,.event-note textarea::placeholder { color:var(--muted); font-weight:400; }
 
 .event-editor .event-when { background:none; padding:0; }
+.event-editor .event-add-note,.event-editor .event-timing :is(.event-range-toggle,.event-duration-toggle) {
+  display:inline-flex; align-items:center; align-self:flex-start; gap:5px; background:none; border:0; color:var(--editor-ink);
+  font:inherit; font-weight:550; border-radius:7px; padding:7px 9px; cursor:pointer;
+}
+.event-editor .event-add-note { margin-left:-8px; }
+.event-editor .event-add-note:hover,.event-editor .event-timing :is(.event-range-toggle,.event-duration-toggle):hover { background:var(--editor-soft); }
+.event-editor .event-timing :is(.event-range-toggle,.event-duration-toggle) { align-self:center; }
+.event-editor .event-lengths { flex-wrap:wrap; }
+.event-editor .event-lengths button[aria-expanded] { font-size:17px; border:0; }
+
 .event-editor .event-timing { margin-bottom:12px; gap:6px; }
 .event-editor .event-modes { background:var(--surface-soft); border:0; padding:3px; }
 .event-editor .event-modes button[aria-pressed=true] { background:var(--surface); color:var(--text); box-shadow:0 1px 4px #1815281a; }
