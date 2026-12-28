@@ -53,6 +53,14 @@ async function verify() {
   await once(server.listen(0, '127.0.0.1'), 'listening')
   try {
     const address = 'https://127.0.0.1:' + server.address().port
+    if(process.platform==='win32') {
+      const {calendarRequest:request}=await import('../../school_server/calendar-import.mjs')
+      const options={signal:AbortSignal.timeout(10000),redirect:'error'}
+      await assert.rejects(request(address+'/health',options,()=>[]),e=>/CERT|VERIFY/.test(e.code))
+      const trusted=await request(address+'/health',options,type=>type==='system'?[schoolAuthority(config,{})]:[])
+      assert.equal((await trusted.json()).service,'coolcalendar-school')
+      console.log('PASS: external TLS rejects unknown root and accepts simulated Windows trust')
+    }
     process.env.COOLCALENDAR_DEV_SCHOOL_PROFILE = join(profile,'deployment.json')
     writeFileSync(process.env.COOLCALENDAR_DEV_SCHOOL_PROFILE, JSON.stringify({serverUrl:address,certificateAuthority:schoolAuthority(config,{})}))
     writeFileSync(join(profile,'school-connection.json'),JSON.stringify({serverUrl:address,username:'admin'}))

@@ -3,6 +3,38 @@ import { aiSettings, calendarAI } from './calendar-ai.mjs'
 import { randomBytes, randomUUID, createCipheriv, createDecipheriv } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { changeCalendar } from './calendar.mjs'
+import { request as httpsRequest } from 'node:https'
+import { getCACertificates } from 'node:tls'
+
+const trustErrors=new Set(['UNABLE_TO_GET_ISSUER_CERT','UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE','SELF_SIGNED_CERT_IN_CHAIN','DEPTH_ZERO_SELF_SIGNED_CERT','CERT_UNTRUSTED'])
+
+// Only retry a failed certificate handshake, before any HTTP data was sent.
+// Keep trust scoped to this request and never follow redirects with credentials.
+export async function calendarRequest(url,options,certificates=getCACertificates) {
+  try { return await fetch(url,options) }
+  catch(error) {
+    if(process.platform!=='win32' || !trustErrors.has(error.cause?.code)) throw error
+  }
+  const ca=[...new Set([...certificates('default'),...certificates('system')])]
+  const {method,headers,body,signal}=options
+  return new Promise((resolve,reject)=>{
+    const req=httpsRequest(url,{method,headers,signal,ca,agent:false,rejectUnauthorized:true},res=>{
+      const status=res.statusCode
+      if(status<200 || status>=300) {
+        res.resume()
+        return resolve({ok:false,status})
+      }
+      resolve({ok:true,json:async()=>{
+        const chunks=[]
+        for await(const chunk of res) chunks.push(chunk)
+        return JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/,''))
+      }})
+    })
+    req.on('error',reject)
+    req.end(body)
+  })
+}
 
 const providers = ['openai','anthropic','gemini']
 const prompt = `학교 주간계획에서 날짜가 있는 행사·회의·제출 기한·신청 기간·학사일정 후보를 한국어로 추출한다.
@@ -31,7 +63,7 @@ function summaryMemo(text) {
   ).filter(Boolean).join('\n')
 }
 
-export function calendarImports({db,check,transaction,announcements,keyPath,request=fetch}) {
+export function calendarImports({db,check,transaction,announcements,keyPath,request=calendarRequest}) {
   db.exec(`CREATE TABLE IF NOT EXISTS calendar_integrations(id INTEGER PRIMARY KEY,config TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS calendar_batches(id TEXT PRIMARY KEY,source TEXT NOT NULL,label TEXT NOT NULL,
       author TEXT NOT NULL,created TEXT NOT NULL,ids TEXT NOT NULL)`)
@@ -113,8 +145,15 @@ export function calendarImports({db,check,transaction,announcements,keyPath,requ
         reason='응답을 JSON으로 읽을 수 없습니다. 학교망 차단 안내 페이지가 표시되는지 확인하세요.'
       else if(['ENOTFOUND','EAI_AGAIN'].includes(code))
         reason='학교 서버에서 주소를 찾지 못했습니다. DNS 설정을 확인하세요.'
+      else if(trustErrors.has(code))
+        reason='외부 API 인증서를 신뢰할 수 없습니다. 학교 전산 담당자에게 서버 PC의 신뢰 인증서와 HTTPS 검사 설정을 확인해 달라고 요청하세요. ('+code+')'
+      else if(code==='CERT_HAS_EXPIRED' || code==='CERT_NOT_YET_VALID')
+        reason='외부 API 인증서의 유효 기간이 맞지 않습니다. 학교 서버 PC의 날짜와 시간을 확인하세요. ('+code+')'
+      else if(code==='ERR_TLS_CERT_ALTNAME_INVALID')
+        reason='인증서의 주소가 API 주소와 다릅니다. 학교망의 접속 차단 또는 프록시 설정을 확인하세요. ('+code+')'
       else if(/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|TLS|SSL/.test(code))
-        reason='보안 연결에 실패했습니다. 학교 서버의 인증서와 시스템 시간을 확인하세요.'
+        reason='외부 API와 보안 연결에 실패했습니다. 학교 서버 PC의 보안 프로그램과 네트워크 설정을 확인하세요.'+
+          (/^(?:ERR_SSL|ERR_TLS)_[A-Z0-9_]{1,70}$/.test(code)?' ('+code+')':'')
       else if(['ECONNRESET','UND_ERR_SOCKET','EPIPE'].includes(code))
         reason='응답 도중 연결이 끊겼습니다. 잠시 후 다시 시도하세요.'
       check(false,label+' · '+((Date.now()-start)/1000).toFixed(1)+'초 · '+reason,502)

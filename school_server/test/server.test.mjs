@@ -501,7 +501,10 @@ test('API 연결 테스트는 오류 단계를 구분하고 키와 응답 원문
   }})
   const input={action:'test',version:0,provider:'openai',keys:{openai:'private-key'},models:{openai:'test-model'}}
   for(const [code,message] of [['ENOTFOUND',/DNS/],['UND_ERR_CONNECT_TIMEOUT',/시간이 초과/],
-    ['CERT_HAS_EXPIRED',/인증서/],['ECONNRESET',/끊겼습니다/],['invalid',/JSON/],[401,/API 키/],[429,/사용 한도/],[503,/제공사 서버/]]) {
+    ['CERT_HAS_EXPIRED',/유효 기간.*CERT_HAS_EXPIRED/],['ERR_TLS_CERT_ALTNAME_INVALID',/주소가 API 주소와/],
+    ['UNABLE_TO_GET_ISSUER_CERT_LOCALLY',/신뢰.*UNABLE_TO_GET_ISSUER_CERT_LOCALLY/],
+    ['SELF_SIGNED_CERT_IN_CHAIN',/신뢰.*SELF_SIGNED_CERT_IN_CHAIN/],
+    ['ECONNRESET',/끊겼습니다/],['invalid',/JSON/],[401,/API 키/],[429,/사용 한도/],[503,/제공사 서버/]]) {
     failure=code
     const {status,result}=await f.api('/api/calendar-import',{method:'POST',token:f.admin.token,input})
     assert.equal(status,502)
