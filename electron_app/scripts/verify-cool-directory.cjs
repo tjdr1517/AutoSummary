@@ -47,7 +47,7 @@ async function verify() {
       await request('create-user',{username,name,password:'fixture-password',department:'교무부'})
     const directory = {
       source: 'fixture.local',
-      groups: [{key:0,name:'교무기획부',memberKeys:[1,2,3]},{key:2,name:'3학년',memberKeys:[1]}],
+      groups: [{key:0,name:'교무기획부',memberKeys:[1,2,3]},{key:2,name:'3학년',memberKeys:[1]},{key:3,name:'신설부',memberKeys:[]}],
       contacts: ['김민수','동명이','전입자'].map((name,i)=>({key:i+1,name,displayName:name}))
     }
     ipcMain.removeHandler('messenger:school-directory')
@@ -63,6 +63,14 @@ async function verify() {
     await run("document.querySelector('.cool-roster-details input').click()")
     await click('추천 1명 일괄 선택')
     await choose('동명이 계정 연결 2',existing.find(u=>u.username==='twin2').id)
+    await run("document.querySelector('.cool-departments summary').click()")
+    await run("document.querySelector('.cool-departments input').click()")
+    const primary = () => run(`document.querySelector('select[aria-label="김민수 부서 반영 1"]').value`)
+    assert.equal(await primary(),'0')
+    await run("document.querySelectorAll('.cool-departments input')[1].click()")
+    assert.equal(await primary(),'')
+    await run("document.querySelectorAll('.cool-departments input')[2].click()")
+    await choose('동명이 부서 반영 2','')
     await choose('김민수 부서 반영 1','2')
     await choose('전입자 계정 연결 3','new')
     await until(() => run("!!document.querySelector('form.cool-review')"),'new account')
@@ -83,6 +91,10 @@ async function verify() {
     const saved = await request('admin-cool-directory')
     assert.equal(saved.contacts.filter(c=>c.userId).length,3)
     assert.equal(saved.users.find(u=>u.username==='unique').department,'3학년')
+    assert.equal(saved.users.find(u=>u.username==='twin2').department,'교무부')
+    assert.equal(saved.users.find(u=>u.username==='newbie').department,'교무기획부')
+    const units = (await request('admin-organization')).units
+    assert.ok(units.some(u=>u.kind==='department' && u.name==='신설부' && !u.userIds.length))
     assert.equal(saved.contacts[1].userId,existing.find(u=>u.username==='twin2').id)
     assert.equal(saved.contacts[2].userId,saved.users.find(u=>u.username==='newbie').id)
     const bookPath = join(profile,'links.xlsx')
@@ -92,7 +104,7 @@ async function verify() {
     const book = new (require('exceljs').Workbook)()
     await book.xlsx.readFile(bookPath)
     assert.equal(book.getWorksheet('계정 연결').getCell('E2').value,'unique')
-    assert.equal(book.getWorksheet('그룹 구성').rowCount,5)
+    assert.equal(book.getWorksheet('그룹 구성').rowCount,6)
     await click('계정·접속 관리'); await click('쿨메신저 연동')
     await until(async () => (await text()).includes('저장된 조직도'),'reload saved')
     directory.contacts.pop()

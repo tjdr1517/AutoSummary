@@ -33,6 +33,10 @@ export function CoolDirectoryAdmin({active, messenger, onDirty, onBusy, onSaved}
   const comparison = useMemo(() => saved && draft ? compareDirectory(saved, draft) : null, [saved, draft])
   if (!saved || !draft || !comparison) return <p className={error ? 'school-control-error' : 'school-control-caption'}>{error || '저장된 연결 정보를 확인하고 있습니다.'}</p>
   const { rows, taken, byId } = comparison
+  const selected = new Set(draft.departmentGroups)
+  const departmentNames = draft.groups.filter(g => selected.has(g.key)).map(g => g.name)
+  const moves = rows.filter(r => r.c.departmentKey !== undefined).length
+  const multiple = rows.filter(r => r.multiple).length
   const users = [...draft.users].sort((a,b) => a.name.localeCompare(b.name, 'ko') || a.username.localeCompare(b.username))
   const free = users.filter(u => u.active && !taken.has(u.id))
   const pending = rows.filter(r => r.c.review)
@@ -79,7 +83,7 @@ export function CoolDirectoryAdmin({active, messenger, onDirty, onBusy, onSaved}
     if (!draft || busy || pending.length) return
     setReview(false); setBusy('저장 중…'); setError(''); setNotice('')
     try {
-      const result = await window.coolcalendar.school.request<CoolRoster>('save-cool-directory', rosterPayload(draft))
+      const result = await window.coolcalendar.school.request<CoolRoster>('save-cool-directory', rosterPayload({...draft, contacts: rows.map(r => r.c)}))
       setSaved(result); setDraft(result); reset()
       setNotice('조직도와 연결 정보를 저장했습니다. 연결 ' + linked + '명 · 신규 계정 ' + draft.contacts.filter(c => c.account).length + '명')
       try { await onSaved() } catch { setError('저장은 완료했습니다. 학교 명단을 새로고침해 주세요.') }
@@ -102,13 +106,24 @@ export function CoolDirectoryAdmin({active, messenger, onDirty, onBusy, onSaved}
         <span>그룹 {draft.groups.length}개</span><span>구성원 {rows.filter(r => !r.c.missing).length}명</span><span>연결 {linked}명</span><span>확인 필요 {rows.filter(r => needsReview.includes(r.status)).length}명</span>
       </div>
       <details className="cool-roster-details"><summary>학교 조직도에 표시할 그룹 선택 · {draft.groups.filter(g => g.published).length}개 공개</summary>
-        <p>선택한 그룹의 이름과 연결된 활성 교직원만 학교 구성원에게 표시합니다. 미연결 계정과 쿨메신저 번호는 공개하지 않습니다.</p>
+        <p>연결된 활성 교직원이 있는 그룹만 표시합니다. 교무.zip 부서와 주 소속은 아래에서 따로 지정합니다.</p>
         <div>{draft.groups.map(g => <label key={g.key}><input type="checkbox" disabled={!!busy} checked={!!g.published} onChange={e => {
           const published = e.target.checked
           setNotice('')
           setDraft({...draft, groups:draft.groups.map(item => item.key === g.key ? {...item, published} : item)})
         }}/>{g.name} ({g.memberKeys.length})</label>)}</div>
       </details>
+      {draft.supportsDepartmentImport ? <details className="cool-roster-details cool-departments">
+        <summary>교무.zip 부서로 가져오기 · {selected.size}개 선택 · 소속 변경 {moves}명</summary>
+        <p>없는 부서는 새로 만듭니다. 선택한 부서 중 한 곳에만 속한 연결 교직원은 주 소속과 부서 캘린더가 바뀝니다. 여러 곳에 속하면 기존 소속을 유지하며, 아래 표에서 직접 바꿀 수 있습니다.</p>
+        <div>{draft.groups.map(g => <label key={g.key}><input type="checkbox" disabled={!!busy || g.name.length > 60} checked={selected.has(g.key)} onChange={e => {
+          const next = new Set(selected)
+          if (e.target.checked) next.add(g.key)
+          else next.delete(g.key)
+          setDraft({...draft, departmentGroups:[...next]})
+          setNotice('')
+        }}/>{g.name} ({g.memberKeys.length}){g.name.length > 60 && ' · 60자 초과'}</label>)}</div>
+      </details> : <p>그룹을 부서로 일괄 가져오려면 학교 서버를 업데이트해 주세요.</p>}
       <details className="cool-roster-details"><summary>교무.zip 미연결 계정 {free.length}명</summary>
         <div>{free.map(u => <span key={u.id}>{userLabel(u)}</span>)}</div>
       </details>
@@ -136,7 +151,7 @@ export function CoolDirectoryAdmin({active, messenger, onDirty, onBusy, onSaved}
             onChange={e => {
               const value = e.target.value
               if (value === 'new') { setCreateKey(c.key); return }
-              update(c.key, { userId: value && value !== 'skip' ? value : null, excluded: value === 'skip', review:false, account:undefined, departmentKey:undefined })
+              update(c.key, { userId: value && value !== 'skip' ? value : null, excluded: value === 'skip', review:false, account:undefined, departmentKey:undefined, keepDepartment:false })
             }}>
             <option value="">연결 안 함</option><option value="skip">연동 제외</option>
             {!c.missing && <option value="new">{c.account ? '신규 · ' + c.account.username : '＋ 신규 계정 등록'}</option>}
@@ -144,7 +159,7 @@ export function CoolDirectoryAdmin({active, messenger, onDirty, onBusy, onSaved}
           </select>
           {c.account && <button className="cool-text-btn" disabled={!!busy} onClick={() => setCreateKey(c.key)}>등록 정보 수정</button>}
           {prev?.userId && prev.userId !== c.userId && <small>이전 연결 · {byId.get(prev.userId)?.username}</small>}</td>
-          <td>{!c.missing && (current?.active || c.account) && groups.length ? <select aria-label={c.name + ' 부서 반영 ' + c.key} value={c.departmentKey ?? ''} disabled={!!busy} onChange={e => update(c.key, {departmentKey:e.target.value === '' ? undefined : Number(e.target.value)})}>
+          <td>{!c.missing && (current?.active || c.account) && groups.length ? <select aria-label={c.name + ' 부서 반영 ' + c.key} value={c.departmentKey ?? ''} disabled={!!busy} onChange={e => update(c.key, {keepDepartment:e.target.value === '', departmentKey:e.target.value === '' ? undefined : Number(e.target.value)})}>
             <option value="">{current?.department || '미지정'} 유지</option>{groups.filter(g => g.name.length <= 60 && g.name !== current?.department).map(g => <option key={g.key} value={g.key}>{g.name} 적용</option>)}
           </select> : current?.department || '—'}</td>
         </tr>)}</tbody></table>
@@ -161,7 +176,8 @@ export function CoolDirectoryAdmin({active, messenger, onDirty, onBusy, onSaved}
     </>}
     {active && review && <Modal title="조직도와 계정 연결을 저장할까요?" subtitle={draft.source + ' · 그룹 ' + draft.groups.length + '개 · 연결 ' + linked + '명'} size="small" onClose={() => setReview(false)}>
       <div className="cool-review"><p>불러온 명단 전체와 선택한 연결을 학교 서버에 저장합니다. 명단에서 빠진 교직원의 계정과 기록은 유지됩니다.</p>
-        <strong>구성원 변경 {changed.length}명 · 신규 계정 {draft.contacts.filter(c => c.account).length}명 · 부서 반영 {draft.contacts.filter(c => c.departmentKey !== undefined).length}명</strong>
+        <strong>구성원 변경 {changed.length}명 · 신규 계정 {draft.contacts.filter(c => c.account).length}명 · 부서 반영 {moves}명</strong>
+        {!!selected.size && <p>교무.zip 부서로 가져오기 · {departmentNames.join(', ')}<br/>여러 부서에 속해 기존 소속 유지 {multiple}명 · 빈 부서는 조직도 관리에서만 표시됩니다.</p>}
         <p>학교 조직도 공개 그룹 · {draft.groups.filter(g => g.published).map(g => g.name).join(', ') || '없음'}</p>
         <ul>{changed.map(({c, prev, current, change, status, groups}) => <li key={c.key}>{c.name} #{c.key} {change} · {prev?.userId && prev.userId !== c.userId && byId.get(prev.userId)?.username + ' → '}{current ? userLabel(current) : c.account ? '신규 ' + c.account.username : status}{c.departmentKey !== undefined && ' → ' + groups.find(g => g.key === c.departmentKey)?.name}</li>)}</ul>
         <footer><button className="button secondary" onClick={() => setReview(false)}>계속 수정</button><button className="button primary" onClick={() => void save()}>조직도 및 연결 저장</button></footer>

@@ -8,10 +8,13 @@ export interface CoolRow extends CoolPerson {
   excluded: boolean
   account?: { username: string; password: string }
   departmentKey?: number
+  keepDepartment?: boolean
   review?: boolean
 }
 export interface RosterUser { id: string; username: string; name: string; department: string; active: boolean }
 export interface CoolRoster extends CoolImport {
+  supportsDepartmentImport?: boolean
+  departmentGroups?: number[]
   groups: (MessengerGroup & { published?: boolean })[]
   revision: number
   updatedAt: string

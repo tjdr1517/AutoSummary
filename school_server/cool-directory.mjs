@@ -29,6 +29,7 @@ export function coolDirectory(db) {
     .map(u => ({ ...u, active: Boolean(u.active) }))
   return {
     revision: meta?.revision ?? 0, source: meta?.source ?? '', updatedAt: meta?.updated_at ?? '',
+    supportsDepartmentImport: true,
     users, usersVersion: createHash('sha256').update(JSON.stringify(users)).digest('hex'),
     groups: JSON.parse(meta?.groups_json ?? '[]'),
     contacts: db.prepare('SELECT member_key AS key,name,display_name AS displayName,user_id AS userId,excluded,missing FROM cool_members ORDER BY member_key').all()

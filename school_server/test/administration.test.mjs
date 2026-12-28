@@ -210,6 +210,25 @@ test('쿨메신저 조직도와 계정 매칭은 관리자 전용이며 중복, 
   assert.ok((await f.items('audit')).some(r => JSON.stringify(r).includes('쿨메신저 조직도')))
 })
 
+test('쿨메신저에서 선택한 빈 부서도 등록하고 잘못된 선택은 소속 변경과 함께 취소한다', async t => {
+  const f = await fixture(t), member = await f.person('teacher')
+  const api = input => f.api('/api/admin/cool-directory', f.admin.token, input)
+  const initial = (await api()).data
+  assert.equal(initial.supportsDepartmentImport, true)
+  const input = { ...initial, source:'test.local', accounts:[],
+    groups:[{key:0,name:'신설부',memberKeys:[1]}, {key:2,name:'미배정부',memberKeys:[]}],
+    contacts:[{key:1,name:'teacher',displayName:'',userId:member.user.id,excluded:false,missing:false}],
+    departments:[{key:1,groupKey:0}], departmentGroups:[0,2] }
+  assert.equal((await api({...input,departmentGroups:[0,3]})).status,400)
+  assert.deepEqual((await api()).data,initial)
+  const result = await api(input)
+  assert.equal(result.status,200)
+  assert.equal((await api({...input,revision:1,usersVersion:result.data.usersVersion,departments:[]})).status,200)
+  const {units} = (await f.api('/api/admin/organization', f.admin.token)).data
+  assert.deepEqual(units.filter(u=>u.name==='미배정부'),[{kind:'department',name:'미배정부',userIds:[]}])
+  assert.deepEqual(units.find(u=>u.name==='신설부').userIds,[member.user.id])
+})
+
 test('학교 설정은 관리자만 저장하며 서버 정책·세션 기간·동시 수정 검증에 적용된다', async t => {
   const f = await fixture(t), member = await f.person('teacher')
   for (const path of ['/api/admin/overview', '/api/admin/items?kind=channels']) assert.equal((await f.api(path, member.token)).status, 403)

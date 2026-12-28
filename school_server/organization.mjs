@@ -26,6 +26,27 @@ function savedUnits(db) {
   return { departments: JSON.parse(row?.departments ?? '[]'), groups: JSON.parse(row?.groups_json ?? '[]'), revision: row?.revision ?? 0 }
 }
 
+export function registerCoolDepartments(db, groups, keys, previousCount, requireThat) {
+  requireThat(Array.isArray(keys) && keys.length <= groups.length, '가져올 부서를 확인해 주세요.')
+  if (!keys.length) return
+  const saved = savedUnits(db)
+  const byKey = new Map(groups.map(g => [g.key, g.name]))
+  const reserved = new Set(saved.groups.map(g => g.name))
+  const names = new Set(saved.departments)
+  for (const key of keys) {
+    const name = byKey.get(key)
+    requireThat(name && name.length <= 60, '가져올 부서 이름을 확인해 주세요.')
+    requireThat(!reserved.has(name), '‘' + name + '’은 학교 그룹으로 사용 중입니다.')
+    names.add(name)
+  }
+  const existing = new Set(db.prepare("SELECT DISTINCT department FROM users WHERE department<>''").all().map(u => u.department))
+  for (const name of names) existing.add(name)
+  requireThat(existing.size + saved.groups.length <= Math.max(500, previousCount), '부서와 그룹 수를 확인해 주세요.')
+  if (names.size === saved.departments.length) return
+  db.prepare(`INSERT INTO school_organization VALUES (1,?,'[]',1)
+    ON CONFLICT(id) DO UPDATE SET departments=excluded.departments,revision=revision+1`).run(JSON.stringify([...names]))
+}
+
 // Keep the original source of truth for primary departments, including profile and Excel edits.
 export function organizationRoster(db) {
   const saved = savedUnits(db)

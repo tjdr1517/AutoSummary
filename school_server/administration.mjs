@@ -1,5 +1,5 @@
 import { syncCalendarDirectory } from './calendar-directory.mjs'
-import { installOrganization, organizationRoster, saveOrganization } from './organization.mjs'
+import { installOrganization, organizationRoster, registerCoolDepartments, saveOrganization } from './organization.mjs'
 import { clientVersions } from './client-versions.mjs'
 import { installCoolDirectory, coolDirectory, prepareAccounts, saveCoolDirectory } from './cool-directory.mjs'
 import { setDefaultChannel } from './channel-management.mjs'
@@ -242,7 +242,10 @@ export function administration({ db, requireThat, text, body, actor, transaction
       const accounts = await prepareAccounts(input, { requireThat, accountUsername, passwordHash })
       requireAdmin(actor(req))
       send(res, transaction(() => {
+        const keys = input.departmentGroups ?? []
+        const previousCount = keys.length ? organizationRoster(db).units.length : 0
         const result = saveCoolDirectory(db, input, accounts, { requireThat, text, now })
+        registerCoolDepartments(db, result.groups, keys, previousCount, requireThat)
         syncCalendarDirectory(db)
         return result
       }))
