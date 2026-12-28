@@ -25,19 +25,28 @@ export function pruneCalendarAccess(db,id,members) {
     const roles = Object.fromEntries(Object.entries(JSON.parse(access.roles)).filter(([uid])=>retained.has(uid)))
     db.prepare('UPDATE calendar_access SET roles=? WHERE id=?').run(JSON.stringify(roles),id)
   }
-  // School administrators retain access independently of the member list.
   const allowed = JSON.stringify(members)
-  db.prepare(`DELETE FROM calendar_alerts WHERE group_id=? AND recipient NOT IN (SELECT value FROM json_each(?))
-    AND recipient NOT IN (SELECT id FROM users WHERE role='admin' AND active=1)`).run(id,allowed)
-  db.prepare(`DELETE FROM calendar_mutes WHERE group_id=? AND user_id NOT IN (SELECT value FROM json_each(?))
-    AND user_id NOT IN (SELECT id FROM users WHERE role='admin' AND active=1)`).run(id,allowed)
+  db.prepare('DELETE FROM calendar_alerts WHERE group_id=? AND recipient NOT IN (SELECT value FROM json_each(?))').run(id,allowed)
+  db.prepare('DELETE FROM calendar_mutes WHERE group_id=? AND user_id NOT IN (SELECT value FROM json_each(?))').run(id,allowed)
+}
+
+// Both feeds now have the same audience. Keep the department ID and the
+// original event IDs (including import batch, author and version references).
+function mergeCoolCalendar(db, from, into, members) {
+  db.prepare("UPDATE school_events SET details=json_set(details,'$.groupId',?) WHERE json_extract(details,'$.groupId')=?").run(into,from)
+  db.prepare("UPDATE calendar_alerts SET group_id=?,payload=json_set(payload,'$.groupId',?) WHERE group_id=?").run(into,into,from)
+  db.prepare('INSERT OR IGNORE INTO calendar_mutes SELECT ?,user_id FROM calendar_mutes WHERE group_id=?').run(into,from)
+  db.prepare('DELETE FROM calendar_mutes WHERE group_id=?').run(from)
+  db.prepare('DELETE FROM calendar_access WHERE id=?').run(from)
+  db.prepare('DELETE FROM calendar_directory WHERE id=?').run(from)
+  pruneCalendarAccess(db,into,members)
 }
 
 // Run inside the same transaction as the roster change. Keep manually shared
 // calendars separate, even when a department happens to have the same name.
 export function syncCalendarDirectory(db, units) {
   const users = db.prepare(`SELECT u.id,u.department,p.grade FROM users u LEFT JOIN user_profiles p ON p.user_id=u.id
-    WHERE u.active=1 AND u.role<>'admin' ORDER BY u.id`).all()
+    WHERE u.active=1 ORDER BY u.id`).all()
   const active = new Set(users.map(u=>u.id))
   const pending = new Set(db.prepare('SELECT * FROM calendar_pending').all().map(r=>r.user_id+r.field))
   const targets = new Map()
@@ -61,13 +70,8 @@ export function syncCalendarDirectory(db, units) {
     if (u.grade && !pending.has(u.id+'grade')) add('grade',u.grade+'학년',[u.id])
   }
   for (const group of JSON.parse(saved?.groups_json ?? '[]')) add('group',group.name,group.userIds)
-  const matches = group => {
-    const members = targets.get('department:'+group.name)?.members
-    return members && members.size===group.userIds.length && group.userIds.every(id=>members.has(id))
-  }
-  const imported = publishedGroups(db).filter(group=>!matches(group))
   for (const [name,ids] of secondaryDepartments(db)) add('department',name,ids)
-  for (const group of imported) if (!matches(group)) add('cool',group.name,group.userIds)
+  for (const group of publishedGroups(db)) add('cool',group.name,group.userIds)
   const previous = db.prepare("SELECT * FROM calendar_directory WHERE source<>'archive'").all()
   const renamed = new Map()
   for (const u of units ?? []) {
@@ -75,9 +79,42 @@ export function syncCalendarDirectory(db, units) {
   }
   let changed = false
   const write = db.prepare('INSERT OR REPLACE INTO calendar_directory VALUES(?,?,?,?)')
+  const departments = new Map()
+  const cool = new Map()
+  for (const row of previous) {
+    if (row.source==='department') departments.set(renamed.get('department:'+row.name) ?? row.name,row.id)
+    if (row.source==='cool') cool.set(row.name,row)
+  }
+  const merged = new Set()
+  for (const [key,group] of targets) {
+    if (group.source!=='cool') continue
+    const members = targets.get('department:'+group.name)?.members
+    if (!members || members.size!==group.members.size || ![...members].every(id=>group.members.has(id))) continue
+    const prior = cool.get(group.name)
+    const destination = departments.get(group.name)
+    if (prior && destination) {
+      // Explicitly different permission policies must stay independently enforceable.
+      const policy = db.prepare('SELECT default_role,roles FROM calendar_access WHERE id=?')
+      const standard = {default_role:'writer',roles:'{}'}
+      if (JSON.stringify(policy.get(prior.id) ?? standard)!==JSON.stringify(policy.get(destination) ?? standard)) continue
+      mergeCoolCalendar(db,prior.id,destination,[...members])
+      merged.add(prior.id)
+      changed = true
+    } else if (prior) {
+      // The department is new. Reuse the existing calendar and all its references.
+      const ids = [...members].sort()
+      pruneCalendarAccess(db,prior.id,ids)
+      write.run(prior.id,'department',group.name,JSON.stringify(ids))
+      merged.add(prior.id)
+      targets.delete('department:'+group.name)
+      changed = true
+    }
+    targets.delete(key)
+  }
   // Match explicit renames first so a new unit can reuse the old name safely.
   previous.sort((a,b)=>Number(renamed.has(b.source+':'+b.name))-Number(renamed.has(a.source+':'+a.name)))
   for (const row of previous) {
+    if (merged.has(row.id)) continue
     const name = renamed.get(row.source+':'+row.name) ?? row.name
     const key = row.source+':'+name
     const target = targets.get(key)
@@ -101,7 +138,7 @@ export function syncCalendarDirectory(db, units) {
   if (changed) db.prepare('UPDATE calendar_settings SET revision=?').run(randomBytes(32).toString('hex'))
 }
 
-export function calendarGroups(db,user) {
+export function calendarGroups(db,user,management = true) {
   const rows = db.prepare(`SELECT g.*,a.default_role AS defaultRole,a.roles,m.user_id AS muted,o.user_id AS ownerId FROM (
     SELECT id,kind,name,members,NULL AS source FROM calendar_groups UNION ALL
     SELECT id,CASE WHEN source='grade' THEN 'grade' ELSE 'department' END,name,members,source FROM calendar_directory
@@ -113,7 +150,7 @@ export function calendarGroups(db,user) {
   for (const row of rows) {
     const members = JSON.parse(row.members)
     const admin = user.role==='admin'
-    if (!admin && !members.includes(user.id)) continue
+    if (!(admin && management) && !members.includes(user.id)) continue
     const roles = JSON.parse(row.roles ?? '{}')
     const defaultRole = row.defaultRole ?? 'writer'
     const manage = admin || row.ownerId===user.id

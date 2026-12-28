@@ -13,18 +13,33 @@ export function canWrite(data: SchoolSnapshot | null, kind: CalendarKind, groupI
   return !!writers && (data?.user.role === 'admin' || writers === 'all' || writers.includes(data!.user.id))
 }
 
+// Keep original IDs for edits and permissions. Only pair calendars this user can read.
+export function calendarPairs(groups:CalendarGroup[] = []) {
+  const departments = new Map(groups.filter(g=>g.source==='department').map(g=>[g.name,g]))
+  const pairs = new Map<string,{department:CalendarGroup;cool:CalendarGroup}>()
+  for (const cool of groups) {
+    if (cool.source!=='cool') continue
+    const department = departments.get(cool.name)
+    if (!department) continue
+    const pair={department,cool}
+    pairs.set(department.id,pair)
+    pairs.set(cool.id,pair)
+  }
+  return pairs
+}
+
 export function calendarSections(data:SchoolSnapshot) {
-  const groups = data.calendar?.groups ?? []
-  const admin = data.user.role === 'admin'
+  const pairs = calendarPairs(data.calendar?.groups)
+  const groups = (data.calendar?.groups ?? []).filter(g=>pairs.get(g.id)?.cool.id!==g.id)
   const rank = (g:CalendarGroup) => {
-    if (g.source === 'department') return admin || g.name === data.user.department ? 0 : 1
+    if (g.source === 'department') return g.name === data.user.department ? 0 : 1
     if (g.source === 'grade') return 2
-    if (g.source === 'group') return 3
+    if (g.source === 'group' || g.source === 'cool') return 3
     return 4
   }
   return [
-    {title:admin ? '부서 · 학년 · 그룹' : '내 소속', groups:groups.filter(g=>rank(g)<4).sort((a,b)=>rank(a)-rank(b))},
-    {title:'기타 공유 캘린더', groups:groups.filter(g=>!g.source || g.source==='cool')},
+    {title:'내 소속', groups:groups.filter(g=>rank(g)<4).sort((a,b)=>rank(a)-rank(b))},
+    {title:'기타 공유 캘린더', groups:groups.filter(g=>!g.source)},
     {title:'보관', groups:groups.filter(g=>g.source==='archive')}
   ].filter(section=>section.groups.length)
 }
@@ -44,7 +59,8 @@ export function importDestinations(data:SchoolSnapshot) {
 }
 
 export function groupLabel(data:SchoolSnapshot, group:CalendarGroup) {
-  const duplicate=data.calendar?.groups?.some(g=>g.id!==group.id && g.name===group.name)
+  const duplicate=data.calendar?.groups?.some(g=>g.id!==group.id && g.name===group.name &&
+    !(group.source==='department' && g.source==='cool' || group.source==='cool' && g.source==='department'))
   if(group.source==='archive')return group.name+' (보관)'
   if(!duplicate)return group.name
   const origin=group.source ? {group:'겸임',department:'부서',grade:'학년',cool:'쿨메신저'}[group.source] : '직접 생성'

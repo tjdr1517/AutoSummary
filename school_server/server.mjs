@@ -766,6 +766,10 @@ export function createSchoolServer({ db, calendarKeyPath, calendarRequest, tls, 
     requireThat(!user.must_change, '임시 비밀번호를 먼저 변경해 주세요.', 403)
     if (path.startsWith('/api/notes') && await notes(req,res,path,user)) return
     if ((path === '/api/mail-archives' || path.startsWith('/api/mail-archives/')) && await archiveRoute(req,res,path,user)) return
+    if (path === '/api/calendar/management' && req.method === 'GET') {
+      requireThat(user.role === 'admin', '관리자 권한을 확인해 주세요.', 403)
+      return send(res, calendarSnapshot(db, null, user, announcements, true).calendar)
+    }
     if (path === '/api/calendar-import' && req.method === 'POST') {
       const input = await body(req, 4_000_000)
       user = actor(req)

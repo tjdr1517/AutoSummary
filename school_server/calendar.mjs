@@ -31,10 +31,11 @@ export function installCalendar(db) {
     .run(revision(), JSON.stringify({official: [], staff: 'all'}))
 }
 
-export function calendarSnapshot(db, since, user, announcements) {
+export function calendarSnapshot(db, since, user, announcements, management = false) {
   const {revision, policies} = db.prepare('SELECT * FROM calendar_settings').get()
-  const groups = groupsFor(db,user)
-  const visible = item => (!item.groupId || groups.some(group => group.id === item.groupId))
+  const groups = groupsFor(db,user,management)
+  const ids = new Set(groups.map(group => group.id))
+  const visible = item => (!item.groupId || ids.has(item.groupId))
     && (!item.announcementId || announcements.canReadMessage(item.announcementId,user))
   const calendarAlerts = db.prepare('SELECT id,payload FROM calendar_alerts WHERE recipient=? ORDER BY id DESC LIMIT 100')
     .all(user.id).map(row => ({id:row.id,...JSON.parse(row.payload)})).filter(visible)
@@ -49,7 +50,7 @@ export function calendarSnapshot(db, since, user, announcements) {
   const invitations = db.prepare(`SELECT i.id,g.name,u.name AS inviter FROM calendar_invites i
     JOIN calendar_groups g ON g.id=i.group_id JOIN users u ON u.id=i.inviter WHERE i.recipient=?`).all(user.id)
   const {staffCanCreate=true,...permissions}=JSON.parse(policies)
-  return {calendarAlerts, calendar: {revision, policies:permissions, events, groups, groupAccess:true,staffCanCreate,invitations}}
+  return {calendarAlerts, calendar: {revision, policies:permissions, events, groups, memberScope:!management, groupAccess:true,staffCanCreate,invitations}}
 }
 
 function saveGroup(db,input,check) {
@@ -164,7 +165,7 @@ function notifyCalendar(db,user,action,id,kind,before,after,announcements) {
   const muted = new Set(group ? db.prepare('SELECT user_id FROM calendar_mutes WHERE group_id=?').all(group.id).map(row=>row.user_id) : [])
   for (const recipient of db.prepare('SELECT id,role FROM users WHERE active=1 AND id<>?').all(user.id)) {
     if (muted.has(recipient.id)) continue
-    if (group && recipient.role !== 'admin' && !group.members.includes(recipient.id)) continue
+    if (group && !group.members.includes(recipient.id)) continue
     if (item.announcementId && !announcements.canReadMessage(item.announcementId,recipient)) continue
     add.run(recipient.id,id,item.groupId || null,payload)
   }

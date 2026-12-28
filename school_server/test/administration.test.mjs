@@ -270,6 +270,68 @@ test('쿨메신저 겸임과 캘린더를 동기화하고 수동 겸임은 재�
   assert.deepEqual(user(moved.data).secondary,['교육정보부','수동부'])
 })
 
+test('부서와 공개 그룹 명단이 같아지면 양쪽 일정과 알림을 보존하고 직접 만든 캘린더는 분리한다',async t=>{
+  const f=await fixture(t), a=await f.person('teacher1'), b=await f.person('teacher2')
+  const api=input=>f.api('/api/admin/cool-directory',f.admin.token,input)
+  const snapshot=async person=>(await f.api('/api/snapshot',person.token)).data
+  const change=(person,input)=>f.api('/api/calendar',person.token,{kind:'department',...input})
+  const name='교무부'
+  const input={...(await api()).data,source:'fixture',accounts:[],departments:[],
+    groups:[{key:1,name,memberKeys:[1],published:true}],
+    contacts:[a,b].map(({user},i)=>({key:i+1,userId:user.id,name:user.name,displayName:'',missing:false,excluded:false}))}
+  assert.equal((await api(input)).status,200)
+  const before=(await snapshot(a)).calendar
+  const dept=before.groups.find(g=>g.source==='department').id
+  const cool=before.groups.find(g=>g.source==='cool').id
+  const custom=(await change(f.admin,{action:'group',revision:before.revision,name,members:[a.user.id]})).data.id
+  const event={action:'create',date:'2027-08-01',title:'협의',allDay:true}
+  const ids=[]
+  for(const groupId of [dept,cool,custom]) ids.push((await change(f.admin,{...event,groupId})).data.id)
+  assert.deepEqual((await snapshot(b)).calendar.events.map(e=>e.id),[ids[0]])
+  const old=(await snapshot(a)).calendar.events.find(e=>e.id===ids[1])
+  assert.equal((await change(f.admin,{...old,action:'update',description:'기존 메모'})).status,200)
+  await change(a,{action:'mute-group',groupId:dept,muted:true})
+  input.groups[0].memberKeys.push(2)
+  const sync=async()=>api({...input,revision:(await api()).data.revision})
+  assert.equal((await sync()).status,200)
+  assert.equal((await sync()).status,200)
+  const after=await snapshot(a)
+  assert.deepEqual(after.calendar.groups.map(g=>g.id).sort(),[dept,custom].sort())
+  assert.equal(after.calendar.groups.find(g=>g.id===dept).muted,true)
+  assert.deepEqual(after.calendar.events.map(e=>e.id).sort(),[...ids].sort())
+  const moved=after.calendar.events.find(e=>e.id===ids[1])
+  assert.equal(moved.groupId,dept)
+  assert.equal(moved.version,2)
+  assert.equal(moved.description,'기존 메모')
+  assert.equal(moved.author,old.author)
+  assert.equal(after.calendarAlerts.find(e=>e.eventId===moved.id).groupId,dept)
+  assert.equal(f.db.prepare('SELECT group_id FROM calendar_alerts WHERE event_id=? AND recipient=?').get(moved.id,a.user.id).group_id,dept)
+  assert.equal(after.calendar.events.find(e=>e.id===ids[2]).groupId,custom)
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM calendar_directory WHERE id=?").get(cool).n,0)
+  assert.equal((await change(f.admin,{...moved,action:'update',title:'수정'})).status,200)
+})
+
+test('쿨메신저 그룹을 새 부서로 등록할 때 기존 캘린더와 일정, 알림 설정을 유지한다',async t=>{
+  const f=await fixture(t), a=await f.person('teacher')
+  const api=input=>f.api('/api/admin/cool-directory',f.admin.token,input)
+  const input={...(await api()).data,source:'fixture',accounts:[],departments:[],
+    groups:[{key:0,name:'교육정보부',memberKeys:[1],published:true}],
+    contacts:[{key:1,userId:a.user.id,name:a.user.name,displayName:'',missing:false,excluded:false}]}
+  const initial=(await api(input)).data
+  const read=async()=>(await f.api('/api/snapshot',a.token)).data.calendar
+  const groupId=(await read()).groups.find(g=>g.source==='cool').id
+  const post=change=>f.api('/api/calendar',a.token,{kind:'department',groupId,...change})
+  const created=await post({action:'create',date:'2027-08-01',title:'회의',allDay:true})
+  await post({action:'mute-group',muted:true})
+  assert.equal((await api({...input,revision:initial.revision,departments:[{key:1,groupKey:0}],departmentGroups:[0]})).status,200)
+  const after=await read()
+  const dept=after.groups.find(g=>g.name==='교육정보부')
+  assert.equal(dept.source,'department')
+  assert.equal(dept.id,groupId)
+  assert.equal(dept.muted,true)
+  assert.equal(after.events[0].id,created.data.id)
+})
+
 test('학교 설정은 관리자만 저장하며 서버 정책·세션 기간·동시 수정 검증에 적용된다', async t => {
   const f = await fixture(t), member = await f.person('teacher')
   for (const path of ['/api/admin/overview', '/api/admin/items?kind=channels']) assert.equal((await f.api(path, member.token)).status, 403)

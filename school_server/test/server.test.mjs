@@ -66,6 +66,41 @@ test('조직도 캘린더는 소속·겸임·학년을 동기화하고 개인 �
   assert.equal((await post({...event,version:2,action:'delete'},a)).status,200)
 })
 
+test('관리자도 내 소속 일정과 알림만 받고 전체 목록과 일정은 관리 화면에서만 조회한다', async t => {
+  const f=await fixture(t), peer=await f.createUser('peer'), id=f.admin.user.id
+  const admin=(path,input)=>f.api(path,{token:f.admin.token,method:input?'POST':'GET',input})
+  const manage='/api/calendar/management', org='/api/admin/organization'
+  assert.equal((await f.api(manage,{token:peer.token})).status,403)
+  const units=[
+    {kind:'department',name:'교무부',userIds:[peer.user.id]},
+    {kind:'department',name:'정보부',userIds:[id]},
+    {kind:'department',name:'과학',userIds:[],secondaryIds:[id]},
+    {kind:'group',name:'평가팀',userIds:[id,peer.user.id]}
+  ]
+  const assign=async()=>assert.equal((await admin(org,{version:(await admin(org)).result.version,units})).status,200)
+  await assign()
+  const full=(await admin(manage)).result
+  const post=async name=>{
+    const groupId=full.groups.find(g=>g.name===name).id
+    const result=await f.api('/api/calendar',{method:'POST',token:peer.token,input:{
+      action:'create',kind:'department',groupId,title:name,date:'2027-04-01',allDay:true}})
+    assert.equal(result.status,200)
+  }
+  await post('평가팀')
+  await post('교무부')
+  const mine=await f.snapshot()
+  assert.deepEqual(mine.calendar.groups.map(g=>g.name).sort(),['정보부','과학','평가팀'].sort())
+  assert.deepEqual(mine.calendar.events.map(e=>e.title),['평가팀'])
+  assert.deepEqual(mine.calendarAlerts.map(e=>e.title),['평가팀'])
+  assert.deepEqual((await admin(manage)).result.events.map(e=>e.title).sort(),['평가팀','교무부'].sort())
+  units[3].userIds=[peer.user.id]
+  await assign()
+  const after=await f.snapshot()
+  assert.deepEqual(after.calendarAlerts,[])
+  assert.deepEqual(after.calendar.events,[])
+  assert.ok((await admin(manage)).result.groups.some(g=>g.name==='평가팀'))
+})
+
 test('겸임자는 기존 부서의 일정과 권한을 공유하고 해제 시 일정·알림·개별 권한을 잃는다', async t => {
   const f=await fixture(t), teacher=await f.createUser('secondary'), peer=await f.createUser('regular')
   const id=teacher.user.id, org='/api/admin/organization'
@@ -219,7 +254,7 @@ test('공유 캘린더 알림 설정과 탈퇴는 본인에게만 적용되고 �
   await post(f.admin,{...event,action:'update',id:own,version:1,title:'변경'})
   assert.deepEqual(await alerts(a),[])
   assert.ok(!(await f.snapshot(a)).calendar.events.some(e=>e.groupId===groupId))
-  const retained=(await f.snapshot()).calendar.groups.find(g=>g.id===groupId)
+  const retained=(await f.api('/api/calendar/management',{token:f.admin.token})).result.groups.find(g=>g.id===groupId)
   assert.deepEqual(retained.members,[b.user.id])
   assert.deepEqual(retained.roles,{})
   assert.equal((await post(f.admin,{...create,roles:{},groupId,revision:await revision()})).status,200)

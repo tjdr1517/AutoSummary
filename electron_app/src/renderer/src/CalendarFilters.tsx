@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import { requestImport, type Config } from './calendar-import'
 import { CalendarImport } from './CalendarImport'
 import { CalendarGroups, CalendarPeople } from './CalendarGroups'
-import type { PublicCalendar, SchoolSnapshot } from '../../shared/school'
+import type { PublicCalendar, SchoolCalendar, SchoolSnapshot } from '../../shared/school'
 import { calendarLabels, importDestinations, schoolKinds } from './calendar-sources'
 import { Modal } from './components'
 import { schoolError, type SchoolState } from './school-hooks'
@@ -58,16 +58,36 @@ function AvailableTools({school,open}: {school:SchoolState;open:(id:string)=>voi
           <WorkIcon name="lock" size={16}/>등록 권한
         </button>
         {data.calendar.groups && <button popoverTarget={menu} popoverTargetAction="hide" onClick={()=>setManaging(true)}>
-          <WorkIcon name="people" size={16}/>공유 캘린더 관리
+          <WorkIcon name="people" size={16}/>전체 캘린더 관리
         </button>}
       </div>
     </> : <button className="view-tool" onClick={()=>setImporting(true)} title="일정 가져오기" aria-label="일정 가져오기">
       <WorkIcon name="download" size={18}/>
     </button>}
     {importing && data.calendarImports && <CalendarImport key={school.connection?.serverUrl+data.user.id} school={school} close={()=>setImporting(false)} open={open}/>}
-    {managing && admin && <CalendarGroups data={data} refresh={school.refresh} close={() => setManaging(false)} />}
+    {managing && admin && <CalendarManagement school={school} close={() => setManaging(false)} />}
     {editing && admin && <Permissions data={data} refresh={school.refresh} close={() => setEditing(false)} />}
   </>
+}
+
+function CalendarManagement({school,close}:{school:SchoolState;close:()=>void}) {
+  const {data,legacyAdminCalendar} = school
+  const [full,setFull] = useState<SchoolCalendar>()
+  const [error,setError] = useState('')
+  useEffect(()=>{
+    if (legacyAdminCalendar || data?.user.role !== 'admin') return
+    let active=true
+    void window.coolcalendar.school.request<SchoolCalendar>('admin-calendar')
+      .then(result=>{ if(active)setFull(result) })
+      .catch(reason=>{ if(active)setError(schoolError(reason)) })
+    return ()=>{ active=false }
+  },[legacyAdminCalendar,data?.calendar?.revision,data?.user.role])
+  if (!data || data.user.role !== 'admin') return null
+  const calendar = legacyAdminCalendar ?? full
+  if (!calendar || error) return <Modal title="전체 캘린더 관리" onClose={close}>
+    <p className="school-control-caption">{error || '전체 캘린더를 불러오는 중입니다.'}</p>
+  </Modal>
+  return <CalendarGroups data={{...data,calendar}} refresh={school.refresh} close={close} allCalendars/>
 }
 
 function Permissions({data, refresh, close}: {data: SchoolSnapshot; refresh: SchoolState['refresh']; close: () => void}) {

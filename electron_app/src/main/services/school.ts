@@ -1,4 +1,5 @@
 import type { ReportUpload } from '../../shared/upload-progress'
+import { personalCalendar } from '../../shared/calendar-scope'
 import { cachedConversation, cachedSchoolSnapshot, openSchoolCache, readSchoolCacheValue, saveSchoolCacheValue, saveConversation, saveSchoolSnapshot } from './school-offline'
 import type { ChannelMessage, SchoolChannel, SchoolSnapshot, ThreadHistory, TimetableWeek } from '../../shared/school'
 import type { CoolRoster } from '../../shared/cool-directory'
@@ -229,7 +230,7 @@ export function schoolCalendarSession() {
     const data=await send(session,'GET','/api/snapshot') as SchoolSnapshot
     if (!active() || data.user.id!==userId || data.user.mustChangePassword)
       throw new Error('학교 일정을 확인하지 못했습니다. 학교 계정과 연결 상태를 확인하세요.')
-    return data
+    return personalCalendar(data)
   }}
 }
 
@@ -535,6 +536,7 @@ export async function schoolRequest(action: SchoolAction, input: Record<string, 
   const routes: Partial<Record<SchoolAction, [string, string]>> = {
     'timetable-choices': ['GET', '/api/timetables/choices'], 'select-timetable': ['POST', '/api/timetables/select'],
     'admin-organization': ['GET', '/api/admin/organization'], 'save-organization': ['POST', '/api/admin/organization'],
+    'admin-calendar': ['GET', '/api/calendar/management'],
     'admin-cool-directory': ['GET', '/api/admin/cool-directory'], 'save-cool-directory': ['POST', '/api/admin/cool-directory'],
     'admin-timetables': ['GET', '/api/admin/timetables'], 'save-timetables': ['POST', '/api/admin/timetables'],
     'admin-overview': ['GET', '/api/admin/overview'], 'admin-settings': ['POST', '/api/admin/settings'],

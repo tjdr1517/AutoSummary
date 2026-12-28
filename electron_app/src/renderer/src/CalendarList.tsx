@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { calendarLabels, calendarOrigin, calendarSections, groupLabel, type CalendarSource } from './calendar-sources'
+import { calendarLabels, calendarOrigin, calendarPairs, calendarSections, groupLabel, type CalendarSource } from './calendar-sources'
 import type { CalendarGroup, SchoolSnapshot } from '../../shared/school'
 import { schoolError, type SchoolState } from './school-hooks'
 import { CalendarInvitations } from './CalendarAlerts'
@@ -87,6 +87,7 @@ export function useCalendarList(school:SchoolState,active:boolean) {
     ].filter(s=>s.rows.length)
   },[data?.calendar?.groups,!!data?.calendar,data?.user.department,data?.user.role])
   const rows=useMemo(()=>sections.flatMap(s=>s.rows),[sections])
+  const pairs=useMemo(()=>calendarPairs(data?.calendar?.groups),[data?.calendar?.groups])
   // Keep assigned colors stable across department renames and roster reordering.
   useEffect(()=>{
     const items={...settings.items}
@@ -103,7 +104,10 @@ export function useCalendarList(school:SchoolState,active:boolean) {
     if(changed)update({items})
   },[rows,settings.items])
   const hidden=useMemo(()=>new Set(rows.filter(r=>!revealed.includes(r.id) && (settings.items[r.id]?.hidden ??
-    (r.id===r.kind && localStorage.getItem('calendar.hidden.'+r.kind)==='true'))).map(r=>r.id)),[rows,settings,revealed])
+    (r.id===r.kind && localStorage.getItem('calendar.hidden.'+r.kind)==='true'))).flatMap(r=>{
+      const pair=pairs.get(r.id)
+      return pair?[r.id,pair.cool.id]:[r.id]
+    })),[rows,settings,revealed,pairs])
   function show(ids:string[],visible:boolean,only?:string){
     const items={...settings.items}
     for(const id of ids)items[id]={...items[id],hidden:only?id!==only:!visible}
@@ -116,12 +120,14 @@ export function useCalendarList(school:SchoolState,active:boolean) {
   }
   const css=useMemo(()=>rows.map(r=>{
     const selector=r.id===r.kind?'[data-calendar="'+r.kind+'"]':'[data-group="'+CSS.escape(r.id)+'"]'
-    return selector+'[data-calendar]{--calendar-color:'+palette[color(r)]+'}'
-  }).join('\n'),[rows,settings.items])
+    const pair=pairs.get(r.id)
+    const extra=pair?', [data-group="'+CSS.escape(pair.cool.id)+'"][data-calendar]':''
+    return selector+'[data-calendar]'+extra+'{--calendar-color:'+palette[color(r)]+'}'
+  }).join('\n'),[rows,settings.items,pairs])
   const open=compact?drawer:settings.pinned!==false
   const toggle=()=>compact?setDrawer(!drawer):update({pinned:!open})
-  return {data,refresh:school.refresh,sections,settings,update,show,color,hidden,open,toggle,css,setHost,compact,online:school.online,school:!!data,calendar:!!data?.calendar,
-    reveal:(id:string)=>{if(hidden.has(id))setRevealed(prev=>[...prev,id])}}
+  return {data,refresh:school.refresh,sections,pairs,settings,update,show,color,hidden,open,toggle,css,setHost,compact,online:school.online,school:!!data,calendar:!!data?.calendar,
+    reveal:(id:string)=>{if(hidden.has(id))setRevealed(prev=>[...prev,pairs.get(id)?.department.id ?? id])}}
 }
 
 function CalendarInfo({group,data,close}:{group:CalendarGroup;data:SchoolSnapshot;close:()=>void}) {
@@ -187,6 +193,8 @@ export function CalendarList({list}:{list:ReturnType<typeof useCalendarList>}) {
     if (editing) menu.current?.parentElement?.scrollIntoView({block:'nearest'})
   },[editing,error])
   const group=groups?.find(g=>g.id===editing && g.source!=='archive')
+  const paired=list.pairs.get(editing)?.cool
+  const muted=group?.muted && (!paired || paired.muted)
   async function change(action:'mute-group'|'leave-group'|'delete-group') {
     if(!group || !list.online || busy)return
     if(action==='delete-group' && (!canDeleteCalendar(group,admin) || !await confirmCalendarDeletion(group)))return
@@ -198,8 +206,9 @@ export function CalendarList({list}:{list:ReturnType<typeof useCalendarList>}) {
     setBusy(true)
     setError('')
     try {
-      await window.coolcalendar.school.request('change-calendar',{
-        action,kind:group.kind,groupId:group.id,...(action==='mute-group' && {muted:!group.muted}),
+      const targets=action==='mute-group' && paired ? [group,paired] : [group]
+      for (const target of targets) await window.coolcalendar.school.request('change-calendar',{
+        action,kind:target.kind,groupId:target.id,...(action==='mute-group' && {muted:!muted}),
         ...(action==='delete-group' && {revision:data?.calendar?.revision})
       })
       await list.refresh()
@@ -244,8 +253,8 @@ export function CalendarList({list}:{list:ReturnType<typeof useCalendarList>}) {
                   {list.color(r)===i?'✓':''}
                 </button>)}</div>
               {group && <button onClick={()=>setDetails(group.id)}><WorkIcon name="people" size={15}/>정보 및 참여자</button>}
-              {group?.muted!==undefined && <button role="switch" aria-label="일정 알림" aria-checked={!group.muted} disabled={busy||!list.online}
-                onClick={()=>void change('mute-group')}><WorkIcon name="activity" size={15}/>일정 알림<span>{group.muted?'꺼짐':'켜짐'}</span></button>}
+              {group?.muted!==undefined && <button role="switch" aria-label="일정 알림" aria-checked={!muted} disabled={busy||!list.online}
+                onClick={()=>void change('mute-group')}><WorkIcon name="activity" size={15}/>일정 알림<span>{muted?'꺼짐':'켜짐'}</span></button>}
               <button onClick={()=>{show([r.id],hidden.has(r.id));setEditing('')}}><WorkIcon name={hidden.has(r.id)?'eye':'eyeOff'} size={15}/>{hidden.has(r.id)?'캘린더 표시':'캘린더 숨기기'}</button>
               <button onClick={()=>{show(rows.map(i=>i.id),true,r.id);setEditing('')}}><WorkIcon name="calendar" size={15}/>이 캘린더만 표시</button>
               {group && (admin || group.ownerId===data?.user.id) && <button className="manage-calendar" disabled={!list.online} onClick={()=>setManage(group.id)}><WorkIcon name="settings" size={15}/>{group.source?'권한 관리':'참여자 및 권한 관리'}</button>}

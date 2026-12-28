@@ -1,7 +1,7 @@
 import { schoolUnits } from './school-units'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CalendarGroup, CalendarRole, SchoolSnapshot } from '../../shared/school'
-import { calendarOrigin, groupLabel } from './calendar-sources'
+import { calendarOrigin, calendarPairs, groupLabel } from './calendar-sources'
 import { confirmAction } from './confirmation'
 import { WorkIcon } from './work-icons'
 import { Modal } from './components'
@@ -131,6 +131,7 @@ export function CalendarPeople({people,selected,change,title,access,mode,organiz
   }
   function rolePicker(u:SchoolSnapshot['users'][number]) {
     if(!access || u.id===access.ownerId)return null
+    if(u.role==='admin')return <em>학교 관리자</em>
     const role=access.roles[u.id] ?? ''
     return <select className="picked-role" data-role={role || access.defaultRole}
       aria-label={u.name+' 일정 권한'} value={role}
@@ -254,11 +255,12 @@ export function CalendarPeople({people,selected,change,title,access,mode,organiz
   </section>
 }
 
-export function CalendarGroups({data, refresh, close, initialId}: {initialId?:string; data: SchoolSnapshot; refresh: SchoolState['refresh']; close: () => void}) {
+export function CalendarGroups({data, refresh, close, initialId, allCalendars=false}: {initialId?:string; allCalendars?:boolean; data: SchoolSnapshot; refresh: SchoolState['refresh']; close: () => void}) {
   const [initial,setInitial] = useState(data.calendar!)
   const admin=data.user.role==='admin'
-  const people = data.users.filter(person => person.active && person.role !== 'admin').sort((a,b)=>a.name.localeCompare(b.name,'ko') || a.username.localeCompare(b.username))
-  const groups = initial.groups?.filter(g=>g.source!=='archive') ?? []
+  const people = data.users.filter(person => person.active && (admin || person.role !== 'admin')).sort((a,b)=>a.name.localeCompare(b.name,'ko') || a.username.localeCompare(b.username))
+  const pairs = useMemo(()=>calendarPairs(initial.groups),[initial.groups])
+  const groups = initial.groups?.filter(g=>(allCalendars || g.source!=='archive') && pairs.get(g.id)?.cool.id!==g.id) ?? []
   const first = initialId!==undefined ? groups.find(g=>g.id===initialId) : groups.find(g=>g.source==='department') ?? groups[0]
   function roster(group?:CalendarGroup) {
     if (!group) return admin ? [] : [data.user.id]
@@ -274,10 +276,16 @@ export function CalendarGroups({data, refresh, close, initialId}: {initialId?:st
   const [roles,setRoles]=useState<Record<string,CalendarRole>>(first?.roles ?? {})
   const [defaultRole,setDefaultRole]=useState<'reader'|'writer'>(first?.defaultRole ?? 'writer')
   const selected=initial.groups?.find(g=>g.id===id)
+  const pair=pairs.get(id)
+  const archived=selected?.source==='archive'
+  const [showEvents,setShowEvents]=useState(false)
+  const viewingEvents=allCalendars && !!selected && (archived || showEvents)
+  const events=useMemo(()=>allCalendars && id ? initial.events.filter(e=>e.groupId===id || (pair && (e.groupId===pair.cool.id || e.groupId===pair.department.id)))
+    .sort((a,b)=>b.date.localeCompare(a.date) || a.timeText.localeCompare(b.timeText)) : [],[initial,id,allCalendars,pair])
   const linked=!!selected?.source
   const ownerId=selected?.ownerId ?? (!admin && !id ? data.user.id : undefined)
   const [transferring,setTransferring]=useState(false)
-  const candidates=people.filter(p=>p.id!==ownerId && selected?.members.includes(p.id))
+  const candidates=people.filter(p=>p.role!=='admin' && p.id!==ownerId && selected?.members.includes(p.id))
   const newInvites=new Set(ownerId ? members.filter(uid=>uid!==ownerId && !selected?.members.includes(uid) && !selected?.invitedIds?.includes(uid)) : [])
   const inviteCount=newInvites.size
   const originalMembers=new Set(roster(selected))
@@ -288,7 +296,7 @@ export function CalendarGroups({data, refresh, close, initialId}: {initialId?:st
     const latest=data.calendar
     if (!latest || latest.revision===initial.revision || busy) return
     if (id) {
-      const updated=latest.groups?.find(g=>g.id===id && g.source!=='archive')
+      const updated=latest.groups?.find(g=>g.id===id && (allCalendars || g.source!=='archive'))
       if (!updated) { close(); return }
       if (changed) {
         // Even a new event advances the global revision. Keep the draft, but
@@ -332,6 +340,7 @@ export function CalendarGroups({data, refresh, close, initialId}: {initialId?:st
     const group = initial.groups?.find(g=>g.id===value)
     setRoles(group?.roles ?? {}); setDefaultRole(group?.defaultRole ?? 'writer')
     setId(value); setName(group?.name || '')
+    if (!group) setShowEvents(false)
     setMembers(roster(group))
     setNextOwner('')
     setError('')
@@ -375,30 +384,49 @@ export function CalendarGroups({data, refresh, close, initialId}: {initialId?:st
   }
   const transferLabel=ownerId?'관리자 변경':'관리자 지정'
   return <Modal headerActions={<span className="shared-calendar-icon"><WorkIcon name={id?'people':'calendar'} size={18}/></span>}
-    title={transferring?transferLabel:id?'참여자 및 권한 관리':'공유 캘린더 만들기'} onClose={()=>void requestClose()}>
+    title={transferring?transferLabel:allCalendars?'전체 캘린더 관리':id?'참여자 및 권한 관리':'공유 캘린더 만들기'} onClose={()=>void requestClose()}>
     <form className="calendar-admin shared-editor" onSubmit={e=>{e.preventDefault();if(transferring)void transfer();else void save()}}>
       <div className="calendar-admin-body" inert={busy}>
       {transferring ? <CalendarPeople organization={data.organization} mode="transfer" key="transfer" people={candidates} selected={nextOwner?[nextOwner]:[]} change={ids=>setNextOwner(ids[0])} title="참여자"/> : <>
       <section className="calendar-setup">
-      {admin && <label><span>캘린더</span><select className="calendar-select" value={id} disabled={busy} onChange={e=>void select(e.target.value)}>
-        {(['linked','custom'] as const).map(type=>{
-          const choices=groups.filter(g=>!!g.source===(type==='linked'))
-          return choices.length>0 && <optgroup key={type} label={type==='linked'?'자동 연동':'직접 생성'}>
+      {admin && <label><span>캘린더</span><select className="calendar-select" value={pair?.department.id ?? id} disabled={busy} onChange={e=>void select(e.target.value)}>
+        {(['linked','custom','archive'] as const).map(type=>{
+          const choices=groups.filter(g=>type==='archive'?g.source==='archive':g.source!=='archive' && !!g.source===(type==='linked'))
+          return choices.length>0 && <optgroup key={type} label={type==='linked'?'자동 연동':type==='archive'?'보관':'직접 생성'}>
             {choices.map(g=><option value={g.id} key={g.id}>{type==='linked'?calendarOrigin(data,g)+' · ':''}{groupLabel(data,g)}</option>)}
           </optgroup>
         })}
         <option value="">＋ 새 공유 캘린더</option>
       </select></label>}
+      {admin && pair && !viewingEvents && <label><span>권한 대상</span>
+        <select value={id} disabled={busy} onChange={e=>void select(e.target.value)}>
+          <option value={pair.department.id}>부서 구성원</option>
+          <option value={pair.cool.id}>쿨메신저 구성원</option>
+        </select>
+      </label>}
       {!linked && <label><span>캘린더 이름</span><input required maxLength={60} placeholder="예) 축제 준비위원회" value={name} onChange={e=>setName(e.target.value)}/>
         {duplicate && <span className="form-error" role="alert">이미 사용 중인 이름입니다.</span>}
       </label>}
-      {access && <label><span>기본 권한</span>
+      {access && !archived && <label><span>기본 권한</span>
         <select value={defaultRole} onChange={e=>setDefaultRole(e.target.value as 'reader'|'writer')}>
           <option value="reader">조회만</option><option value="writer">일정 등록</option>
         </select>
       </label>}
+      {allCalendars && selected && !archived && <button type="button" className="button secondary managed-view-toggle"
+        aria-pressed={showEvents} onClick={()=>setShowEvents(!showEvents)}>
+        <WorkIcon name={showEvents?'people':'calendar'} size={16}/>{showEvents?'참여자 및 권한':'일정 보기 ('+events.length+')'}
+      </button>}
       </section>
-      <CalendarPeople organization={data.organization} key={id+kind} mode={id?'manage':'create'} people={linked?people.filter(u=>members.includes(u.id)):people} access={access} selected={members} change={setMembers} title="연동된 참여자"/>
+      {viewingEvents ? <section key={id} className="managed-calendar-events">
+        <strong>{selected.name} · {archived?'보관된 일정':'등록된 일정'} {events.length}건</strong>
+        {!events.length && <p>등록된 일정이 없습니다.</p>}
+        {events.map(event=><details key={event.id}>
+          <summary><small>{event.date} · {event.allDay?'종일':event.timeText}</small> {event.title}</summary>
+          {(event.endDate || event.endTimeText) && <small>종료 {event.allDay && event.endDate ? new Date(Date.parse(event.endDate)-86400000).toISOString().slice(0,10) : event.endDate || event.date} {event.endTimeText}</small>}
+          <p>{event.description || '상세 설명이 없습니다.'}</p>
+        </details>)}
+      </section> :
+        <CalendarPeople organization={data.organization} key={id+kind} mode={id?'manage':'create'} people={linked?people.filter(u=>members.includes(u.id)):ownerId?people.filter(u=>u.role!=='admin'):people} access={access} selected={members} change={setMembers} title="연동된 참여자"/>}
       </>}
       </div>
       <footer className="modal-actions">

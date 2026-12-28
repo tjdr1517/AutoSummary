@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { personalCalendar } from '../../shared/calendar-scope'
 import type { CalendarEvent } from '../../shared/types'
 import type { SchoolConnection, SchoolSnapshot, SchoolTask, WorkStatus } from '../../shared/school'
 
@@ -158,6 +159,8 @@ export function useSchool() {
     activeTask.current = id
     if (compact.current) void refresh()
   }, [refresh])
-  return { connection, data, error, loading, online, refresh, reset, selectTask }
+  const personal = useMemo(() => data && personalCalendar(data), [data])
+  const legacyAdminCalendar = personal !== data ? data?.calendar : undefined
+  return { connection, data: personal, legacyAdminCalendar, error, loading, online, refresh, reset, selectTask }
 }
 export type SchoolState = ReturnType<typeof useSchool>

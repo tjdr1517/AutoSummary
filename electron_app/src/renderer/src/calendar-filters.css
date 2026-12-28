@@ -74,6 +74,13 @@
 .calendar-admin-body { display:grid; grid-template-columns:38% minmax(0,1fr); flex:1; min-height:0; }
 .calendar-setup,.calendar-people { display:flex; flex-direction:column; min-width:0; gap:16px; padding:22px 24px; }
 .calendar-setup { background:var(--surface-soft); border-right:1px solid var(--line); overflow:auto; }
+.managed-view-toggle { align-self:flex-end; white-space:nowrap; display:flex; align-items:center; gap:6px; }
+.managed-calendar-events { flex:1; min-height:180px; overflow:auto; overflow-wrap:anywhere; padding:8px 24px 20px; }
+.managed-calendar-events strong { display:block; margin-bottom:14px; }
+.managed-calendar-events details { padding:14px 0; border-top:1px solid var(--line); }
+.managed-calendar-events summary { cursor:pointer; line-height:1.6; font-weight:600; }
+.managed-calendar-events small { display:inline-block; min-width:155px; color:var(--muted-bright); font-size:13px; font-weight:400; }
+.managed-calendar-events p { white-space:pre-wrap; margin:8px 0 0; font-size:13px; }
 .calendar-admin label { display:grid; gap:8px; min-width:0; font-size:13px; font-weight:600; }
 .calendar-admin :is(select,input:not([type=checkbox],[type=radio])) {
   width:100%; min-width:0; background:var(--surface); border:1px solid var(--line); border-radius:8px;
